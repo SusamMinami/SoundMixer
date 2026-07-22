@@ -1,18 +1,17 @@
-import 'dart:convert';
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
-import 'package:web_socket_channel/web_socket_channel.dart';
+
 import '../services/audio_service.dart';
+import '../services/webrtc_service.dart';
 
 class MeasureScreen extends StatefulWidget {
-  final WebSocketChannel channel;
-  final AudioService audioService;
-
   const MeasureScreen({
     super.key,
-    required this.channel,
+    required this.peer,
     required this.audioService,
   });
+
+  final WebRtcService peer;
+  final AudioService audioService;
 
   @override
   State<MeasureScreen> createState() => _MeasureScreenState();
@@ -20,138 +19,93 @@ class MeasureScreen extends StatefulWidget {
 
 class _MeasureScreenState extends State<MeasureScreen> {
   bool _recording = false;
-  double _micLevel = 0;
-  int _currentPoint = 0;
-  int _totalPoints = 5;
-  String _currentPointName = '等待开始...';
+  double _level = 0;
+  String _point = '等待桌面端开始测量';
 
   @override
   void initState() {
     super.initState();
-    _listenToMessages();
+    widget.peer.onControl = _handleControl;
+    _startMicrophone();
   }
 
-  void _listenToMessages() {
-    widget.channel.stream.listen((rawMessage) {
-      final message = jsonDecode(rawMessage);
-      switch (message['type']) {
-        case 'start_measurement':
-          _startRecording(message['config']);
-          break;
-        case 'stop_measurement':
-          _stopRecording();
-          break;
-        case 'measurement_point':
-          setState(() {
-            _currentPoint = message['point'];
-            _totalPoints = message['total'];
-            _currentPointName = message['name'];
-          });
-          break;
-      }
-    });
-  }
-
-  Future<void> _startRecording(Map<String, dynamic> config) async {
-    setState(() => _recording = true);
+  Future<void> _startMicrophone() async {
     await widget.audioService.startRecording((samples) {
-      final pcmData = samples.map((s) => (s * 32767).toInt()).toList();
-      widget.channel.sink.add(jsonEncode({
-        'type': 'audio_data',
-        'timestamp': DateTime.now().millisecondsSinceEpoch,
-        'sampleRate': 48000,
-        'data': pcmData,
-      }));
-      
-      double rms = 0;
-      for (var s in samples) {
-        rms += s * s;
+      var squareSum = 0.0;
+      for (final sample in samples) {
+        squareSum += sample * sample;
       }
-      rms = rms / samples.length;
-      setState(() {
-        _micLevel = (rms * 100).clamp(0, 100);
-      });
+      if (_recording) widget.peer.sendAudio(samples, 48000);
+      if (mounted) {
+        setState(() => _level = (squareSum / samples.length).clamp(0, 1));
+      }
     });
+    widget.peer.notifyMicrophoneReady(48000);
   }
 
-  Future<void> _stopRecording() async {
-    await widget.audioService.stopRecording();
-    setState(() {
-      _recording = false;
-      _micLevel = 0;
-    });
+  void _handleControl(Map<String, dynamic> message) {
+    switch (message['type']) {
+      case 'start-measurement':
+        setState(() => _recording = true);
+        break;
+      case 'stop-measurement':
+        setState(() => _recording = false);
+        widget.peer.notifyMeasurementStopped(
+          (message['captureId'] as num?)?.toInt() ?? 0,
+        );
+        break;
+      case 'measurement-point':
+        setState(() {
+          _point = '${message['name']} · ${message['point']}/${message['total']}';
+        });
+        break;
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.all(24.0),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Container(
-            width: 140,
-            height: 140,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: _recording 
-                ? Colors.orange.withOpacity(0.2)
-                : Colors.green.withOpacity(0.2),
-              border: Border.all(
-                color: _recording ? Colors.orange : Colors.green,
-                width: 3,
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Padding(
+          padding: const EdgeInsets.all(28),
+          child: Card(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CircleAvatar(
+                    radius: 52,
+                    backgroundColor: _recording
+                        ? const Color(0xFFFFF4E5)
+                        : const Color(0xFFEAF3FF),
+                    child: Icon(
+                      Icons.mic,
+                      size: 48,
+                      color: _recording
+                          ? const Color(0xFFC93400)
+                          : const Color(0xFF0066CC),
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  Text(_point, style: Theme.of(context).textTheme.titleMedium),
+                  const SizedBox(height: 22),
+                  LinearProgressIndicator(value: _level * 8),
+                  const SizedBox(height: 10),
+                  const Text('麦克风朝上，与耳朵保持相同高度'),
+                ],
               ),
             ),
-            child: Icon(
-              _recording ? Icons.mic : Icons.mic_none,
-              size: 70,
-              color: _recording ? Colors.orange : Colors.green,
-            ),
           ),
-          const SizedBox(height: 32),
-          if (_recording) ...[
-            Text(
-              '正在测量：$_currentPointName',
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-            ),
-            const SizedBox(height: 8),
-            Text('$_currentPoint / $_totalPoints',
-              style: const TextStyle(color: Colors.white70),
-            ),
-          ] else ...[
-            const Text(
-              '已连接',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600, color: Colors.green),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              '麦克风已就绪，请在电脑端操作',
-              style: TextStyle(color: Colors.white70),
-            ),
-          ],
-          const SizedBox(height: 40),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: LinearProgressIndicator(
-              value: _micLevel / 100,
-              minHeight: 16,
-              backgroundColor: Colors.white10,
-              valueColor: const AlwaysStoppedAnimation<Color>(Colors.green),
-            ),
-          ),
-          const SizedBox(height: 16),
-          const Text(
-            '请将手机固定在听音位置，麦克风朝上',
-            style: TextStyle(color: Colors.white54, fontSize: 13),
-          ),
-        ],
+        ),
       ),
     );
   }
 
   @override
   void dispose() {
-    widget.audioService.dispose();
+    widget.audioService.stopRecording();
     super.dispose();
   }
 }

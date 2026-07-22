@@ -1,0 +1,15 @@
+name = "tuning-expert-mobile"
+main = "src/index.ts"
+compatibility_date = "2026-07-01"
+
+[assets]
+directory = "../../mobile-web"
+binding = "ASSETS"
+
+[[durable_objects.bindings]]
+name = "PAIR_SESSIONS"
+class_name = "PairSession"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["PairSession"]

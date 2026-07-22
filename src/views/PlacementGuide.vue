@@ -1,254 +1,69 @@
 <template>
   <WizardLayout
-    title="音响摆位引导（推荐）"
+    title="先检查音响摆位"
     :current-step="3"
     :total-steps="6"
-    :can-proceed="true"
+    :can-proceed="checkedCount === checks.length"
     next-text="开始测量"
     show-skip
     @next="next"
     @back="back"
     @skip="next"
   >
-    <div class="placement-guide">
-      <div class="guide-intro card">
-        <p>正确的摆位能让音质提升30%以上，我们将通过简短测试帮你找到最佳位置</p>
-        <p class="tip">💡 你也可以随时跳过此步骤直接开始调音</p>
-      </div>
-
-      <div class="steps-container">
-        <div class="placement-step card" :class="{ active: currentStep === 0, done: currentStep > 0 }">
-          <div class="step-number">{{ currentStep > 0 ? '✓' : '1' }}</div>
-          <div class="step-content">
-            <h3>左右声道平衡检测</h3>
-            <div v-if="currentStep === 0" class="step-action">
-              <p>请坐在主听音位置，保持手机在你面前，我们将分别播放左右声道测试音</p>
-              <div class="diagram" v-if="!testing">
-                <div class="speaker left">🔊</div>
-                <div class="listener">👤</div>
-                <div class="speaker right">🔊</div>
-              </div>
-              <button class="btn btn-primary" @click="runTest(0)" :disabled="testing">
-                {{ testing ? '测试中...' : '开始测试' }}
-              </button>
-            </div>
-            <div v-if="results[0]" class="result">
-              <p :class="results[0].ok ? 'success' : 'warning'">
-                {{ results[0].message }}
-              </p>
-              <button v-if="!results[0].ok" class="btn btn-secondary btn-small" @click="currentStep = 0; results[0] = null">
-                调整后重新测试
-              </button>
-            </div>
-          </div>
+    <div class="placement">
+      <p class="intro">物理摆位通常比大幅 EQ 更有效。完成下面三项检查后，再测量剩余的房间问题。</p>
+      <button
+        v-for="(check, index) in checks"
+        :key="check.title"
+        class="check"
+        :class="{ done: completed[index] }"
+        @click="completed[index] = !completed[index]"
+      >
+        <span class="indicator">{{ completed[index] ? '✓' : index + 1 }}</span>
+        <div>
+          <strong>{{ check.title }}</strong>
+          <p>{{ check.detail }}</p>
         </div>
-
-        <div class="placement-step card" :class="{ active: currentStep === 1, done: currentStep > 1 }">
-          <div class="step-number">{{ currentStep > 1 ? '✓' : '2' }}</div>
-          <div class="step-content">
-            <h3>音箱内倾角(Toe-in)优化</h3>
-            <div v-if="currentStep === 1" class="step-action">
-              <p>音箱稍微向内朝向听音位置能获得更好的立体声结像</p>
-              <div class="diagram" v-if="!testing">
-                <div class="speaker left toe-in-good">🔊</div>
-                <div class="listener">👤</div>
-                <div class="speaker right toe-in-good">🔊</div>
-                <div class="diagram-hint">理想状态：音箱轴线交汇在听音位后方</div>
-              </div>
-              <button class="btn btn-primary" @click="runTest(1)" :disabled="testing">
-                {{ testing ? '测试中...' : '开始测试' }}
-              </button>
-            </div>
-            <div v-if="results[1]" class="result">
-              <p :class="results[1].ok ? 'success' : 'warning'">
-                {{ results[1].message }}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div class="placement-step card" :class="{ active: currentStep === 2, done: currentStep > 2 }">
-          <div class="step-number">{{ currentStep > 2 ? '✓' : '3' }}</div>
-          <div class="step-content">
-            <h3>距墙距离检测</h3>
-            <div v-if="currentStep === 2" class="step-action">
-              <p>音箱离墙太近会导致低频轰鸣，太远则低音不足</p>
-              <button class="btn btn-primary" @click="runTest(2)" :disabled="testing">
-                {{ testing ? '测试中...' : '开始测试' }}
-              </button>
-            </div>
-            <div v-if="results[2]" class="result">
-              <p :class="results[2].ok ? 'success' : 'warning'">
-                {{ results[2].message }}
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
+      </button>
+      <p class="counter">{{ checkedCount }} / {{ checks.length }} 已确认</p>
     </div>
   </WizardLayout>
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import WizardLayout from '../components/WizardLayout.vue'
 
 const router = useRouter()
-
-const currentStep = ref(0)
-const testing = ref(false)
-
-interface TestResult {
-  ok: boolean
-  message: string
-}
-
-const results = ref<(TestResult | null)[]>([null, null, null])
-
-const simulatedResults = [
-  { ok: true, message: '✓ 左右声道平衡良好，音量差小于1dB，距离差小于2cm' },
-  { ok: false, message: '⚠️ 建议将左音箱向内旋转约15°，右音箱向内旋转约12°可获得最佳结像' },
-  { ok: true, message: '✓ 音箱距后墙距离合适(约35cm)，低频响应自然' },
+const completed = ref([false, false, false])
+const checks = [
+  {
+    title: '左右距离尽量对称',
+    detail: '主听音位到左右音箱的距离接近，两个音箱高度一致，正负极连接正确。',
+  },
+  {
+    title: '与墙面留出空间',
+    detail: '先从 20–50 cm 开始。若低频轰鸣，优先增加距墙距离或避开墙角。',
+  },
+  {
+    title: '轻微内倾并保持无遮挡',
+    detail: '高音单元朝向耳朵附近，音箱前方不要被显示器、桌面物品或家具遮挡。',
+  },
 ]
-
-const runTest = (step: number) => {
-  testing.value = true
-  setTimeout(() => {
-    results.value[step] = simulatedResults[step]
-    testing.value = false
-    currentStep.value = step + 1
-  }, 2000)
-}
-
-const next = () => {
-  router.push('/measure')
-}
-
-const back = () => {
-  router.push('/connect')
-}
+const checkedCount = computed(() => completed.value.filter(Boolean).length)
+const next = () => router.push('/measure')
+const back = () => router.push('/connect')
 </script>
 
 <style scoped>
-.placement-guide {
-  width: 650px;
-  max-width: 100%;
-}
-
-.guide-intro {
-  text-align: center;
-  margin-bottom: 20px;
-}
-
-.guide-intro p {
-  font-size: 15px;
-  color: rgba(255, 255, 255, 0.8);
-  margin-bottom: 8px;
-}
-
-.tip {
-  font-size: 13px !important;
-  color: rgba(255, 255, 255, 0.5) !important;
-}
-
-.steps-container {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.placement-step {
-  display: flex;
-  gap: 20px;
-  padding: 20px;
-  opacity: 0.5;
-  transition: all 0.3s ease;
-}
-
-.placement-step.active,
-.placement-step.done {
-  opacity: 1;
-}
-
-.step-number {
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.1);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 600;
-  flex-shrink: 0;
-}
-
-.placement-step.active .step-number {
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-}
-
-.placement-step.done .step-number {
-  background: rgba(34, 197, 94, 0.2);
-  color: #22c55e;
-}
-
-.step-content h3 {
-  font-size: 17px;
-  font-weight: 600;
-  margin-bottom: 12px;
-}
-
-.step-action p {
-  font-size: 14px;
-  color: rgba(255, 255, 255, 0.7);
-  margin-bottom: 16px;
-  line-height: 1.6;
-}
-
-.diagram {
-  display: flex;
-  align-items: center;
-  justify-content: space-around;
-  padding: 24px;
-  margin-bottom: 16px;
-  font-size: 40px;
-  position: relative;
-}
-
-.diagram-hint {
-  position: absolute;
-  bottom: 0;
-  font-size: 12px;
-  color: rgba(255,255,255,0.5);
-  width: 100%;
-  text-align: center;
-}
-
-.speaker.toe-in-good {
-  transform: rotate(15deg);
-}
-
-.speaker.toe-in-good:last-of-type {
-  transform: rotate(-15deg);
-}
-
-.listener {
-  font-size: 50px;
-}
-
-.result .success {
-  color: #22c55e;
-  font-size: 14px;
-}
-
-.result .warning {
-  color: #f59e0b;
-  font-size: 14px;
-}
-
-.btn-small {
-  padding: 8px 16px;
-  font-size: 13px;
-  margin-top: 8px;
-}
+.placement { width: 650px; max-width: 100%; }
+.intro { margin: 0 0 16px; color: #6e6e73; line-height: 1.55; }
+.check { display: flex; gap: 14px; width: 100%; margin-bottom: 9px; padding: 18px; border: 1px solid #e5e5e7; border-radius: 14px; background: #fff; color: #1d1d1f; text-align: left; cursor: pointer; }
+.check.done { border-color: #80c990; background: #f3fbf5; }
+.indicator { display: grid; place-items: center; flex: 0 0 32px; height: 32px; border-radius: 50%; background: #e8e8ed; color: #6e6e73; font-size: 13px; font-weight: 700; }
+.check.done .indicator { background: #34c759; color: #fff; }
+.check strong { display: block; margin: 2px 0 6px; font-size: 16px; }
+.check p { margin: 0; color: #6e6e73; font-size: 13px; line-height: 1.5; }
+.counter { margin: 14px 2px 0; color: #8e8e93; font-size: 12px; text-align: right; }
 </style>

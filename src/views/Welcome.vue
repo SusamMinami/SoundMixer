@@ -1,148 +1,63 @@
 <template>
-  <div class="welcome-container">
-    <div class="welcome-card card">
-      <div class="logo">🎵</div>
-      <h1 class="title">调音专家</h1>
-      <p class="subtitle">让你的音响在任何房间都能发挥最佳效果</p>
-      
-      <div class="features">
-        <div class="feature-item">
-          <span class="icon">📱</span>
-          <span>手机充当麦克风，扫码即用无需下载App</span>
-        </div>
-        <div class="feature-item">
-          <span class="icon">🎚️</span>
-          <span>自动测量房间声学，智能生成校正EQ</span>
-        </div>
-        <div class="feature-item">
-          <span class="icon">📐</span>
-          <span>引导音响最佳摆位，扩大最佳听音区</span>
-        </div>
-        <div class="feature-item">
-          <span class="icon">🎯</span>
-          <span>支持多种目标曲线，支持自定义调音</span>
-        </div>
-      </div>
-
-      <div class="notice">
-        <p>💡 开始前请确保：</p>
-        <ul>
-          <li>手机和电脑连接在同一个WiFi局域网下</li>
-          <li>使用手机自带浏览器扫描二维码即可连接</li>
-          <li>房间保持安静，关闭空调、风扇等噪音源</li>
-          <li>音响已连接电脑并能正常播放声音</li>
-        </ul>
-      </div>
-
-      <button class="btn btn-primary start-btn" @click="start">
-        开始调音
+  <div class="welcome">
+    <section>
+      <span class="eyebrow">TUNING EXPERT</span>
+      <button class="account-link" @click="router.push('/account')">
+        {{ authStatus.display_name || authStatus.email }} · {{ isPro ? '专业版' : '免费版' }}
       </button>
-    </div>
+      <h1>让音响适应你的房间</h1>
+      <p class="lead">手机充当测量麦克风，自动生成安全的 PEQ 与混合相位 FIR 校正。</p>
+
+      <div class="features">
+        <article>
+          <strong>硬件优先</strong>
+          <span>先检查摆位、左右平衡和距墙距离，再用 DSP 处理剩余问题。</span>
+        </article>
+        <article>
+          <strong>真实多点测量</strong>
+          <span>五个听音位置分别采集左右声道，避免单点结果过度校正。</span>
+        </article>
+        <article>
+          <strong>系统级生效</strong>
+          <span>Windows 使用 Equalizer APO；macOS 14.2+ 预留 Core Audio Process Tap。</span>
+        </article>
+      </div>
+
+      <div class="requirements">
+        <strong>开始前</strong>
+        <span>音响已连接电脑</span>
+        <span>手机能访问互联网</span>
+        <span>房间保持安静</span>
+      </div>
+
+      <button class="btn btn-primary" @click="start">开始校准</button>
+      <p v-if="!isPro" class="free-note">免费版可完成测量与结果预览，系统应用和当前校正保存需专业版。</p>
+    </section>
   </div>
 </template>
 
 <script setup lang="ts">
 import { useRouter } from 'vue-router'
+import { authStatus, isPro } from '../stores/account'
 
 const router = useRouter()
-
-const start = () => {
-  router.push('/device')
-}
+const start = () => router.push('/device')
 </script>
 
 <style scoped>
-.welcome-container {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-}
-
-.welcome-card {
-  width: 560px;
-  max-width: 100%;
-  text-align: center;
-}
-
-.logo {
-  font-size: 64px;
-  margin-bottom: 16px;
-}
-
-.title {
-  font-size: 36px;
-  font-weight: 700;
-  margin-bottom: 8px;
-  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-}
-
-.subtitle {
-  font-size: 16px;
-  color: rgba(255, 255, 255, 0.7);
-  margin-bottom: 32px;
-}
-
-.features {
-  text-align: left;
-  margin-bottom: 24px;
-}
-
-.feature-item {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 0;
-  font-size: 15px;
-  color: rgba(255, 255, 255, 0.9);
-}
-
-.icon {
-  font-size: 20px;
-}
-
-.notice {
-  background: rgba(102, 126, 234, 0.1);
-  border: 1px solid rgba(102, 126, 234, 0.3);
-  border-radius: 8px;
-  padding: 16px;
-  text-align: left;
-  margin-bottom: 24px;
-}
-
-.notice p {
-  font-weight: 500;
-  margin-bottom: 8px;
-  color: #a5b4fc;
-}
-
-.notice ul {
-  list-style: none;
-  font-size: 14px;
-  color: rgba(255, 255, 255, 0.7);
-}
-
-.notice li {
-  padding: 4px 0;
-  padding-left: 16px;
-  position: relative;
-}
-
-.notice li::before {
-  content: '•';
-  position: absolute;
-  left: 0;
-  color: #667eea;
-}
-
-.start-btn {
-  width: 100%;
-  padding: 16px;
-  font-size: 18px;
-}
+.welcome { width: 100%; height: 100%; display: grid; place-items: center; padding: 36px; }
+section { width: min(760px, 100%); }
+.account-link { float: right; border: 0; background: transparent; color: #0066cc; cursor: pointer; font-size: 13px; }
+.eyebrow { color: #0066cc; font-size: 12px; font-weight: 700; letter-spacing: .9px; }
+h1 { max-width: 600px; margin: 10px 0 12px; color: #1d1d1f; font-size: 48px; line-height: 1.08; letter-spacing: -1.5px; }
+.lead { max-width: 650px; margin: 0; color: #6e6e73; font-size: 20px; line-height: 1.5; }
+.features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 34px 0 18px; }
+article { min-height: 132px; padding: 18px; border: 1px solid #e5e5e7; border-radius: 14px; background: #fff; }
+article strong, article span { display: block; }
+article strong { margin-bottom: 8px; color: #1d1d1f; }
+article span { color: #6e6e73; font-size: 13px; line-height: 1.5; }
+.requirements { display: flex; gap: 18px; align-items: center; padding: 14px 0 24px; color: #6e6e73; font-size: 13px; }
+.requirements strong { color: #1d1d1f; }
+.btn { min-width: 150px; }
+.free-note { display: inline-block; margin: 0 0 0 14px; color: #6e6e73; font-size: 12px; }
 </style>

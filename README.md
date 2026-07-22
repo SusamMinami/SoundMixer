@@ -1,90 +1,133 @@
-# 🎵 调音专家 - 自动房间声学校准软件
+# 调音专家
 
-一款简单易用的自动调音软件，**手机扫码即用无需下载App**，自动校准音响在房间内的频响，让普通用户也能获得专业级的听音体验。
+Tauri 2 + Vue 3 桌面端音响校准工具。Windows 端已接通真实扫频、手机 WebRTC PCM、Rust DSP、Equalizer APO 配置和等响度 A/B；macOS 目标为 14.2+ Core Audio Process Tap，目前保留平台接口，原生桥仍待在 Mac 上实现和验证。
 
-## ✨ 核心功能
+项目不使用“Dirac Live 级”宣传。混合相位 FIR 通过合成系统基准验证，但真实房间、手机型号和听感仍需继续积累验证数据。
 
-- 📱 **网页扫码即用**：手机扫描电脑端二维码，浏览器直接充当麦克风，无需下载App
-- 📱 **原生App可选**：Flutter原生App支持有线连接音响、蓝牙调音等进阶场景
-- 🎚️ **自动测量**：对数扫频信号 + 多点空间平均测量，自动生成校正EQ
-- 📐 **摆位引导**：智能检测左右平衡、音箱内倾角、距墙距离，引导最佳摆位
-- 🎯 **多种目标曲线**：哈曼室内曲线（默认推荐）、B&K中性曲线、平直曲线，支持自定义微调
-- 🔊 **全场景支持**：2.0/2.1有线音响、电脑/手机蓝牙音响，兼容带物理旋钮和官方调音App的设备
-- ⚡ **静默集成**：静默捆绑定制版Equalizer APO，系统级全局EQ生效，无需额外安装软件
+## 版本与授权
 
-## 🏗️ 项目结构
+- 桌面端要求登录。
+- 免费版支持摆位引导、完整测量与结果预览，不保存或应用配置。
+- 桌面专业版一次性购买，解锁混合相位 FIR、系统 EQ、A/B，以及当前系统校正的保存与应用。
+- 手机网页与伴侣 App 免费，通过配对会话使用，不要求登录。
+- 支付方式仅为微信支付与支付宝。
+- 签名许可证支持离线使用，默认离线有效期由授权服务配置。
 
+首版“配置保存”是把当前校正持久化为 Equalizer APO 活跃配置。多命名配置、历史测量和设备自动切换仍属于后续版本。
+
+授权与支付部署见 [商业授权说明](docs/COMMERCIAL_AUTH.md)。
+
+## 当前能力
+
+- Windows CPAL 输出设备枚举及左右声道 5 秒 ESS 扫频。
+- 五个位置、左右声道独立录音，共 10 次测量。
+- HTTPS 手机网页 + WebRTC DataChannel 点对点 PCM。
+- Cloudflare Worker + Durable Object 一次性信令，云端不转发音频。
+- Rust ESS 相关定位、反卷积、0.5 秒尾响、空间平均和目标曲线。
+- 两种互斥校正模式：
+  - 混合相位 FIR：幅度使用五点相对误差，相位使用主听音位左右 IR。
+  - 低延迟 PEQ：只应用 Biquad，不与全量 FIR 重复叠加。
+- 300 Hz 以下较强校正，300–600 Hz 平滑过渡，高频限制校正。
+- 单频提升上限 `+6 dB`，总预衰减限制在 `-3` 至 `-6 dB`。
+- Equalizer APO 托管 Include、左右 FIR WAV、PEQ、配置备份及等响度 A/B。
+- Windows NSIS 安装包构建。
+
+## 项目结构
+
+```text
+src/                         Vue 3 桌面界面
+src/services/                Tauri 命令与 WebRTC 桌面 Peer
+src/stores/                  校准会话共享状态
+src-tauri/src/               Tauri 命令、CPAL、校准会话、系统 EQ
+crates/dsp-core/             跨平台 Rust DSP
+dsp/                         Python 算法参考与数值基准
+mobile-web/                  HTTPS 手机测量网页
+cloudflare/signaling/        Worker + Durable Object 信令
+cloudflare/auth/             账户、离线许可证、微信/支付宝支付
+mobile-app/                  Flutter App 源码骨架
+docs/AI_HANDOFF.md           当前工程状态和后续任务
+docs/MACOS_PRODUCT_TECH_DESIGN.md
+scripts/cargo-local.ps1      当前 Windows 机器的隔离 Rust 构建
+scripts/tauri-local.ps1      当前 Windows 机器的安装包构建
 ```
-调音专家/
-├── src/                    # 桌面端Vue3前端
-│   ├── views/             # 向导页面：欢迎→设备选择→连接手机→摆位→测量→曲线→完成
-│   └── components/        # 通用组件
-├── src-tauri/             # Tauri Rust后端
-│   └── src/main.rs        # 包含HTTP/WebSocket服务器，提供Web App和实时通信
-├── mobile-web/            # 手机端网页版（单HTML文件，零依赖）
-│   └── index.html         # 扫码打开即可使用，支持麦克风录制+实时电平
-├── mobile-app/            # Flutter原生App（可选，用于有线/蓝牙场景）
-│   └── lib/
-├── dsp/                   # Python DSP核心
-│   ├── target_curves.py   # 哈曼/B&K/平直目标曲线生成
-│   ├── measurement.py     # 对数扫频测量、脉冲响应、频响平滑、多点平均
-│   ├── filter_design.py   # 自动PEQ滤波器设计（双二阶Biquad）
-│   └── eq_apo.py         # Equalizer APO配置生成
-└── package.json
-```
 
-## 🚀 快速开始
+## 环境
 
-### 环境依赖
-- Node.js 20+
-- Rust 工具链（Tauri需要）
-- Python 3.10+（DSP模块）
+- Node.js `>= 20.19`，推荐 22.12+。
+- Rust stable、MSVC C++ Build Tools、Windows SDK。
+- Python 3.10+ 仅用于算法基准，桌面运行时不依赖 Python。
+- Windows 系统级应用需要 Equalizer APO，并为目标输出设备启用 APO。
 
-### 安装依赖
-```bash
-# 安装前端依赖
+## 安装与验证
+
+```powershell
 npm install
+npm run build
 
-# 安装Python依赖
-pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt
+python -m pytest dsp\test_dsp_baseline.py -q
+
+cargo test --manifest-path crates\dsp-core\Cargo.toml
+cargo test --manifest-path src-tauri\Cargo.toml
 ```
 
-### 开发运行
-```bash
-npm run tauri dev
+当前 Windows 开发机使用项目内隔离工具链：
+
+```powershell
+scripts\cargo-local.ps1 test --manifest-path crates\dsp-core\Cargo.toml
+scripts\cargo-local.ps1 test --manifest-path src-tauri\Cargo.toml
+scripts\tauri-local.ps1 --bundles nsis
 ```
 
-首次启动会自动下载编译Tauri依赖，需要几分钟时间。
+已重新生成当前源码对应的开发构建：
 
-## 📱 使用流程
+```text
+src-tauri/target/release/tuning-expert.exe
+src-tauri/target/release/bundle/nsis/调音专家_0.1.0_x64-setup.exe
+```
 
-1. **打开电脑端软件**，点击"开始调音"
-2. **选择音响类型**：2.0/2.1/蓝牙（电脑连接）/蓝牙（手机连接）
-3. **选择音响功能**：是否带高低音旋钮、是否有官方调音App
-4. **连接手机**：
-   - 默认方式：用手机浏览器扫描二维码，直接打开网页即可（推荐）
-   - 进阶场景：下载原生App连接
-   - 专业用户：支持USB测量麦克风
-5. **摆位引导**（可跳过）：左右平衡→内倾角优化→距墙距离检测
-6. **开始测量**：5个位置自动测量，全程约30秒
-7. **选择目标曲线**：哈曼/B&K/平直，支持低音/高音自定义微调
-8. **完成调音**：EQ自动应用到系统，程序后台运行
+该开发构建未写入生产授权服务地址和许可证公钥，只用于构建验证。发布包必须按商业授权说明设置编译环境变量后重新构建。
 
-## 🔧 技术栈
+## 部署手机 HTTPS 页面
 
-| 模块 | 技术选型 |
-|------|---------|
-| 桌面端UI | Tauri 2.0 + Vue3 + TypeScript |
-| 后端通信 | Axum（HTTP/WebSocket服务器，端口8765） |
-| 手机Web | 原生HTML/JS，Web Audio API录音，WebSocket回传 |
-| 手机App | Flutter + WebSocket + 原生录音 |
-| DSP核心 | Python (numpy/scipy) |
-| 系统EQ | 静默捆绑定制版Equalizer APO |
+手机浏览器必须使用 HTTPS；局域网 `http://192.168.x.x` 不能可靠获取麦克风权限。
 
-## 🎯 设计理念
+```powershell
+cd cloudflare\signaling
+npm install
+npx wrangler login
+npm run check
+npm run deploy
+```
 
-1. **网页优先**：90%用户不需要下载App，扫码即用，最低使用门槛
-2. **傻瓜化向导**：分步向导式界面，用户只需要点"下一步"
-3. **硬件优先，软件兜底**：有物理旋钮先建议硬件调节，不足再用软件EQ
-4. **施罗德原则**：300Hz以下激进校正房间驻波，以上只做温和倾斜保护音色
-5. **Dirac级体验借鉴**：多点测量扩大甜点区，自动限幅保护，A/B对比试听
+把部署后的 Worker URL 绑定到 `mobile.tuning-expert.app`，或在启动桌面端前设置：
+
+```powershell
+$env:TUNING_EXPERT_MOBILE_URL = 'https://your-worker.workers.dev'
+```
+
+桌面二维码只携带 24 字节随机配对码。Worker 保存 offer/answer 十分钟；PCM 通过 WebRTC DataChannel 在手机和桌面之间传输。
+
+## 使用流程
+
+1. 选择电脑实际连接的音响类型和 Windows 输出设备。
+2. 扫描 HTTPS 二维码并在手机上允许麦克风。
+3. 完成可人工确认的摆位检查。
+4. 在主位、前、后、左、右五个位置分别测量左右声道。
+5. 选择目标曲线和 FIR/PEQ 模式。
+6. 检查真实预测曲线和安全预衰减。
+7. 应用到 Equalizer APO，并用保留相同 Preamp 的 A/B 旁路试听。
+
+## 尚未完成
+
+- Cloudflare 生产部署和真实域名绑定。本机 Wrangler 未登录。
+- 微信支付和支付宝尚未配置真实商户资料，授权 Worker 不能生产下单。
+- 真实手机到 Windows 的完整 10 次测量验收；本地双浏览器已验证信令和 DataChannel。
+- Equalizer APO 目标设备启用检测、自动安装和安装器捆绑。
+- 配置数据库、稳定设备 UID 绑定、历史测量及自动切换。
+- USB 测量麦和 `.cal` 文件。
+- 手机直连蓝牙音响的手机端扫频与时钟同步。
+- Flutter Android/iOS 平台目录和实机构建。
+- macOS Process Tap、Aggregate Device、AUHAL 输出和异常恢复。
+
+详细状态见 [AI Handoff](docs/AI_HANDOFF.md)。

@@ -1,6 +1,5 @@
 """
-混合相位FIR滤波器设计模块
-实现Dirac Live风格的混合相位校正：
+混合相位FIR滤波器设计模块：
 1. 同时校正幅度响应和相位/群延迟响应
 2. 对齐各频率的时间到达，改善瞬态响应
 3. 收紧脉冲响应，提升声像聚焦
@@ -99,7 +98,7 @@ class MixedPhaseCorrector:
             ir = np.pad(ir, (0, max_ir_len - len(ir)))
             
         # 2. 计算频率响应
-        n_fft = 8192
+        n_fft = max(8192, 1 << (max_ir_len * 2 - 1).bit_length())
         H = np.fft.rfft(ir, n=n_fft)
         freqs = np.fft.rfftfreq(n_fft, 1/fs)
         
@@ -111,31 +110,40 @@ class MixedPhaseCorrector:
         
         # 4. 计算目标幅度响应
         if target_magnitude_db is None:
-            target_mag_db = np.zeros_like(freqs)  # 默认平直
-        if target_freqs is not None:
+            target_mag_interp = np.zeros_like(freqs)
+        elif target_freqs is not None:
             target_mag_interp = np.interp(freqs, target_freqs, target_magnitude_db)
         else:
-            target_mag_interp = target_magnitude_db
+            target_mag_interp = np.asarray(target_magnitude_db, dtype=np.float64)
+            if target_mag_interp.shape != freqs.shape:
+                raise ValueError(
+                    "target_magnitude_db must match the FFT bins when target_freqs is omitted"
+                )
             
         # 5. 计算需要的幅度校正
         mag_correction_db = target_mag_interp - measured_mag_db
         
-        # 施罗德频率以上限制校正量（保护音色）
-        high_freq_mask = freqs > schroeder_freq
-        mag_correction_db[high_freq_mask] *= 0.4  # 高频只做40%校正
-        mag_correction_db = np.clip(mag_correction_db, -12, 9)
+        # 在施罗德频率之后平滑收紧校正，避免硬切换产生长时域振铃。
+        high_frequency_weight = self._transition_weight(
+            freqs, schroeder_freq, schroeder_freq * 2, 0.4
+        )
+        mag_correction_db *= high_frequency_weight
+        mag_correction_db = np.clip(mag_correction_db, -12, 6)
         
         # 6. 计算群延迟并校正
         # 群延迟 = -d(phase)/dω
-        group_delay = -np.gradient(measured_phase, 2 * np.pi * freqs / fs)
-        group_delay_ms = group_delay * 1000
+        omega_radians_per_second = 2 * np.pi * freqs
+        group_delay_seconds = -np.gradient(
+            measured_phase, omega_radians_per_second, edge_order=1
+        )
+        group_delay_ms = group_delay_seconds * 1000
         
         # 平滑群延迟
         group_delay_ms = self._smooth_response(freqs, group_delay_ms, 1/6)
         
         # 目标群延迟：平直（所有频率同时到达）
         # 参考低频平均延迟作为基准
-        low_freq_mask = freqs < 200
+        low_freq_mask = (freqs >= 20) & (freqs < 200)
         reference_delay = np.median(group_delay_ms[low_freq_mask])
         target_group_delay_ms = np.ones_like(freqs) * reference_delay
         
@@ -147,71 +155,52 @@ class MixedPhaseCorrector:
                                    -max_group_delay_correction_ms, 
                                    max_group_delay_correction_ms/2)
         
-        # 施罗德频率以上减少群延迟校正（高频相位感知弱）
-        gd_correction_ms[high_freq_mask] *= 0.5
+        # 高频群延迟校正也使用连续过渡，避免在分界频率引入相位拐点。
+        gd_correction_ms *= self._transition_weight(
+            freqs, schroeder_freq, schroeder_freq * 2, 0.5
+        )
         
-        # 7. 从幅度和相位校正构造期望频率响应
-        # 校正后的幅度
-        desired_mag = 10 ** ((measured_mag_db + mag_correction_db) / 20)
-        # 校正后的相位（对消原有群延迟偏差）
-        # 群延迟转相位：积分 -group_delay * dω
-        desired_phase = np.zeros_like(freqs)
+        # 7. 直接构造混合相位校正响应。
+        # 群延迟转相位：gd = -d(phi)/d(omega)。
+        correction_phase = np.zeros_like(freqs)
         omega = 2 * np.pi * freqs
         delta_omega = np.diff(omega)
         delta_gd = gd_correction_ms / 1000  # 转回秒
         
         for i in range(1, len(freqs)):
-            desired_phase[i] = desired_phase[i-1] - delta_gd[i-1] * delta_omega[i-1]
-        
-        # 构造复数频率响应
-        desired_H = desired_mag * np.exp(1j * desired_phase)
-        
-        # 8. 添加正则化（维纳滤波风格）避免深度零极点
-        # H_inv = conj(H) * desired / (|H|^2 + regularization)
-        H_conj = np.conj(H[:len(desired_H)])
-        H_mag_sq = np.abs(H[:len(desired_H)]) ** 2
+            correction_phase[i] = (
+                correction_phase[i-1] - delta_gd[i-1] * delta_omega[i-1]
+            )
+
+        # 8. 维纳风格置信度只抑制不可靠的提升，不改变目标相位。
+        H_mag_sq = np.abs(H) ** 2
+        max_power = np.max(H_mag_sq)
         
         # 频率相关正则化：高频正则化更强，避免噪声放大
-        reg = regularization * (1 + (freqs / (fs/4)) ** 2)
-        
-        inverse_H = (H_conj * desired_H) / (H_mag_sq + reg)
-        
-        # 9. 转换为最小相位 + 全通分解（混合相位设计）
-        # 先做最小相位逆滤波器
-        min_phase_taps = self._min_phase_from_magnitude(
-            np.abs(inverse_H), n_fft, fs
+        reg = regularization * max_power * (1 + (freqs / (fs/4)) ** 2)
+        reliability = H_mag_sq / (H_mag_sq + reg)
+        correction_magnitude = (
+            10 ** (mag_correction_db / 20) * reliability
         )
-        
-        # 再设计全通滤波器校正群延迟
-        allpass_taps = self._design_allpass_for_groupdelay(
-            freqs, gd_correction_ms, filter_length_ms, fs
-        )
-        
-        # 10. 卷积最小相位部分和全通部分，加上预延迟
-        fir_taps = signal.convolve(min_phase_taps, allpass_taps, mode='same')
-        
-        # 添加预延迟（将脉冲峰移到预延迟位置，容纳非因果部分）
+        correction_magnitude[0] = 1.0
+        correction_H = correction_magnitude * np.exp(1j * correction_phase)
+
+        # 9. IFFT是循环序列：索引0之后为正时间，尾部为负时间。
+        # 将零时刻映射到pre_delay位置，保留可控的非因果部分。
+        circular_taps = np.fft.irfft(correction_H, n=n_fft)
         pre_delay_samples = int(pre_delay_ms * fs / 1000)
-        fir_taps = np.pad(fir_taps, (pre_delay_samples, 0))
-        
-        # 截断到目标长度
         target_len = int(filter_length_ms * fs / 1000)
-        if len(fir_taps) > target_len:
-            fir_taps = fir_taps[:target_len]
-        else:
-            fir_taps = np.pad(fir_taps, (0, target_len - len(fir_taps)))
+        output_indices = np.arange(target_len) - pre_delay_samples
+        fir_taps = circular_taps[output_indices % n_fft].copy()
         
-        # 11. 加窗减少振铃
-        window = signal.windows.hann(len(fir_taps))
-        # 只在两端施加窗
-        fade_len = int(0.1 * len(fir_taps))
+        # 10. 只淡化截断边缘，保留中心校正脉冲。
+        window = np.ones(len(fir_taps))
+        fade_len = max(1, int(0.05 * len(fir_taps)))
         window[:fade_len] = np.linspace(0, 1, fade_len)
         window[-fade_len:] = np.linspace(1, 0, fade_len)
-        window[fade_len:-fade_len] = 1
         fir_taps *= window
         
-        # 12. 归一化增益
-        # 计算直流增益并归一化
+        # 11. 中频归一化只修正整体电平，不改变校正形状。
         w, h = signal.freqz(fir_taps, worN=n_fft, fs=fs)
         mid_gain = np.mean(np.abs(h[(w > 200) & (w < 1000)]))
         if mid_gain > 0:
@@ -270,46 +259,39 @@ class MixedPhaseCorrector:
                 smoothed[i] = response[i]
                 
         return smoothed
+
+    @staticmethod
+    def _transition_weight(
+        freqs: np.ndarray,
+        start_hz: float,
+        end_hz: float,
+        high_frequency_weight: float,
+    ) -> np.ndarray:
+        """在频段边界间生成连续的一阶导数平滑权重。"""
+        if end_hz <= start_hz:
+            return np.where(freqs > start_hz, high_frequency_weight, 1.0)
+        position = np.clip((freqs - start_hz) / (end_hz - start_hz), 0.0, 1.0)
+        smoothstep = position * position * (3.0 - 2.0 * position)
+        return 1.0 + (high_frequency_weight - 1.0) * smoothstep
     
     def _min_phase_from_magnitude(self, mag: np.ndarray, n_fft: int, fs: int) -> np.ndarray:
-        """从幅度响应构造最小相位滤波器（希尔伯特变换法）"""
-        # 确保长度一致
-        mag = mag[:n_fft//2 + 1]
-        
-        # 对数幅度
-        log_mag = np.log(np.maximum(mag, 1e-10))
-        
-        # 最小相位实部和虚部（希尔伯特变换关系）
-        # 创建完整谱用于希尔伯特变换
-        full_log_mag = np.concatenate([log_mag, np.flip(log_mag[1:-1])])
-        
-        # FFT希尔伯特变换
-        fft_log = np.fft.fft(full_log_mag)
-        n = len(full_log_mag)
-        h = np.zeros(n)
-        h[0] = 1
-        h[1:n//2] = 2
-        if n % 2 == 0:
-            h[n//2] = 1
-        
-        min_phase_spectrum = -np.fft.ifft(fft_log * 1j * h).real
-        
-        # 构造最小相位频率响应
-        min_phase_H = mag[:n_fft//2 + 1] * np.exp(1j * min_phase_spectrum[:n_fft//2 + 1])
-        
-        # 对称化用于IFFT
-        full_H = np.concatenate([min_phase_H, np.conj(np.flip(min_phase_H[1:-1]))])
-        
-        # IFFT得到时域系数
-        taps = np.fft.irfft(min_phase_H, n=n_fft)
-        
-        # 截取前半部分（最小相位能量集中在开头）
-        taps = taps[:n_fft//2]
-        
-        # 移除以循环卷积前缀
-        taps = np.roll(taps, n_fft//4)
-        
-        return taps
+        """从单边幅度谱通过实倒谱构造最小相位FIR。"""
+        del fs
+        log_magnitude = np.log(np.maximum(mag[:n_fft // 2 + 1], 1e-10))
+        real_cepstrum = np.fft.irfft(log_magnitude, n=n_fft)
+
+        minimum_phase_cepstrum = np.zeros_like(real_cepstrum)
+        minimum_phase_cepstrum[0] = real_cepstrum[0]
+        minimum_phase_cepstrum[1:n_fft // 2] = (
+            2 * real_cepstrum[1:n_fft // 2]
+        )
+        minimum_phase_cepstrum[n_fft // 2] = real_cepstrum[n_fft // 2]
+
+        minimum_phase_response = np.exp(
+            np.fft.rfft(minimum_phase_cepstrum, n=n_fft)
+        )
+        taps = np.fft.irfft(minimum_phase_response, n=n_fft)
+        return taps[:n_fft // 2]
     
     def _design_allpass_for_groupdelay(
         self, 
@@ -338,20 +320,20 @@ class MixedPhaseCorrector:
         
         allpass_H = np.exp(1j * target_phase_interp)
         
-        # 对称化
-        full_H = np.concatenate([allpass_H, np.conj(np.flip(allpass_H[1:-1]))])
-        
-        # IFFT
-        taps = np.fft.irfft(allpass_H, n=n_fft)
-        
-        # 加窗截取
+        # IFFT结果是循环序列，先移到中心再截取因果窗口。
+        circular_taps = np.fft.irfft(allpass_H, n=n_fft)
+        centered_taps = np.fft.fftshift(circular_taps)
+
         window = signal.windows.kaiser(n_taps, beta=6)
-        center = len(taps) // 2
+        center = len(centered_taps) // 2
         start = center - n_taps // 2
-        taps = taps[start:start + n_taps] * window
-        
-        # 归一化
-        taps /= np.max(np.abs(taps)) + 1e-10
+        taps = centered_taps[start:start + n_taps] * window
+
+        _, response = signal.freqz(taps, worN=2048, fs=fs)
+        audible = np.abs(response)
+        reference_gain = np.median(audible[audible > 1e-8])
+        if reference_gain > 0:
+            taps /= reference_gain
         
         return taps
     

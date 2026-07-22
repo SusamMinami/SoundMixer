@@ -8,10 +8,15 @@ import PlacementGuide from './views/PlacementGuide.vue'
 import Measure from './views/Measure.vue'
 import CurveEdit from './views/CurveEdit.vue'
 import Complete from './views/Complete.vue'
+import Login from './views/Login.vue'
+import Account from './views/Account.vue'
+import { refreshAuthStatus } from './stores/account'
 import './style.css'
 
 const routes = [
+  { path: '/login', component: Login, meta: { public: true } },
   { path: '/', component: Welcome },
+  { path: '/account', component: Account },
   { path: '/device', component: DeviceSelect },
   { path: '/connect', component: ConnectPhone },
   { path: '/placement', component: PlacementGuide },
@@ -23,6 +28,18 @@ const routes = [
 const router = createRouter({
   history: createWebHashHistory(),
   routes,
+})
+
+router.beforeEach(async (to) => {
+  if (to.meta.public) return true
+  const status = await refreshAuthStatus()
+  if (!status.signed_in) {
+    return {
+      path: '/login',
+      query: { redirect: to.fullPath },
+    }
+  }
+  return true
 })
 
 createApp(App).use(router).mount('#app')

@@ -1,371 +1,247 @@
 <template>
   <WizardLayout
-    title="开始声学测量"
+    title="声学测量"
     :current-step="4"
     :total-steps="6"
-    :can-proceed="measurementComplete"
+    :can-proceed="allComplete"
     next-text="选择目标曲线"
     @next="next"
     @back="back"
   >
     <div class="measure-page">
-      <div class="measure-card card">
-        <div v-if="!measuring && !measurementComplete" class="measure-intro">
-          <div class="mic-icon">🎤</div>
-          <h3>测量准备</h3>
-          <p>请确保：</p>
-          <ul>
-            <li>手机固定在支架上，麦克风垂直向上指向天花板</li>
-            <li>手机位于主听音位，与耳朵齐平</li>
-            <li>房间保持安静，不要说话或移动</li>
-            <li>我们将在5个位置进行测量，每个位置约5秒</li>
-          </ul>
-          
-          <div class="volume-hint">
-            <p>请调节音响音量到正常聆听音量</p>
-            <div class="volume-demo">
-              <button class="btn btn-secondary btn-small" @click="playTestTone">
-                播放测试音
-              </button>
+      <section class="panel">
+        <div class="progress-row">
+          <span class="eyebrow">测量进度</span>
+          <strong>{{ completedCount }} / {{ pointNames.length }}</strong>
+        </div>
+        <div class="points">
+          <button
+            v-for="(name, index) in pointNames"
+            :key="name"
+            class="point"
+            :class="{
+              active: currentPoint === index + 1,
+              done: measurementResults[index],
+            }"
+            :disabled="measuring"
+            @click="selectPoint(index + 1)"
+          >
+            <span>{{ index + 1 }}</span>
+            <div>
+              <strong>{{ name }}</strong>
+              <small>{{ measurementResults[index] ? '已完成' : '待测量' }}</small>
             </div>
-          </div>
-
-          <button class="btn btn-primary start-measure-btn" @click="startMeasurement">
-            开始测量
           </button>
         </div>
+      </section>
 
-        <div v-if="measuring" class="measuring">
-          <div class="progress-circle">
-            <svg width="120" height="120" viewBox="0 0 120 120">
-              <circle cx="60" cy="60" r="50" fill="none" stroke="rgba(255,255,255,0.1)" stroke-width="8"/>
-              <circle 
-                cx="60" cy="60" r="50" 
-                fill="none" 
-                stroke="url(#gradient)" 
-                stroke-width="8"
-                stroke-linecap="round"
-                :stroke-dasharray="circumference"
-                :stroke-dashoffset="circumference - (progress / 100) * circumference"
-                transform="rotate(-90 60 60)"
-              />
-              <defs>
-                <linearGradient id="gradient" x1="0%" y1="0%" x2="100%" y2="0%">
-                  <stop offset="0%" stop-color="#667eea"/>
-                  <stop offset="100%" stop-color="#764ba2"/>
-                </linearGradient>
-              </defs>
-            </svg>
-            <div class="progress-text">{{ currentPoint }}/{{ totalPoints }}</div>
+      <section class="panel work-area">
+        <div v-if="!allComplete" class="instruction">
+          <span class="eyebrow">{{ currentPointName }}</span>
+          <h3>{{ measuring ? phaseText : '把手机移动到该位置' }}</h3>
+          <p>
+            手机麦克风朝上并保持与耳朵高度一致。点击开始后请保持安静，系统会自动播放左右声道扫频。
+          </p>
+          <div v-if="measuring" class="activity">
+            <span></span><span></span><span></span><span></span>
           </div>
-          <h3>{{ pointName }}</h3>
-          <p class="hint">正在播放测试扫频信号，请保持安静...</p>
-          
-          <div class="points-preview">
-            <div 
-              v-for="(name, i) in pointNames" 
-              :key="i"
-              class="point"
-              :class="{ done: i+1 < currentPoint, active: i+1 === currentPoint }"
-              :title="name"
-            ></div>
-          </div>
-        </div>
-
-        <div v-if="measurementComplete" class="measure-complete">
-          <div class="complete-icon">✓</div>
-          <h3>测量完成！</h3>
-          <p>已成功采集{{ totalPoints }}个位置的声学数据</p>
-          <div class="preview-chart">
-            <canvas ref="chartCanvas" width="500" height="220"></canvas>
-          </div>
-          <div class="legend">
-            <span class="red">— 测量得到的频响</span>
-          </div>
-          <button class="btn btn-secondary" @click="restart">
-            重新测量
+          <button class="btn btn-primary" :disabled="measuring" @click="measurePoint">
+            {{ measuring ? '正在测量…' : measurementResults[currentPoint - 1] ? '重新测量此位置' : '开始测量' }}
           </button>
+          <p v-if="errorMessage" class="error">{{ errorMessage }}</p>
         </div>
-      </div>
+
+        <div v-else class="result-area">
+          <span class="eyebrow">真实测量结果</span>
+          <h3>五个位置已完成</h3>
+          <p>红线为五点空间平均频响，下一步将基于该数据生成校正。</p>
+          <canvas ref="chartCanvas" width="680" height="240"></canvas>
+        </div>
+      </section>
     </div>
   </WizardLayout>
 </template>
 
 <script setup lang="ts">
-import { ref, onUnmounted } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import WizardLayout from '../components/WizardLayout.vue'
+import {
+  createMeasurementSession,
+  playMeasurementSweep,
+  submitMeasurementRecording,
+} from '../services/backend'
+import { measurementPeer } from '../services/webrtc'
+import {
+  config,
+  measurementResults,
+  measurementSession,
+} from '../stores/tuning'
 
 const router = useRouter()
-
-const measuring = ref(false)
-const measurementComplete = ref(false)
-const progress = ref(0)
 const currentPoint = ref(1)
-const totalPoints = ref(5)
+const measuring = ref(false)
+const phaseText = ref('')
+const errorMessage = ref('')
 const chartCanvas = ref<HTMLCanvasElement | null>(null)
-const pointName = ref('')
+const captured: number[] = []
+let capturedSampleRate = 48000
+let disposeAudio: (() => void) | null = null
+let captureSequence = 0
+let activeCaptureId: number | null = null
 
-const circumference = 2 * Math.PI * 50
-const pointNames = ['主听音位', '主位前方30cm', '主位后方30cm', '主位左侧30cm', '主位右侧30cm']
+const pointNames = [
+  '主听音位',
+  '前方 30 cm',
+  '后方 30 cm',
+  '左侧 30 cm',
+  '右侧 30 cm',
+]
+const currentPointName = computed(() => pointNames[currentPoint.value - 1])
+const completedCount = computed(() => measurementResults.value.filter(Boolean).length)
+const allComplete = computed(() => completedCount.value === pointNames.length)
 
-let measureInterval: number | null = null
-
-const playTestTone = () => {
-  alert('（原型中）将播放粉红噪音测试音，请调节音量')
+function selectPoint(point: number) {
+  currentPoint.value = point
 }
 
-const startMeasurement = () => {
+async function measurePoint() {
+  errorMessage.value = ''
   measuring.value = true
-  currentPoint.value = 1
-  progress.value = 0
-  measureNextPoint()
-}
-
-const measureNextPoint = () => {
-  if (currentPoint.value > totalPoints.value) {
-    measuring.value = false
-    measurementComplete.value = true
-    setTimeout(drawPreviewChart, 100)
-    return
-  }
-
-  pointName.value = pointNames[currentPoint.value - 1]
-  
-  let pointProgress = 0
-  measureInterval = window.setInterval(() => {
-    pointProgress += 2
-    progress.value = ((currentPoint.value - 1) / totalPoints.value) * 100 + (pointProgress / 100) * (100 / totalPoints.value)
-    
-    if (pointProgress >= 100) {
-      if (measureInterval) clearInterval(measureInterval)
-      currentPoint.value++
-      setTimeout(measureNextPoint, 800)
+  captured.length = 0
+  try {
+    if (!measurementSession.value) {
+      measurementSession.value = await createMeasurementSession()
     }
-  }, 60)
+    measurementPeer.send({
+      type: 'measurement-point',
+      point: currentPoint.value,
+      total: pointNames.length,
+      name: currentPointName.value,
+    })
+    const left = await captureChannel(0, '播放左声道扫频')
+    const right = await captureChannel(1, '播放右声道扫频')
+    const result = {
+      ...left,
+      magnitude_db: left.magnitude_db.map((value, index) => {
+        const linear = (10 ** (value / 20) + 10 ** (right.magnitude_db[index] / 20)) / 2
+        return 20 * Math.log10(linear)
+      }),
+    }
+    measurementResults.value[currentPoint.value - 1] = result
+    measurementResults.value = [...measurementResults.value]
+    const nextIncomplete = measurementResults.value.findIndex((value) => !value)
+    if (nextIncomplete >= 0) currentPoint.value = nextIncomplete + 1
+    await nextTick()
+    if (allComplete.value) drawChart()
+  } catch (error) {
+    if (activeCaptureId !== null) {
+      try { await measurementPeer.stopMeasurement(activeCaptureId) } catch {}
+      activeCaptureId = null
+    }
+    errorMessage.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    measuring.value = false
+  }
 }
 
-const drawPreviewChart = () => {
-  if (!chartCanvas.value) return
-  const ctx = chartCanvas.value.getContext('2d')
-  if (!ctx) return
+async function captureChannel(channel: number, label: string) {
+  captured.length = 0
+  const captureId = ++captureSequence
+  activeCaptureId = captureId
+  measurementPeer.send({ type: 'start-measurement', captureId })
+  phaseText.value = '校准背景噪声'
+  await wait(650)
+  phaseText.value = label
+  await playMeasurementSweep(channel, config.outputDeviceId)
+  phaseText.value = '采集房间尾响'
+  await wait(850)
+  await measurementPeer.stopMeasurement(captureId)
+  activeCaptureId = null
+  const measurementKey = (currentPoint.value - 1) * 2 + channel + 1
+  return submitMeasurementRecording(
+    measurementKey,
+    capturedSampleRate,
+    [...captured],
+  )
+}
 
-  const w = chartCanvas.value.width
-  const h = chartCanvas.value.height
-  
-  ctx.clearRect(0, 0, w, h)
-  
-  ctx.strokeStyle = 'rgba(255,255,255,0.1)'
-  ctx.lineWidth = 1
-  for (let i = 0; i <= 6; i++) {
-    const y = (i / 6) * h
-    ctx.beginPath()
-    ctx.moveTo(0, y)
-    ctx.lineTo(w, y)
-    ctx.stroke()
+function drawChart() {
+  const canvas = chartCanvas.value
+  if (!canvas || measurementResults.value.length === 0) return
+  const context = canvas.getContext('2d')
+  if (!context) return
+  const width = canvas.width
+  const height = canvas.height
+  context.clearRect(0, 0, width, height)
+  context.strokeStyle = '#e5e5e7'
+  for (let row = 0; row <= 4; row++) {
+    const y = 20 + row * (height - 40) / 4
+    context.beginPath()
+    context.moveTo(42, y)
+    context.lineTo(width - 10, y)
+    context.stroke()
   }
-
-  // 频率标签
-  ctx.fillStyle = 'rgba(255,255,255,0.5)'
-  ctx.font = '11px sans-serif'
-  const freqs = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]
-  freqs.forEach(f => {
-    const x = (Math.log10(f) - Math.log10(20)) / (Math.log10(20000) - Math.log10(20)) * w
-    ctx.fillText(f >= 1000 ? `${f/1000}k` : `${f}`, x - 8, h - 5)
+  const reference = measurementResults.value[0]
+  const average = reference.magnitude_db.map((_, index) => {
+    const linear = measurementResults.value.reduce(
+      (sum, result) => sum + 10 ** (result.magnitude_db[index] / 20),
+      0,
+    ) / measurementResults.value.length
+    return 20 * Math.log10(linear)
   })
-
-  ctx.beginPath()
-  ctx.strokeStyle = '#ef4444'
-  ctx.lineWidth = 2
-  ctx.setLineDash([5, 5])
-  
-  for (let x = 0; x < w; x++) {
-    let y = h * 0.5
-    y += Math.sin(x * 0.025) * 45
-    y += Math.sin(x * 0.06) * 20
-    y += (Math.random() - 0.5) * 3
-    y = Math.max(20, Math.min(h - 20, y))
-    if (x === 0) ctx.moveTo(x, y)
-    else ctx.lineTo(x, y)
-  }
-  ctx.stroke()
-  ctx.setLineDash([])
+  const center = average.reduce((sum, value) => sum + value, 0) / average.length
+  context.strokeStyle = '#d70015'
+  context.lineWidth = 2
+  context.beginPath()
+  reference.frequencies_hz.forEach((frequency, index) => {
+    const x = 42 + (Math.log10(frequency) - Math.log10(20))
+      / (Math.log10(20000) - Math.log10(20)) * (width - 52)
+    const y = height / 2 - (average[index] - center) * 3
+    if (index === 0) context.moveTo(x, y)
+    else context.lineTo(x, y)
+  })
+  context.stroke()
 }
 
-const restart = () => {
-  measurementComplete.value = false
-  currentPoint.value = 1
-  progress.value = 0
-}
-
-onUnmounted(() => {
-  if (measureInterval) clearInterval(measureInterval)
+onMounted(() => {
+  disposeAudio = measurementPeer.onAudio((frame) => {
+    if (!measuring.value) return
+    capturedSampleRate = frame.sampleRate
+    captured.push(...frame.samples)
+  })
+  if (allComplete.value) nextTick(drawChart)
 })
+onUnmounted(() => disposeAudio?.())
 
-const next = () => {
-  router.push('/curve')
-}
-
-const back = () => {
-  router.push('/placement')
-}
+const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
+const next = () => router.push('/curve')
+const back = () => router.push('/placement')
 </script>
 
 <style scoped>
-.measure-page {
-  width: 600px;
-  max-width: 100%;
-}
-
-.measure-card {
-  text-align: center;
-  padding: 40px;
-}
-
-.mic-icon {
-  font-size: 64px;
-  margin-bottom: 16px;
-}
-
-.measure-intro h3,
-.measuring h3,
-.measure-complete h3 {
-  font-size: 24px;
-  margin-bottom: 16px;
-}
-
-.measure-intro p {
-  color: rgba(255, 255, 255, 0.7);
-  margin-bottom: 8px;
-}
-
-.measure-intro ul {
-  text-align: left;
-  list-style: none;
-  margin: 16px auto 20px;
-  max-width: 400px;
-}
-
-.measure-intro li {
-  padding: 8px 0;
-  padding-left: 24px;
-  position: relative;
-  color: rgba(255, 255, 255, 0.8);
-  font-size: 14px;
-}
-
-.measure-intro li::before {
-  content: '✓';
-  position: absolute;
-  left: 0;
-  color: #22c55e;
-}
-
-.volume-hint {
-  margin: 20px 0;
-  padding: 16px;
-  background: rgba(245, 158, 11, 0.1);
-  border-radius: 8px;
-}
-
-.volume-hint p {
-  margin-bottom: 12px;
-  color: #f59e0b;
-}
-
-.volume-demo {
-  display: flex;
-  justify-content: center;
-}
-
-.btn-small {
-  padding: 8px 16px;
-  font-size: 13px;
-}
-
-.start-measure-btn {
-  padding: 14px 40px;
-  font-size: 16px;
-}
-
-.measuring .progress-circle {
-  position: relative;
-  display: inline-block;
-  margin-bottom: 24px;
-}
-
-.progress-text {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  font-size: 24px;
-  font-weight: 600;
-}
-
-.hint {
-  color: rgba(255, 255, 255, 0.6);
-  margin-bottom: 32px;
-}
-
-.points-preview {
-  display: flex;
-  justify-content: center;
-  gap: 12px;
-}
-
-.point {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.2);
-}
-
-.point.done {
-  background: #22c55e;
-}
-
-.point.active {
-  background: #667eea;
-  animation: pulse-point 1s infinite;
-}
-
-@keyframes pulse-point {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.3); }
-}
-
-.complete-icon {
-  width: 80px;
-  height: 80px;
-  border-radius: 50%;
-  background: rgba(34, 197, 94, 0.2);
-  color: #22c55e;
-  font-size: 40px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin: 0 auto 20px;
-}
-
-.preview-chart {
-  margin: 24px auto;
-  background: rgba(0, 0, 0, 0.2);
-  border-radius: 8px;
-  padding: 16px;
-  max-width: 500px;
-}
-
-.preview-chart canvas {
-  width: 100%;
-  height: auto;
-}
-
-.legend {
-  text-align: center;
-  font-size: 13px;
-  margin-bottom: 20px;
-}
-
-.legend .red { color: #ef4444; }
+.measure-page { width: 760px; max-width: 100%; display: grid; grid-template-columns: 240px 1fr; gap: 16px; }
+.panel { padding: 22px; border: 1px solid #e5e5e7; border-radius: 18px; background: #fff; }
+.progress-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
+.eyebrow { color: #0066cc; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .6px; }
+.points { display: flex; flex-direction: column; gap: 8px; }
+.point { display: flex; align-items: center; gap: 11px; width: 100%; padding: 10px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: #1d1d1f; text-align: left; cursor: pointer; }
+.point > span { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: #e8e8ed; font-size: 12px; }
+.point strong, .point small { display: block; }
+.point small { margin-top: 2px; color: #8e8e93; }
+.point.active { border-color: #0066cc; background: #f2f8ff; }
+.point.done > span { background: #dff7e5; color: #187a31; }
+.work-area { min-height: 390px; display: grid; place-items: center; }
+.instruction, .result-area { width: 100%; text-align: center; }
+h3 { margin: 9px 0; color: #1d1d1f; font-size: 24px; }
+p { color: #6e6e73; line-height: 1.55; }
+.activity { display: flex; justify-content: center; gap: 6px; height: 38px; margin: 28px 0 18px; align-items: center; }
+.activity span { width: 5px; height: 12px; border-radius: 3px; background: #0066cc; animation: level .8s ease-in-out infinite alternate; }
+.activity span:nth-child(2) { animation-delay: .15s; }
+.activity span:nth-child(3) { animation-delay: .3s; }
+.activity span:nth-child(4) { animation-delay: .45s; }
+@keyframes level { to { height: 34px; } }
+.error { margin-top: 14px; color: #b42318; }
+canvas { width: 100%; height: auto; margin-top: 20px; border-radius: 10px; background: #fafafc; }
+@media (max-width: 700px) { .measure-page { grid-template-columns: 1fr; } }
 </style>

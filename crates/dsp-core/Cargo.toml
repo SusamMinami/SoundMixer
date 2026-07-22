@@ -1,0 +1,11 @@
+[package]
+name = "dsp-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+
+[dependencies]
+num-complex = "0.4"
+rustfft = "6.2"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"

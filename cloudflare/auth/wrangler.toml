@@ -1,0 +1,13 @@
+name = "tuning-expert-auth"
+main = "src/index.ts"
+compatibility_date = "2026-07-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "tuning-expert-auth"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[vars]
+PRO_PRICE_CNY_FEN = "29900"
+OFFLINE_LICENSE_DAYS = "90"

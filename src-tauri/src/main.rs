@@ -1,292 +1,315 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use axum::{
-    extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
-        State,
-    },
-    http::StatusCode,
-    response::IntoResponse,
-    routing::get,
-    Router,
-};
-use futures_util::{sink::SinkExt, stream::StreamExt};
-use serde::{Deserialize, Serialize};
-use std::{
-    net::SocketAddr,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
-use tauri::{Manager, State as TauriState, SystemTray, SystemTrayEvent, SystemTrayMenu};
-use tokio::sync::broadcast;
+mod audio_output;
+mod auth;
+mod calibration;
+mod system_eq;
 
-// 应用状态
-#[derive(Debug, Clone)]
+use audio_output::{list_output_devices, play_mono_sweep, AudioOutputDevice};
+use auth::{AccountPlan, AuthService, AuthStatus, PaymentOrder, PaymentProvider};
+use calibration::{CalibrationRequest, CalibrationResult, CalibrationSession};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::Arc;
+use system_eq::{create_system_eq_backend, EqBackendStatus, EqProfile, SystemEqBackend};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Manager, State};
+use tokio::sync::Mutex;
+
 struct AppState {
-    phone_connected: Arc<Mutex<bool>>,
-    tx: broadcast::Sender<ServerMessage>,
-    resource_dir: PathBuf,
+    auth: AuthService,
+    calibration: Mutex<Option<CalibrationSession>>,
+    correction: Mutex<Option<CalibrationResult>>,
+    eq_backend: Box<dyn SystemEqBackend>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type")]
-enum ClientMessage {
-    PhoneReady { sample_rate: u32 },
-    AudioData {
-        timestamp: u64,
-        sample_rate: u32,
-        data: Vec<i16>,
-    },
-    Pong,
+#[derive(Debug, Clone, Serialize)]
+struct MeasurementSessionInfo {
+    id: String,
+    sample_rate: u32,
+    sweep_duration_seconds: f32,
+    sweep_samples: Vec<f32>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type")]
-enum ServerMessage {
-    StartMeasurement {
-        config: MeasurementConfig,
-    },
-    StopMeasurement,
-    MeasurementPoint {
-        point: u32,
-        total: u32,
-        name: String,
-    },
-    MeasurementComplete,
-    PhoneConnected {
-        connected: bool,
-    },
-    Ping,
+#[derive(Debug, Clone, Serialize)]
+struct ServerInfo {
+    transport: String,
+    secure_mobile_url: String,
+    local_api_url: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct MeasurementConfig {
-    points: u32,
-    sweep_duration: f32,
-}
-
-// 构建系统托盘
-fn build_tray() -> SystemTray {
-    let tray_menu = SystemTrayMenu::new()
-        .add_item(tauri::CustomMenuItem::new("show", "显示主窗口"))
-        .add_item(tauri::CustomMenuItem::new("enable", "启用调音"))
-        .add_item(tauri::CustomMenuItem::new("disable", "禁用调音"))
-        .add_separator()
-        .add_item(tauri::CustomMenuItem::new("quit", "退出"));
-
-    SystemTray::new().with_menu(tray_menu)
-}
-
-// 获取本机局域网IP
-fn get_local_ip() -> Option<String> {
-    use local_ip_address::local_ip;
-    local_ip().ok().map(|ip| ip.to_string())
-}
-
-// WebSocket处理
-async fn ws_handler(
-    ws: WebSocketUpgrade,
-    State(state): State<Arc<AppState>>,
-) -> impl IntoResponse {
-    ws.on_upgrade(|socket| handle_socket(socket, state))
-}
-
-async fn handle_socket(socket: WebSocket, state: Arc<AppState>) {
-    let (mut sender, mut receiver) = socket.split();
-    let tx = state.tx.clone();
-    let mut rx = tx.subscribe();
-
-    // 标记手机已连接
-    *state.phone_connected.lock().unwrap() = true;
-    let _ = tx.send(ServerMessage::PhoneConnected { connected: true });
-
-    // 转发服务器消息到WebSocket
-    let mut send_task = tokio::spawn(async move {
-        while let Ok(msg) = rx.recv().await {
-            if let Ok(json) = serde_json::to_string(&msg) {
-                if sender.send(Message::Text(json)).await.is_err() {
-                    break;
-                }
-            }
-        }
-    });
-
-    // 处理来自手机的消息
-    let state_clone = state.clone();
-    let mut recv_task = tokio::spawn(async move {
-        while let Some(Ok(msg)) = receiver.next().await {
-            if let Message::Text(text) = msg {
-                if let Ok(client_msg) = serde_json::from_str::<ClientMessage>(&text) {
-                    match client_msg {
-                        ClientMessage::PhoneReady { sample_rate } => {
-                            println!("Phone ready, sample rate: {}", sample_rate);
-                        }
-                        ClientMessage::AudioData { data, .. } => {
-                            // 处理音频数据（转发到DSP）
-                            println!("Received audio data: {} samples", data.len());
-                        }
-                        ClientMessage::Pong => {}
-                    }
-                }
-            }
-        }
-    });
-
-    // 等待任意任务结束
-    tokio::select! {
-        _ = &mut send_task => recv_task.abort(),
-        _ = &mut recv_task => send_task.abort(),
-    };
-
-    // 标记手机断开连接
-    *state.phone_connected.lock().unwrap() = false;
-    let _ = tx.send(ServerMessage::PhoneConnected { connected: false });
-}
-
-// 提供手机端Web App
-async fn serve_mobile_web(State(state): State<Arc<AppState>>) -> impl IntoResponse {
-    let index_path = state.resource_dir.join("mobile-web").join("index.html");
-    match tokio::fs::read_to_string(&index_path).await {
-        Ok(content) => (
-            StatusCode::OK,
-            [("content-type", "text/html; charset=utf-8")],
-            content,
-        ),
-        Err(_) => (
-            StatusCode::NOT_FOUND,
-            [("content-type", "text/plain")],
-            "Mobile web not found".to_string(),
-        ),
+#[tauri::command]
+fn get_server_info() -> ServerInfo {
+    ServerInfo {
+        transport: "webrtc-datachannel".to_string(),
+        secure_mobile_url: std::env::var("TUNING_EXPERT_MOBILE_URL")
+            .unwrap_or_else(|_| "https://mobile.tuning-expert.app".to_string()),
+        local_api_url: "tauri://localhost".to_string(),
     }
 }
 
-// Tauri命令：获取服务器信息
 #[tauri::command]
-fn get_server_info(state: TauriState<'_, Arc<AppState>>) -> (String, u16, String) {
-    let ip = get_local_ip().unwrap_or_else(|| "127.0.0.1".to_string());
-    let port = 8765;
-    let url = format!("http://{}:{}/mobile", ip, port);
-    (ip, port, url)
+fn get_output_devices() -> Result<Vec<AudioOutputDevice>, String> {
+    list_output_devices()
 }
 
-// Tauri命令：检查手机连接状态
 #[tauri::command]
-fn is_phone_connected(state: TauriState<'_, Arc<AppState>>) -> bool {
-    *state.phone_connected.lock().unwrap()
+async fn get_auth_status(state: State<'_, Arc<AppState>>) -> Result<AuthStatus, String> {
+    Ok(state.auth.status().await)
 }
 
-// Tauri命令：开始测量
 #[tauri::command]
-async fn start_measurement(
-    state: TauriState<'_, Arc<AppState>>,
-    points: u32,
-) -> Result<(), String> {
-    let msg = ServerMessage::StartMeasurement {
-        config: MeasurementConfig {
-            points,
-            sweep_duration: 5.0,
-        },
-    };
-    state
-        .tx
-        .send(msg)
-        .map_err(|e| format!("Send error: {}", e))?;
+async fn login(
+    state: State<'_, Arc<AppState>>,
+    email: String,
+    password: String,
+) -> Result<AuthStatus, String> {
+    state.auth.login(&email, &password).await
+}
+
+#[tauri::command]
+async fn register(
+    state: State<'_, Arc<AppState>>,
+    email: String,
+    password: String,
+) -> Result<AuthStatus, String> {
+    state.auth.register(&email, &password).await
+}
+
+#[tauri::command]
+async fn logout(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let _ = state.eq_backend.set_enabled(false).await;
+    state.auth.logout().await?;
+    *state.calibration.lock().await = None;
+    *state.correction.lock().await = None;
     Ok(())
 }
 
-// Tauri命令：发送测量点位进度
 #[tauri::command]
-async fn send_measurement_point(
-    state: TauriState<'_, Arc<AppState>>,
+async fn create_payment_order(
+    state: State<'_, Arc<AppState>>,
+    provider: PaymentProvider,
+) -> Result<PaymentOrder, String> {
+    state.auth.create_payment_order(provider).await
+}
+
+#[tauri::command]
+async fn check_payment_order(
+    state: State<'_, Arc<AppState>>,
+    order_id: String,
+) -> Result<PaymentOrder, String> {
+    state.auth.check_payment_order(&order_id).await
+}
+
+#[tauri::command]
+async fn create_measurement_session(
+    state: State<'_, Arc<AppState>>,
+) -> Result<MeasurementSessionInfo, String> {
+    state.auth.require_authenticated().await?;
+    let (session, sweep_samples) = CalibrationSession::new()?;
+    let info = MeasurementSessionInfo {
+        id: session.id.clone(),
+        sample_rate: session.sweep.sample_rate,
+        sweep_duration_seconds: session.sweep.duration_seconds,
+        sweep_samples,
+    };
+    *state.calibration.lock().await = Some(session);
+    *state.correction.lock().await = None;
+    Ok(info)
+}
+
+#[tauri::command]
+async fn play_measurement_sweep(
+    state: State<'_, Arc<AppState>>,
+    channel: usize,
+    device_id: Option<String>,
+) -> Result<(), String> {
+    state.auth.require_authenticated().await?;
+    let guard = state.calibration.lock().await;
+    let session = guard
+        .as_ref()
+        .ok_or_else(|| "请先创建测量会话".to_string())?;
+    let sweep = dsp_core::generate_log_sweep(session.sweep).map_err(|error| error.to_string())?;
+    let sample_rate = session.sweep.sample_rate;
+    drop(guard);
+    tokio::task::spawn_blocking(move || {
+        play_mono_sweep(sweep, sample_rate, channel, device_id.as_deref())
+    })
+    .await
+    .map_err(|error| format!("扫频播放任务失败: {error}"))?
+}
+
+#[tauri::command]
+async fn submit_measurement_recording(
+    state: State<'_, Arc<AppState>>,
     point: u32,
-    total: u32,
-    name: String,
-) -> Result<(), String> {
-    let msg = ServerMessage::MeasurementPoint { point, total, name };
-    state
-        .tx
-        .send(msg)
-        .map_err(|e| format!("Send error: {}", e))?;
-    Ok(())
+    sample_rate: u32,
+    samples: Vec<f32>,
+) -> Result<dsp_core::MeasurementResult, String> {
+    state.auth.require_authenticated().await?;
+    let mut guard = state.calibration.lock().await;
+    guard
+        .as_mut()
+        .ok_or_else(|| "测量会话不存在".to_string())?
+        .add_recording(point, sample_rate, samples)
 }
 
-// Tauri命令：停止测量
 #[tauri::command]
-async fn stop_measurement(state: TauriState<'_, Arc<AppState>>) -> Result<(), String> {
-    state
-        .tx
-        .send(ServerMessage::StopMeasurement)
-        .map_err(|e| format!("Send error: {}", e))?;
-    Ok(())
+async fn generate_correction(
+    state: State<'_, Arc<AppState>>,
+    request: CalibrationRequest,
+) -> Result<CalibrationResult, String> {
+    let claims = state.auth.require_authenticated().await?;
+    if request.use_mixed_phase && claims.plan != AccountPlan::Pro {
+        return Err("混合相位 FIR 需要桌面专业版".to_string());
+    }
+    let guard = state.calibration.lock().await;
+    let mut result = guard
+        .as_ref()
+        .ok_or_else(|| "测量会话不存在".to_string())?
+        .generate_correction(request)?;
+    drop(guard);
+    if claims.plan == AccountPlan::Pro {
+        *state.correction.lock().await = Some(result.clone());
+    } else {
+        result.filters.clear();
+        result.fir_channels.clear();
+        *state.correction.lock().await = None;
+    }
+    Ok(result)
 }
 
-#[tokio::main]
-async fn main() {
-    // 初始化状态
-    let (tx, _rx) = broadcast::channel(100);
-    let resource_dir = dirs::resource_dir().unwrap_or_else(|_| PathBuf::from("."));
-    
-    // 开发模式下使用当前目录
-    let resource_dir = if resource_dir.join("mobile-web").exists() {
-        resource_dir
-    } else {
-        std::env::current_dir().unwrap_or_default()
-    };
+#[tauri::command]
+async fn get_eq_status(state: State<'_, Arc<AppState>>) -> Result<EqBackendStatus, String> {
+    Ok(state.eq_backend.status().await)
+}
 
-    let state = Arc::new(AppState {
-        phone_connected: Arc::new(Mutex::new(false)),
-        tx,
-        resource_dir: resource_dir.clone(),
-    });
+#[tauri::command]
+async fn apply_correction(
+    state: State<'_, Arc<AppState>>,
+    profile_name: String,
+) -> Result<(), String> {
+    state.auth.require_pro().await?;
+    let guard = state.correction.lock().await;
+    let correction = guard
+        .as_ref()
+        .ok_or_else(|| "请先生成校正滤波器".to_string())?;
+    state
+        .eq_backend
+        .apply(&EqProfile {
+            name: profile_name,
+            preamp_db: correction.preamp_db,
+            peq_filters: correction.filters.clone(),
+            fir_channels: correction.fir_channels.clone(),
+        })
+        .await
+}
 
-    // 启动HTTP/WebSocket服务器
-    let server_state = state.clone();
-    let app = Router::new()
-        .route("/ws", get(ws_handler))
-        .route("/mobile", get(serve_mobile_web))
-        .with_state(server_state);
+#[tauri::command]
+async fn set_correction_enabled(
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<(), String> {
+    state.auth.require_pro().await?;
+    state.eq_backend.set_enabled(enabled).await
+}
 
-    let addr = SocketAddr::from(([0, 0, 0, 0], 8765));
-    println!("Mobile web server listening on http://0.0.0.0:8765/mobile");
-
-    tauri::async_runtime::spawn(async move {
-        let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
-        axum::serve(listener, app).await.unwrap();
-    });
-
-    // 启动Tauri应用
-    tauri::Builder::default()
-        .plugin(tauri_plugin_shell::init())
-        .system_tray(build_tray())
-        .on_system_tray_event(|app, event| match event {
-            SystemTrayEvent::LeftClick { .. } => {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.set_focus();
-                }
-            }
-            SystemTrayEvent::MenuItemClick { id, .. } => match id.as_str() {
-                "show" => {
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.show();
-                        let _ = window.set_focus();
+fn create_tray(app: &tauri::App) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
+    let enable = MenuItem::with_id(app, "enable", "启用校正", true, None::<&str>)?;
+    let bypass = MenuItem::with_id(app, "bypass", "旁路校正", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &enable, &bypass, &quit])?;
+    TrayIconBuilder::new()
+        .tooltip("调音专家")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "show" => show_main_window(app),
+            "enable" => {
+                let state = app.state::<Arc<AppState>>().inner().clone();
+                tauri::async_runtime::spawn(async move {
+                    if state.auth.require_pro().await.is_ok() {
+                        let _ = state.eq_backend.set_enabled(true).await;
                     }
-                }
-                "enable" => println!("EQ enabled"),
-                "disable" => println!("EQ disabled"),
-                "quit" => app.exit(0),
-                _ => {}
-            },
+                });
+            }
+            "bypass" => {
+                let state = app.state::<Arc<AppState>>().inner().clone();
+                tauri::async_runtime::spawn(async move {
+                    if state.auth.require_pro().await.is_ok() {
+                        let _ = state.eq_backend.set_enabled(false).await;
+                    }
+                });
+            }
+            "quit" => app.exit(0),
             _ => {}
         })
-        .manage(state)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn app_data_dir(app: &tauri::App) -> PathBuf {
+    app.path()
+        .app_data_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let app_data = app_data_dir(app);
+            std::fs::create_dir_all(&app_data)?;
+            let state = Arc::new(AppState {
+                auth: AuthService::new(app_data.join("auth")),
+                calibration: Mutex::new(None),
+                correction: Mutex::new(None),
+                eq_backend: create_system_eq_backend(app_data),
+            });
+            app.manage(state.clone());
+            tauri::async_runtime::spawn(async move {
+                if state.auth.require_pro().await.is_err() {
+                    let _ = state.eq_backend.set_enabled(false).await;
+                }
+            });
+            create_tray(app)?;
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_server_info,
-            is_phone_connected,
-            start_measurement,
-            send_measurement_point,
-            stop_measurement
+            get_output_devices,
+            get_auth_status,
+            login,
+            register,
+            logout,
+            create_payment_order,
+            check_payment_order,
+            create_measurement_session,
+            play_measurement_sweep,
+            submit_measurement_recording,
+            generate_correction,
+            get_eq_status,
+            apply_correction,
+            set_correction_enabled,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .expect("无法启动调音专家");
 }

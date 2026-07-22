@@ -1,297 +1,352 @@
-# AI Handoff 文档 - SoundMixer (调音专家)
+# AI Handoff：调音专家
 
-> **项目名称**: 调音专家 / SoundMixer
-> **最后更新**: 2026-07-22
-> **项目状态**: 原型阶段，核心架构已完成
+> 最后更新：2026-07-22
+>
+> 当前平台：Windows 开发与构建
+>
+> 状态：Windows 工程闭环已实现并通过自动测试；生产 HTTPS、真实手机声学验收和 macOS 原生音频仍待完成
 
-## 一、项目概述
+## 0. 商业模式与授权
 
-调音专家是一款自动房间声学校准软件，核心创新点是**手机网页扫码即用，无需下载App**。用户用手机扫描电脑端二维码，在浏览器打开即可充当测量麦克风，自动完成音响频响校正，获得Dirac Live级别的混合相位校正效果。
+- 桌面端必须登录。
+- 免费版：摆位引导、测量、结果预览；不保存或应用配置。
+- 桌面专业版：一次性购买，解锁混合相位 FIR、系统 EQ、A/B，以及当前系统校正的保存与应用。
+- 不采用订阅或大版本升级费。
+- 支付只支持微信支付和支付宝。
+- 手机网页与伴侣 App 免费、不要求登录。
+- Ed25519 签名许可证支持离线使用；桌面包只持有公钥。
+- Cloudflare D1 授权服务位于 `cloudflare/auth/`。
 
-### 核心理念
-- **网页优先**：90%用户不需要下载App，扫码即用
-- **App可选**：Flutter原生App用于有线连接/蓝牙调音等进阶场景
-- **傻瓜化向导**：分步向导式UI，用户只需要点"下一步"
-- **混合校正**：IIR PEQ + FIR混合相位，同时校正幅度和群延迟
+实现细节和商户接入见 `docs/COMMERCIAL_AUTH.md`。
 
----
+## 1. 产品边界
 
-## 二、技术栈
+目标是同一应用完成测量、计算、试听和系统 EQ：
 
-| 模块 | 技术选型 | 版本/说明 |
-|------|---------|----------|
-| 桌面端框架 | Tauri 2.0 | Rust后端 + Web前端 |
-| 前端UI | Vue3 + TypeScript | 无组件库依赖，纯手写CSS |
-| HTTP/WebSocket | Axum 0.7 | Rust异步Web框架，端口8765 |
-| 手机网页端 | 原生HTML/JS | 单文件零依赖，Web Audio API录音 |
-| 手机App | Flutter | 可选安装，mDNS自动发现 |
-| DSP核心 | Python 3.10+ | numpy/scipy |
-| 系统EQ | 静默捆绑定制版Equalizer APO | 系统级全局生效 |
-| 二维码 | qrcode npm包 | 前端生成连接二维码 |
+- Windows 本地桌面端：Tauri 2 + Rust DSP + Equalizer APO。
+- macOS 本地桌面端：最低 14.2，目标为 Core Audio Process Tap + Rust DSP。
+- 手机测量端：HTTPS 网页优先，Flutter App 为受限或硬件连接场景补充。
+- 调音策略：硬件摆位优先，DSP 处理剩余误差。
+- 不宣传“Dirac Live 级”。混合相位 FIR 只按已有数值基准描述。
 
-### 关键依赖版本参考
-```
-Node.js 20+
-Rust (latest stable)
-Python 3.10+
-  - numpy >= 1.24
-  - scipy >= 1.10
-  - sounddevice >= 0.4.6
-  - soundfile (用于FIR WAV导出)
-```
+## 2. 当前已实现
 
----
+### 2.1 桌面与测量
 
-## 三、项目结构
+- Vue 生产构建已修复，状态迁移到 `src/stores/tuning.ts`。
+- Tauri 2 托盘 API、命令和受限 CSP 已接通。
+- CPAL 枚举 Windows 输出设备，UI 选择结果会传入每次扫频。
+- 桌面生成 5 秒、20 Hz–20 kHz ESS，并分别播放左右声道。
+- 五个空间位置，每点左右独立测量，共 10 个后端记录。
+- 手机 PCM 与桌面命令经有序 WebRTC DataChannel 传输。
+- 停止录音使用确认握手：手机先刷新 AudioWorklet 尾帧，再发送 `measurement-stopped`，防止左右串音。
+- 反卷积包含扫频后 0.5 秒尾响。
 
-```
-调音专家/
-├── docs/
-│   └── AI_HANDOFF.md              # 本文件
-├── src/                           # 桌面端Vue3前端
-│   ├── App.vue                    # 根组件，全局config状态
-│   ├── main.ts                    # 路由配置
-│   ├── style.css                  # 全局样式
-│   ├── components/
-│   │   └── WizardLayout.vue       # 通用向导布局组件
-│   └── views/                     # 6步向导页面
-│       ├── Welcome.vue            # 步骤1: 欢迎页
-│       ├── DeviceSelect.vue       # 步骤2: 音响类型选择
-│       ├── ConnectPhone.vue       # 步骤3: 连接手机（二维码）
-│       ├── PlacementGuide.vue     # 步骤4: 摆位引导（可跳过）
-│       ├── Measure.vue            # 步骤5: 声学测量
-│       ├── CurveEdit.vue          # 步骤6: 目标曲线选择+自定义
-│       └── Complete.vue           # 完成页
-├── src-tauri/                     # Tauri Rust后端
-│   ├── Cargo.toml                 # Rust依赖
-│   ├── tauri.conf.json            # Tauri配置
-│   ├── build.rs
-│   └── src/
-│       └── main.rs                # 主入口：托盘菜单+WebSocket/HTTP服务器
-├── mobile-web/
-│   └── index.html                 # 手机网页端（单文件，扫码打开）
-├── mobile-app/                    # Flutter原生App（可选）
-│   ├── pubspec.yaml
-│   └── lib/
-│       ├── main.dart
-│       ├── screens/
-│       │   ├── connect_screen.dart
-│       │   └── measure_screen.dart
-│       └── services/
-│           ├── mdns_service.dart  # mDNS自动发现
-│           └── audio_service.dart # 原生录音
-├── dsp/                           # Python DSP核心模块
-│   ├── __init__.py
-│   ├── target_curves.py           # 哈曼/B&K/平直目标曲线生成
-│   ├── measurement.py             # 对数扫频测量+IR分析
-│   ├── filter_design.py           # Biquad PEQ滤波器设计
-│   ├── fir_mixed_phase.py         # ⭐ 混合相位FIR校正（Dirac级）
-│   └── eq_apo.py                  # Equalizer APO配置生成
-├── package.json
-├── vite.config.ts
-├── tsconfig.json
-├── requirements.txt               # Python依赖
-└── README.md
-```
+### 2.2 HTTPS + WebRTC
 
----
+- `mobile-web/index.html`：
+  - 强制安全上下文。
+  - `getUserMedia` 关闭回声消除、降噪和自动增益。
+  - AudioWorklet 采集 Float32 PCM。
+  - 10 秒麦克风启动超时。
+  - 真实输入电平和测量点位。
+- `src/services/webrtc.ts`：
+  - 24 字节 base64url 一次性配对码。
+  - 非 trickle offer/answer。
+  - ICE 最多等待 5 秒；局域网 host candidate 不被公网 STUN 阻塞。
+  - DataChannel 和麦克风就绪分开判断。
+- `cloudflare/signaling/`：
+  - 静态 HTTPS 页面。
+  - Durable Object 保存 offer/answer 十分钟。
+  - CORS、CSP、无缓存和自动过期。
+  - 音频不经过 Worker。
+- 本机双浏览器验证结果：
+  - OPTIONS、PUT offer、GET offer、PUT answer 成功。
+  - DataChannel 成功打开。
+  - 桌面状态正确变为“已连接，请在手机上允许麦克风”。
+  - 自动化浏览器的系统 `getUserMedia` 挂起，未完成硬件 PCM 验收。
 
-## 四、核心算法说明
+### 2.3 Rust DSP
 
-### 4.1 测量流程
-1. 电脑端播放5秒对数正弦扫频信号(20Hz→20kHz)
-2. 手机端通过WebSocket实时回传16位PCM音频数据
-3. 反卷积得到房间脉冲响应(IR)
-4. 5点空间平均测量（主位+前后左右30cm），扩大甜点区
-5. 1/3倍频程平滑频响
+生产运行时位于 `crates/dsp-core/`，不依赖 Python：
 
-### 4.2 混合相位FIR校正算法（核心）
-文件: [fir_mixed_phase.py](file:///c:/Users/Admin/Downloads/调音专家/dsp/fir_mixed_phase.py)
+- ESS 生成、FFT 相关定位和正则化反卷积。
+- 384 个对数频率点、五点线性幅值平均。
+- Harman、B&K、Flat 目标曲线。
+- PEQ 设计及完整级联峰值预衰减。
+- 混合相位 FIR：
+  - 直接构造幅度和群延迟校正复频谱。
+  - 施罗德频率 300–600 Hz 使用 smoothstep 过渡。
+  - 深零点按频率相关可靠度抑制提升。
+  - 64–150 ms FIR，默认 15 ms 预延迟。
+  - 单频提升不超过 `+6 dB`。
+- 总预衰减限制为 `-3` 至 `-6 dB`。
 
-**算法原理**（Dirac Live风格）：
-- 传统最小相位EQ只校正幅度，不改变群延迟
-- 房间不同频率反射时间不同，造成群延迟不一致→瞬态模糊、声像散开
-- 混合相位FIR同时校正幅度和群延迟，让所有频率同时到达听音位
+关键修复：
 
-**实现步骤**：
-1. 预处理IR，智能截断到能量最集中窗口
-2. FFT得到频率响应，分离幅度和相位
-3. 计算目标幅度响应（哈曼曲线+用户调整）
-4. 计算群延迟校正量，施罗德频率(300Hz)以下激进校正，以上温和处理
-5. 维纳逆滤波+频率相关正则化，避免噪声放大
-6. 最小相位+全通分解：最小相位部分校正幅度，全通部分校正群延迟
-7. 卷积后加预延迟(15-20ms)解决因果性问题
-8. 加窗截断到100-150ms长度（约5000-7000 taps@48kHz）
+1. 原代码群延迟单位缺少采样率换算。
+2. 原反卷积截取方式导致直通系统约 34 dB 误差。
+3. 原 300 Hz 硬切换产生约 3.8 dB/bin 不连续，有限长 FIR 群延迟恶化。
+4. 改为 300–600 Hz 连续权重后，合成测试群延迟标准差约从 `0.169 ms` 降到 `0.085 ms`。
+5. 混合模式不再叠加“全量 PEQ + 全量 FIR”，避免重复校正。
+6. FIR 幅度基于五点相对误差，主位左右 IR 只承担相位信息，避免把手机麦克风绝对灵敏度当成房间误差。
+7. 预测曲线现在来自真实 PEQ/FIR 频响，不是目标差值模拟。
 
-**混合校正策略**：
-- 300Hz以下大峰谷用IIR PEQ处理（效率高）
-- 精细校正和群延迟对齐用FIR处理
-- 高频段校正量限制在40%，保护音色自然度
+Python `dsp/` 保留为算法参考和交叉验证，不打包进桌面应用。
 
-### 4.3 目标曲线
-- **默认推荐：哈曼室内曲线** - +3dB低频架，-2dB高频滚降
-- B&K中性曲线 - +1.5dB低频，-4dB高频滚降，适合近场
-- 平直曲线 - 专业混音用
-- 支持低音/高音两滑杆简单自定义
+### 2.4 Windows Equalizer APO
 
----
+`src-tauri/src/system_eq.rs` 已实现：
 
-## 五、向导流程完整说明
+- 检测 `C:\Program Files\EqualizerAPO\config`。
+- 写入独立 `tuning-expert.txt`，根 `config.txt` 只追加：
 
-```
-欢迎页 → 设备选择 → 连接手机 → 摆位引导 → 测量 → 曲线选择 → 完成
-  ↓          ↓          ↓          ↓         ↓        ↓
- 功能介绍  音响类型   三种连接   三步检测   5点测量  预设+自定义 应用EQ
-           能力调研   方式可选   (可跳过)
+```text
+Include: tuning-expert.txt
 ```
 
-### 步骤3 连接手机三种方式
-1. **网页扫码**（默认推荐）：手机浏览器扫二维码，零下载
-2. **原生App**：Flutter App，mDNS自动发现
-3. **USB测量麦**：专业用户选择
+- 首次修改根配置前保存 `config.tuning-expert.backup.txt`。
+- 左右声道使用 `Channel: L` / `Channel: R`。
+- FIR 为 32-bit float mono WAV，相对路径位于 `tuning-expert/`。
+- PEQ 使用 APO `PK` 指令。
+- A/B 旁路保留相同 Preamp，减少“更响更好”的偏差。
+- 区分 `configured` 和 `enabled`，旁路后可直接切回 B。
 
-### 步骤4 摆位引导三步
-1. 左右声道平衡检测
-2. 音箱内倾角(Toe-in)优化
-3. 距墙距离检测
+本机已检测到 Equalizer APO，原配置为 `Include: peace.txt`。自动测试只使用临时目录，没有覆盖真实 APO 配置。
 
-每步都可直接"跳过"。
+### 2.5 Windows 产物
 
-### 步骤6 校正模式选择
-- ⚡ **高精度混合相位（推荐）**：FIR卷积+群延迟校正
-- 🎚️ **快速参量均衡**：仅PEQ，低CPU
+已生成：
 
----
+```text
+src-tauri/target/release/tuning-expert.exe
+src-tauri/target/release/bundle/nsis/调音专家_0.1.0_x64-setup.exe
+```
 
-## 六、WebSocket通信协议
+当前源码开发构建 SHA-256：
 
-电脑端启动Axum服务器在`0.0.0.0:8765`：
-- HTTP GET `/mobile` → 返回手机网页
-- WebSocket `/ws` → 实时通信
+```text
+tuning-expert.exe
+E8FAF2B0DF75D813147ADAAC3FD84BE7864222D2F604F8EC2FD82D94D0AE2704
 
-### 消息格式（JSON）
+调音专家_0.1.0_x64-setup.exe
+57716A1B383899C9830C1A7CC4233F83031816194DD67F4B4F54AA4E56E325B3
+```
 
-**电脑→手机**：
+该构建未写入生产授权服务地址和许可证公钥，只用于验证当前源码可完成 release/NSIS 打包。生产发布前必须配置授权环境变量后重新构建并重算哈希。
+
+### 2.6 账户与授权
+
+- 新增登录、注册、退出、账户状态命令。
+- 路由守卫要求桌面端登录后才能进入校准流程。
+- 免费账户可调用测量和低延迟 PEQ 预览。
+- 免费账户只收到频响和预测曲线，不返回或缓存可保存的 PEQ/FIR 系数。
+- 混合相位生成、APO 应用、A/B 和托盘开关由 Rust 后端强制要求专业许可证。
+- 专业版可把当前校正保存并应用为 APO 活跃配置；多命名 profile store 尚未实现。
+- 本地许可证使用 Ed25519 验签，篡改或离线过期会被拒绝。
+- 新增微信/支付宝购买页，二维码和金额来自授权服务。
+- 授权 Worker 使用 D1 保存用户、会话和订单。
+- 微信使用 API v3 Native Pay；支付宝使用当面付预下单和订单查询。
+
+## 3. 当前架构
+
+```text
+Phone HTTPS page / Flutter
+  -> Cloudflare Worker + Durable Object (offer/answer only)
+  -> WebRTC DataChannel (control + Float32 PCM)
+  -> Vue measurement workflow
+  -> Tauri commands
+  -> CalibrationSession
+  -> dsp-core
+  -> Equalizer APO / future macOS Process Tap
+```
+
+主要文件：
+
+```text
+src/services/backend.ts              Tauri 命令类型
+src/services/webrtc.ts               桌面 WebRTC Peer
+src/views/Measure.vue                左右声道采集编排
+src-tauri/src/auth.rs                桌面账户与离线许可证
+src-tauri/src/audio_output.rs        CPAL 输出
+src-tauri/src/calibration.rs         10 次测量和校正生成
+src-tauri/src/system_eq.rs           平台 EQ 接口与 APO
+crates/dsp-core/src/measurement.rs   ESS 与反卷积
+crates/dsp-core/src/peq.rs           PEQ
+crates/dsp-core/src/fir.rs           混合相位 FIR
+mobile-web/index.html                手机网页
+cloudflare/signaling/src/index.ts    信令 Worker
+cloudflare/auth/src/index.ts         授权与微信/支付宝订单
+```
+
+## 4. PCM 与控制协议
+
+DataChannel 名称：`measurement`，ordered/reliable。
+
+二进制 PCM 帧：
+
+```text
+uint32 LE magic       0x544d5043
+uint32 LE sequence
+uint32 LE sampleRate
+uint32 LE sampleCount
+Float32 LE[sampleCount]
+```
+
+控制消息：
+
 ```json
-// 开始测量
-{"type": "start_measurement", "config": {"points": 5, "sweep_duration": 5.0}}
-
-// 测量点位更新
-{"type": "measurement_point", "point": 1, "total": 5, "name": "主听音位"}
-
-// 停止测量
-{"type": "stop_measurement"}
-
-// 心跳
-{"type": "ping"}
+{"type":"microphone-ready","sampleRate":48000}
+{"type":"measurement-point","point":1,"total":5,"name":"主听音位"}
+{"type":"start-measurement","captureId":1}
+{"type":"stop-measurement","captureId":1}
+{"type":"measurement-stopped","captureId":1}
 ```
 
-**手机→电脑**：
-```json
-// 手机就绪
-{"type": "phone_ready", "sample_rate": 48000}
+## 5. Tauri 命令
 
-// 音频数据
-{"type": "audio_data", "timestamp": 123456789, "sample_rate": 48000, "data": [int16...]}
-
-// 心跳回应
-{"type": "pong"}
+```text
+get_server_info
+get_output_devices
+get_auth_status
+login
+register
+logout
+create_payment_order
+check_payment_order
+create_measurement_session
+play_measurement_sweep(channel, deviceId)
+submit_measurement_recording(point, sampleRate, samples)
+generate_correction(request)
+get_eq_status
+apply_correction(profileName)
+set_correction_enabled(enabled)
 ```
 
----
+测量 key：
 
-## 七、Equalizer APO集成
-
-- 定制版Equalizer APO随安装包静默安装
-- FIR滤波器导出为32位浮点WAV到`config/fir_filters/`目录
-- 配置文件自动写入`config/config.txt`，包含：
-  - Preamp增益
-  - FIR Convolution指令
-  - PEQ微调滤波器
-- 自动备份原配置为`.backup.txt`
-- Equalizer APO监视文件变化自动重载，无需重启音频
-
----
-
-## 八、当前完成状态
-
-✅ **已完成**：
-- [x] 完整向导UI流程（6步）
-- [x] 手机网页端单文件实现（扫码即连、录音、电平显示）
-- [x] Rust后端Axum HTTP/WebSocket服务器
-- [x] 系统托盘菜单
-- [x] DSP核心：目标曲线、测量、PEQ、混合相位FIR
-- [x] Equalizer APO配置生成（PEQ+FIR卷积）
-- [x] Flutter App项目骨架
-- [x] 二维码连接页面UI
-
-🔲 **待完成**（下一阶段）：
-- [ ] 电脑端实际音频播放（sounddevice输出扫频信号）
-- [ ] 音频数据接收后实际传入DSP处理
-- [ ] 调用Python DSP生成校正滤波器
-- [ ] FIR WAV文件实际导出
-- [ ] Equalizer APO静默安装包打包
-- [ ] 摆位测量算法实现（当前是模拟）
-- [ ] A/B试听功能（切换EQ启用/禁用）
-- [ ] 多配置保存与托盘快速切换
-- [ ] 蓝牙音响场景：调节建议图片生成
-- [ ] 麦克风校准文件支持
-
----
-
-## 九、关键设计决策与经验
-
-1. **网页优先不是妥协**：Web Audio API已经能满足低延迟录音需求，且手机浏览器的麦克风权限管理比原生App更简单，用户零门槛
-2. **施罗德频率分频处理**：300Hz以下房间模态主导可激进校正；以上是直达声主导，过度EQ会破坏音色，必须限制校正量
-3. **FIR不要太长**：100-150ms足够，过长会增加CPU占用和预延迟，且不会带来可闻改善
-4. **正则化至关重要**：房间频响的深度零点不能强行提升，否则会严重放大噪声，必须加频率相关正则化
-5. **预延迟不可少**：混合相位滤波器是非因果的，必须加足够预延迟将脉冲峰移到因果区域，否则会出现预回声
-6. **静默捆绑EQ驱动**：不要让用户自己下载安装Equalizer APO，我们裁剪定制后静默安装，安装界面只需要一个明确提示
-7. **蓝牙场景不要硬搞全局EQ**：手机蓝牙输出没有公开全局EQ API，生成图片让用户对照官方App调节是最务实的方案
-
----
-
-## 十、开发环境运行
-
-```bash
-# 安装依赖
-npm install
-pip install -r requirements.txt
-
-# 开发运行（需要Rust环境）
-npm run tauri dev
-
-# 仅前端预览（无后端功能）
-npm run dev
-# 访问 http://localhost:1420
+```text
+位置 1：左 1，右 2
+位置 2：左 3，右 4
+...
+位置 5：左 9，右 10
 ```
 
-### 注意事项
-- Windows环境下所有PowerShell命令使用分号或换行分隔，不要用`&&`（部分终端不支持）
-- Tauri首次编译需要下载Rust依赖，时间较长，耐心等待
-- 手机网页端需要在HTTPS或localhost下才能获得麦克风权限，电脑端局域网IP访问是正常的（因为是HTTP，现代浏览器会警告但允许）
+## 6. 已执行验证
 
----
+```text
+Python DSP              5 passed
+Rust dsp-core           5 passed
+Tauri backend           7 passed
+Vue typecheck/build     passed, Vite 8.1.5
+Auth Worker check       passed
+Signaling Worker check  passed
+Root npm audit          0 vulnerabilities
+Auth npm audit          0 vulnerabilities
+Signaling npm audit     0 vulnerabilities
+Rust format check       passed
+git diff --check        passed
+NSIS build              generated successfully
+Local WebRTC signaling  DataChannel connected
+```
 
-## 十一、Tauri后端Tauri命令列表
+关键命令：
 
-已在`src-tauri/src/main.rs`注册的命令：
-- `get_server_info() -> (ip: string, port: u16, url: string)` - 获取服务器地址和二维码URL
-- `is_phone_connected() -> bool` - 检查手机连接状态
-- `start_measurement(points: u32) -> Result<()>` - 开始测量
-- `send_measurement_point(point: u32, total: u32, name: string) -> Result<()>` - 更新测量进度
-- `stop_measurement() -> Result<()>` - 停止测量
+```powershell
+$env:PYTHONPATH = (Resolve-Path 'node_modules\.python-test-deps').Path
+$env:PYTHONDONTWRITEBYTECODE = '1'
+python -B -m pytest dsp\test_dsp_baseline.py -q -p no:cacheprovider
 
-后续需要添加的命令：
-- `apply_eq_config(config) -> Result<()>` - 应用EQ配置
-- `save_preset(name: string) -> Result<()>` - 保存预设
-- `load_preset(name: string) -> Result<()>` - 加载预设
-- `install_equalizer_apo() -> Result<()>` - 静默安装驱动
+scripts\cargo-local.ps1 test --manifest-path crates\dsp-core\Cargo.toml
+scripts\cargo-local.ps1 test --manifest-path src-tauri\Cargo.toml
+npm run build
 
----
+cd cloudflare\signaling
+$env:XDG_CONFIG_HOME = Join-Path (Resolve-Path 'node_modules').Path '.wrangler-config'
+npm run check
 
-## 十二、Git仓库信息
+cd ..\auth
+$env:XDG_CONFIG_HOME = Join-Path (Resolve-Path 'node_modules').Path '.wrangler-config'
+npm run check
 
-- **GitHub仓库**: https://github.com/SusamMinami/SoundMixer.git
-- 主分支: `main`
-- 提交规范: 简洁描述即可
+cd ..\..
+scripts\tauri-local.ps1 --bundles nsis
+```
+
+Windows SDK NuGet 内容位于忽略目录 `.tooling/windows-sdk`。不要再放回 `node_modules`，否则 `npm install` 会清理它。
+
+`bits-unit-test-gen` 要求的 `utree flush` 已尝试，但当前 Windows 环境没有 `C:\Users\Admin\.local\bin\utree`，无法执行；不影响仓库测试。
+
+## 7. 尚未完成与风险
+
+### P0
+
+1. Cloudflare 尚未生产部署。本机 `wrangler whoami` 显示未登录。
+2. 默认 `https://mobile.tuning-expert.app` 只是目标域名，当前不能视为可用服务。
+3. 授权 Worker 的 D1、生产域名、许可证密钥及微信/支付宝商户资料尚未配置。
+4. 微信/支付宝生产支付需补回调验签、退款、对账与风控。
+5. 需要一台真实手机完成 10 次测量，检查 PCM、采样率、声道、尾响和重测。
+6. 需要在真实音响上应用 APO，验证左右 FIR、自动重载、无削波和 A/B 响度差。
+7. macOS `MacProcessTapBackend` 仍是接口占位，不能应用校正。
+
+### P1
+
+- APO 只检测安装目录，尚未检测所选 Windows endpoint 是否已启用 APO。
+- Equalizer APO 安装器未捆绑。
+- 输出设备当前以 CPAL 名称匹配，不是稳定设备 UID。
+- 专业版当前只保存 APO 活跃配置，没有多命名 profile 数据库、历史测量和设备自动绑定。
+- 未实现验证测量和 true peak。
+- USB 麦克风、`.cal`、2.1 独立低音炮和采样率漂移估计未完成。
+- WebRTC 只有 STUN，没有 TURN；设计目标仍是同一局域网。
+
+### P2
+
+- Flutter 目录只有 Dart 源码，没有 Android/iOS 平台工程，本机也没有 Flutter SDK。
+- 手机直连蓝牙音响已在 UI 禁止进入桌面测量，需要手机端播放和时钟同步后再开放。
+- UI 已改为干净浅色，但仍需在真实 Tauri 900×750、125%/150% 缩放下手工验收。
+
+## 8. macOS 接口与实施要求
+
+公共抽象已经存在：
+
+```rust
+#[async_trait]
+pub trait SystemEqBackend: Send + Sync {
+    async fn status(&self) -> EqBackendStatus;
+    async fn apply(&self, profile: &EqProfile) -> Result<(), String>;
+    async fn set_enabled(&self, enabled: bool) -> Result<(), String>;
+}
+```
+
+`EqProfile`、Rust FIR、PEQ 和测量代码可复用。下一步必须在 Mac 上实现：
+
+1. Core Audio 输出设备 UID 和设备变化监听。
+2. `AudioHardwareCreateProcessTap`，排除本应用输出。
+3. Aggregate Device，把 Tap 输入交给处理链。
+4. 静音原系统流，避免原声与处理声叠加。
+5. AUHAL 输出到当前设备。
+6. 实时线程无锁环形缓冲和 Rust 分区卷积。
+7. 旁路、崩溃、设备断开和采样率变化时恢复原始系统音频。
+8. 系统音频录制权限 UI。
+
+不要在 Windows 上提交未经 Mac 编译的 Objective-C++ 桥并声称完成。详细方案见 `docs/MACOS_PRODUCT_TECH_DESIGN.md`。
+
+## 9. 下一步建议顺序
+
+1. 登录 Cloudflare，部署 Worker，绑定真实 HTTPS 域名。
+2. 用真实手机和 Windows 音响完成一轮五点左右测量。
+3. 先验证低延迟 PEQ，再验证 FIR；记录校正前后测量而不是只看预测。
+4. 在临时 APO 配置验证通过后，再允许应用到用户真实 endpoint。
+5. 增加 profile store 和稳定设备绑定。
+6. 转到 Mac 实现 Process Tap 原生桥和实时 Rust DSP。
+7. 补齐 Flutter 平台工程。
+
+## 10. 不要回退的决策
+
+- 不恢复局域网 HTTP + WebSocket 麦克风方案。
+- 不恢复 JSON PCM 或 `ScriptProcessorNode`。
+- 不恢复随机曲线、定时器模拟成功和虚构提升百分比。
+- 不把 Python 放回桌面生产运行时。
+- 不在混合模式重复应用全量 PEQ 与全量 FIR。
+- 不用更响的旁路做 A/B。
+- 不宣传“Dirac Live 级”。

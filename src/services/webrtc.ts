@@ -1,0 +1,225 @@
+export interface PeerStatus {
+  connected: boolean
+  microphoneReady: boolean
+  sampleRate: number | null
+  state: RTCPeerConnectionState
+}
+
+export interface MeasurementCommand {
+  type: 'start-measurement' | 'stop-measurement' | 'measurement-point'
+  point?: number
+  total?: number
+  name?: string
+  captureId?: number
+}
+
+export interface AudioFrame {
+  samples: Float32Array
+  sampleRate: number
+}
+
+interface PairRecord {
+  offer?: RTCSessionDescriptionInit
+  answer?: RTCSessionDescriptionInit
+  expiresAt: number
+}
+
+export class DesktopMeasurementPeer {
+  private connection: RTCPeerConnection | null = null
+  private channel: RTCDataChannel | null = null
+  private pairingCode = ''
+  private signalingBase = ''
+  private pollTimer: number | null = null
+  private microphoneReady = false
+  private microphoneSampleRate: number | null = null
+  private readonly statusListeners = new Set<(status: PeerStatus) => void>()
+  private readonly audioListeners = new Set<(frame: AudioFrame) => void>()
+  private readonly pendingStops = new Map<number, {
+    resolve: () => void
+    reject: (error: Error) => void
+    timeout: number
+  }>()
+
+  async createPairing(signalingBase: string): Promise<{ code: string; url: string }> {
+    this.close()
+    this.signalingBase = signalingBase.replace(/\/$/, '')
+    this.pairingCode = createPairingCode()
+    this.connection = new RTCPeerConnection({
+      iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }],
+    })
+    this.channel = this.connection.createDataChannel('measurement', {
+      ordered: true,
+    })
+    this.channel.binaryType = 'arraybuffer'
+    this.channel.onopen = () => this.emitStatus()
+    this.channel.onclose = () => this.emitStatus()
+    this.channel.onmessage = (event) => {
+      if (typeof event.data === 'string') {
+        try {
+          const message = JSON.parse(event.data)
+          if (message.type === 'microphone-ready') {
+            this.microphoneReady = true
+            this.microphoneSampleRate = Number(message.sampleRate) || null
+            this.emitStatus()
+          } else if (message.type === 'measurement-stopped') {
+            const captureId = Number(message.captureId)
+            const pending = this.pendingStops.get(captureId)
+            if (pending) {
+              window.clearTimeout(pending.timeout)
+              this.pendingStops.delete(captureId)
+              pending.resolve()
+            }
+          }
+        } catch {
+          // Ignore malformed control messages.
+        }
+        return
+      }
+      if (event.data instanceof ArrayBuffer) {
+        const view = new DataView(event.data)
+        if (view.byteLength < 16 || view.getUint32(0, true) !== 0x544d5043) return
+        const sampleRate = view.getUint32(8, true)
+        const sampleCount = view.getUint32(12, true)
+        const payload = event.data.slice(16)
+        const samples = new Float32Array(payload, 0, Math.min(sampleCount, payload.byteLength / 4))
+        this.audioListeners.forEach((listener) => listener({ samples, sampleRate }))
+      }
+    }
+    this.connection.onconnectionstatechange = () => this.emitStatus()
+
+    const offer = await this.connection.createOffer()
+    await this.connection.setLocalDescription(offer)
+    await waitForIceGathering(this.connection)
+    await this.putPairRecord({ offer: this.connection.localDescription! })
+    this.pollForAnswer()
+
+    return {
+      code: this.pairingCode,
+      url: `${this.signalingBase}/?pair=${encodeURIComponent(this.pairingCode)}`,
+    }
+  }
+
+  onStatus(listener: (status: PeerStatus) => void): () => void {
+    this.statusListeners.add(listener)
+    return () => this.statusListeners.delete(listener)
+  }
+
+  onAudio(listener: (frame: AudioFrame) => void): () => void {
+    this.audioListeners.add(listener)
+    return () => this.audioListeners.delete(listener)
+  }
+
+  send(command: MeasurementCommand): void {
+    if (this.channel?.readyState !== 'open') {
+      throw new Error('手机测量端尚未连接')
+    }
+    this.channel.send(JSON.stringify(command))
+  }
+
+  stopMeasurement(captureId: number, timeoutMs = 3000): Promise<void> {
+    if (this.pendingStops.has(captureId)) {
+      return Promise.reject(new Error('录音停止请求重复'))
+    }
+    return new Promise((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        this.pendingStops.delete(captureId)
+        reject(new Error('手机未确认录音结束，请检查连接后重试'))
+      }, timeoutMs)
+      this.pendingStops.set(captureId, { resolve, reject, timeout })
+      try {
+        this.send({ type: 'stop-measurement', captureId })
+      } catch (error) {
+        window.clearTimeout(timeout)
+        this.pendingStops.delete(captureId)
+        reject(error instanceof Error ? error : new Error(String(error)))
+      }
+    })
+  }
+
+  close(): void {
+    if (this.pollTimer !== null) window.clearTimeout(this.pollTimer)
+    this.pollTimer = null
+    this.channel?.close()
+    this.connection?.close()
+    this.channel = null
+    this.connection = null
+    this.microphoneReady = false
+    this.microphoneSampleRate = null
+    for (const pending of this.pendingStops.values()) {
+      window.clearTimeout(pending.timeout)
+      pending.reject(new Error('手机测量连接已关闭'))
+    }
+    this.pendingStops.clear()
+    this.emitStatus()
+  }
+
+  private pollForAnswer = async (): Promise<void> => {
+    if (!this.connection || this.connection.remoteDescription) return
+    try {
+      const response = await fetch(this.pairEndpoint(), { cache: 'no-store' })
+      if (response.ok) {
+        const record = await response.json() as PairRecord
+        if (record.answer) {
+          await this.connection.setRemoteDescription(record.answer)
+          return
+        }
+      }
+    } finally {
+      this.pollTimer = window.setTimeout(this.pollForAnswer, 1000)
+    }
+  }
+
+  private async putPairRecord(patch: Partial<PairRecord>): Promise<void> {
+    const response = await fetch(this.pairEndpoint(), {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(patch),
+    })
+    if (!response.ok) throw new Error(`配对服务返回 ${response.status}`)
+  }
+
+  private pairEndpoint(): string {
+    return `${this.signalingBase}/api/pair/${encodeURIComponent(this.pairingCode)}`
+  }
+
+  private emitStatus(): void {
+    const status: PeerStatus = {
+      connected: this.channel?.readyState === 'open',
+      microphoneReady: this.microphoneReady,
+      sampleRate: this.microphoneSampleRate,
+      state: this.connection?.connectionState ?? 'closed',
+    }
+    this.statusListeners.forEach((listener) => listener(status))
+  }
+}
+
+function createPairingCode(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(24))
+  return btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '')
+}
+
+function waitForIceGathering(connection: RTCPeerConnection): Promise<void> {
+  if (connection.iceGatheringState === 'complete') return Promise.resolve()
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timeout)
+      connection.removeEventListener('icegatheringstatechange', listener)
+      resolve()
+    }
+    const listener = () => {
+      if (connection.iceGatheringState === 'complete') {
+        finish()
+      }
+    }
+    const timeout = window.setTimeout(finish, 5000)
+    connection.addEventListener('icegatheringstatechange', listener)
+  })
+}
+
+export const measurementPeer = new DesktopMeasurementPeer()

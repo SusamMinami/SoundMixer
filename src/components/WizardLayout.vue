@@ -68,25 +68,26 @@ const progress = computed(() => (props.currentStep / props.totalSteps) * 100)
   height: 100%;
   display: flex;
   flex-direction: column;
-  padding: 40px;
+  padding: 28px 36px;
 }
 
 .wizard-header {
-  margin-bottom: 32px;
+  width: min(760px, 100%);
+  margin: 0 auto 20px;
 }
 
 .wizard-title {
-  font-size: 28px;
+  font-size: 26px;
   font-weight: 600;
-  margin-bottom: 16px;
-  text-align: center;
+  margin-bottom: 12px;
+  color: #1d1d1f;
+  letter-spacing: -.3px;
 }
 
 .step-indicator {
-  text-align: center;
-  margin-top: 8px;
-  font-size: 14px;
-  color: rgba(255, 255, 255, 0.6);
+  margin-top: 7px;
+  font-size: 12px;
+  color: #8e8e93;
 }
 
 .wizard-content {
@@ -95,14 +96,16 @@ const progress = computed(() => (props.currentStep / props.totalSteps) * 100)
   align-items: flex-start;
   justify-content: center;
   overflow-y: auto;
-  padding-top: 20px;
+  padding-top: 8px;
 }
 
 .wizard-footer {
   display: flex;
   align-items: center;
   gap: 16px;
-  padding-top: 24px;
+  width: min(760px, 100%);
+  margin: 0 auto;
+  padding-top: 18px;
 }
 
 .spacer {

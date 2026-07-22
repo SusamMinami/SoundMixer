@@ -11,11 +11,9 @@ dependencies:
     sdk: flutter
   cupertino_icons: ^1.0.6
   permission_handler: ^11.3.0
-  web_socket_channel: ^2.4.0
-  multicast_dns: ^0.3.2+6
+  flutter_webrtc: ^0.14.0
+  http: ^1.2.0
   record: ^5.0.4
-  flutter_svg: ^2.0.9
-  qr_flutter: ^4.1.0
 
 dev_dependencies:
   flutter_test:

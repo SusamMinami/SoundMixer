@@ -27,7 +27,7 @@ class MeasurementEngine:
         L = T / np.log(w2 / w1)
         
         self.sweep = np.sin(K * (np.exp(t / L) - 1))
-        self.inv_filter = np.flip(self.sweep) * np.exp(t / L) * (w1 / (2 * np.pi * (w2 - w1)))
+        self.inv_filter = np.flip(self.sweep) * np.exp(-t / L)
     
     def get_sweep_signal(self, amplitude: float = 0.8) -> np.ndarray:
         fade_samples = int(0.01 * self.sample_rate)
@@ -38,21 +38,34 @@ class MeasurementEngine:
     
     def analyze_recording(self, recorded: np.ndarray) -> Tuple[np.ndarray, Tuple[np.ndarray, np.ndarray]]:
         fs = self.sample_rate
-        
-        corr = signal.correlate(recorded, self.sweep, mode='valid')
-        start_idx = np.argmax(np.abs(corr))
-        
+        recorded = np.asarray(recorded, dtype=np.float64)
+        if recorded.size == 0:
+            raise ValueError("recorded audio must not be empty")
+
+        reference = self.get_sweep_signal(amplitude=1.0)
+        corr = signal.correlate(recorded, reference, mode='full', method='fft')
+        lags = signal.correlation_lags(len(recorded), len(reference), mode='full')
+        start_idx = max(0, int(lags[np.argmax(np.abs(corr))]))
+
         sweep_len = len(self.sweep)
         recorded_segment = recorded[start_idx:start_idx + sweep_len]
-        
         if len(recorded_segment) < sweep_len:
             recorded_segment = np.pad(recorded_segment, (0, sweep_len - len(recorded_segment)))
-        
-        impulse_response = signal.convolve(recorded_segment, self.inv_filter, mode='same')
-        
+
+        n_deconvolution = 1 << (sweep_len * 2 - 1).bit_length()
+        reference_fft = np.fft.rfft(reference, n=n_deconvolution)
+        recording_fft = np.fft.rfft(recorded_segment, n=n_deconvolution)
+        reference_power = np.abs(reference_fft) ** 2
+        regularization = np.max(reference_power) * 1e-10
+        transfer = (
+            recording_fft * np.conj(reference_fft)
+            / (reference_power + regularization)
+        )
+        impulse_response = np.fft.irfft(transfer, n=n_deconvolution)
+
         ir_length = int(fs * 0.5)
         impulse_response = impulse_response[:ir_length]
-        
+
         n_fft = 32768
         freq_response = np.fft.rfft(impulse_response, n=n_fft)
         freqs = np.fft.rfftfreq(n_fft, 1/fs)

@@ -3,7 +3,7 @@
     title="选择你的音响类型"
     :current-step="1"
     :total-steps="6"
-    :can-proceed="!!selectedType"
+    :can-proceed="canProceed"
     @next="next"
     @back="back"
   >
@@ -13,16 +13,29 @@
           v-for="device in deviceTypes" 
           :key="device.id"
           class="device-card card"
-          :class="{ active: selectedType === device.id }"
-          @click="selectedType = device.id"
+          :class="{ active: selectedType === device.id, unavailable: !device.measurable }"
+          @click="selectDevice(device)"
         >
-          <div class="device-icon">{{ device.icon }}</div>
           <div class="device-name">{{ device.name }}</div>
           <div class="device-desc">{{ device.desc }}</div>
+          <small v-if="!device.measurable">手机播放链路待接入</small>
         </div>
       </div>
 
       <div v-if="selectedType" class="capabilities card">
+        <div v-if="selectedType !== 'bluetooth-phone'" class="output-device">
+          <label for="outputDevice">Windows 扫频输出设备</label>
+          <select id="outputDevice" v-model="config.outputDeviceId">
+            <option v-for="device in outputDevices" :key="device.id" :value="device.id">
+              {{ device.name }}{{ device.is_default ? '（系统默认）' : '' }}
+            </option>
+          </select>
+          <p v-if="deviceError" class="error">{{ deviceError }}</p>
+        </div>
+        <p v-else class="error">
+          手机直连蓝牙音响还缺少手机端扫频播放与时钟同步，当前不会进入测量。
+        </p>
+
         <h3>请选择音响具备的功能</h3>
         
         <div class="checkbox-item">
@@ -59,24 +72,63 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import WizardLayout from '../components/WizardLayout.vue'
-import { config } from '../App.vue'
+import {
+  getOutputDevices,
+  type AudioOutputDevice,
+} from '../services/backend'
+import { config, type DeviceType } from '../stores/tuning'
 
 const router = useRouter()
 
-const deviceTypes = [
-  { id: 'wired', icon: '🔊', name: '2.0 有线音响', desc: '普通双声道音响，通过AUX/USB连接电脑' },
-  { id: '2.1', icon: '🔉', name: '2.1 音响（带低音炮）', desc: '包含独立低音炮的2.1声道系统' },
-  { id: 'bluetooth-pc', icon: '🖥️', name: '蓝牙音响（电脑连接）', desc: '电脑通过蓝牙连接音响输出' },
-  { id: 'bluetooth-phone', icon: '📱', name: '蓝牙音响（手机连接）', desc: '手机直接蓝牙连接音响播放' },
+interface DeviceOption {
+  id: DeviceType
+  name: string
+  desc: string
+  measurable: boolean
+}
+
+const deviceTypes: DeviceOption[] = [
+  { id: 'wired', name: '2.0 有线音响', desc: 'AUX、USB、HDMI 或外置声卡连接到电脑', measurable: true },
+  { id: '2.1', name: '2.1 音响', desc: '双声道音箱与独立低音炮组成的系统', measurable: true },
+  { id: 'bluetooth-pc', name: '电脑蓝牙音响', desc: '音响直接作为电脑的蓝牙输出设备', measurable: true },
+  { id: 'bluetooth-phone', name: '手机蓝牙音响', desc: '音响由手机直接播放，暂不支持桌面扫频', measurable: false },
 ]
 
-const selectedType = ref<string | null>(null)
+const selectedType = ref<DeviceType | null>(config.deviceType)
+const outputDevices = ref<AudioOutputDevice[]>([])
+const deviceError = ref('')
+const canProceed = computed(
+  () => !!selectedType.value
+    && selectedType.value !== 'bluetooth-phone'
+    && !!config.outputDeviceId,
+)
+
+function selectDevice(device: DeviceOption) {
+  selectedType.value = device.id
+}
+
+onMounted(async () => {
+  try {
+    outputDevices.value = await getOutputDevices()
+    if (!outputDevices.value.length) {
+      throw new Error('没有检测到可用的 Windows 输出设备')
+    }
+    if (!outputDevices.value.some((device) => device.id === config.outputDeviceId)) {
+      config.outputDeviceId = (
+        outputDevices.value.find((device) => device.is_default)
+        ?? outputDevices.value[0]
+      ).id
+    }
+  } catch (error) {
+    deviceError.value = error instanceof Error ? error.message : String(error)
+  }
+})
 
 const next = () => {
-  config.deviceType = selectedType.value as any
+  config.deviceType = selectedType.value
   router.push('/connect')
 }
 
@@ -100,25 +152,21 @@ const back = () => {
 
 .device-card {
   cursor: pointer;
-  text-align: center;
+  text-align: left;
   transition: all 0.2s ease;
   padding: 24px;
 }
 
 .device-card:hover {
-  transform: translateY(-2px);
-  border-color: rgba(102, 126, 234, 0.5);
+  border-color: #a7a7ab;
 }
 
 .device-card.active {
-  border-color: #667eea;
-  background: rgba(102, 126, 234, 0.15);
+  border-color: #0066cc;
+  background: #f2f8ff;
 }
-
-.device-icon {
-  font-size: 48px;
-  margin-bottom: 12px;
-}
+.device-card.unavailable { opacity: .58; }
+.device-card small { display: block; margin-top: 10px; color: #b45309; }
 
 .device-name {
   font-size: 18px;
@@ -128,7 +176,7 @@ const back = () => {
 
 .device-desc {
   font-size: 13px;
-  color: rgba(255, 255, 255, 0.6);
+  color: #6e6e73;
   line-height: 1.5;
 }
 
@@ -140,7 +188,12 @@ const back = () => {
   font-size: 16px;
   margin-bottom: 16px;
   font-weight: 500;
+  color: #1d1d1f;
 }
+.output-device { display: grid; gap: 8px; margin-bottom: 20px; padding-bottom: 20px; border-bottom: 1px solid #ececf0; }
+.output-device label { color: #1d1d1f; font-size: 14px; font-weight: 600; }
+.output-device select { width: 100%; padding: 9px 10px; border: 1px solid #d2d2d7; border-radius: 8px; background: #fff; color: #1d1d1f; }
+.error { margin: 0; color: #b42318; font-size: 13px; line-height: 1.5; }
 
 .checkbox-item {
   display: flex;
@@ -149,6 +202,7 @@ const back = () => {
   margin-bottom: 12px;
   cursor: pointer;
   font-size: 15px;
+  color: #1d1d1f;
 }
 
 .eq-bands {
