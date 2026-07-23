@@ -3,6 +3,7 @@ import type {
   CalibrationResult,
   MeasurementResult,
   MeasurementSessionInfo,
+  NoiseProfileSummary,
 } from '../services/backend'
 
 export type DeviceType = 'wired' | 'bluetooth-pc' | 'bluetooth-phone' | '2.1' | '5.1'
@@ -42,6 +43,7 @@ export const config = reactive<TuningConfig>({
 export const phoneConnected = ref(false)
 export const serverUrl = ref('')
 export const measurementSession = ref<MeasurementSessionInfo | null>(null)
+export const ambientNoiseProfile = ref<NoiseProfileSummary | null>(null)
 export const measurementResults = ref<MeasurementResult[]>([])
 export const calibrationResult = ref<CalibrationResult | null>(null)
 export const correctionEnabled = ref(false)

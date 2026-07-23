@@ -9,7 +9,10 @@ use audio_output::{
     list_output_devices, play_calibration_noise, play_mono_sweep, AudioOutputDevice,
 };
 use auth::{AccountPlan, AuthService, AuthStatus, PaymentOrder, PaymentProvider};
-use calibration::{CalibrationRequest, CalibrationResult, CalibrationSession};
+use calibration::{
+    CalibrationRequest, CalibrationResult, CalibrationSession, ChannelLayout, MeasurementChannel,
+    NoiseProfileSummary,
+};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -35,6 +38,7 @@ struct MeasurementSessionInfo {
     sample_rate: u32,
     sweep_duration_seconds: f32,
     sweep_samples: Vec<f32>,
+    channels: Vec<MeasurementChannel>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -142,18 +146,34 @@ async fn check_payment_order(
 #[tauri::command]
 async fn create_measurement_session(
     state: State<'_, Arc<AppState>>,
+    channel_layout: ChannelLayout,
 ) -> Result<MeasurementSessionInfo, String> {
     state.auth.require_authenticated().await?;
-    let (session, sweep_samples) = CalibrationSession::new()?;
+    let (session, sweep_samples) = CalibrationSession::new(channel_layout)?;
     let info = MeasurementSessionInfo {
         id: session.id.clone(),
         sample_rate: session.sweep.sample_rate,
         sweep_duration_seconds: session.sweep.duration_seconds,
         sweep_samples,
+        channels: session.channels.clone(),
     };
     *state.calibration.lock().await = Some(session);
     *state.correction.lock().await = None;
     Ok(info)
+}
+
+#[tauri::command]
+async fn submit_ambient_recording(
+    state: State<'_, Arc<AppState>>,
+    sample_rate: u32,
+    samples: Vec<f32>,
+) -> Result<NoiseProfileSummary, String> {
+    state.auth.require_authenticated().await?;
+    let mut guard = state.calibration.lock().await;
+    guard
+        .as_mut()
+        .ok_or_else(|| "请先创建测量会话".to_string())?
+        .set_ambient_recording(sample_rate, samples)
 }
 
 #[tauri::command]
@@ -210,7 +230,7 @@ async fn generate_correction(
     if claims.plan == AccountPlan::Pro {
         *state.correction.lock().await = Some(result.clone());
     } else {
-        result.filters.clear();
+        result.peq_channels.iter_mut().for_each(Vec::clear);
         result.fir_channels.clear();
         *state.correction.lock().await = None;
     }
@@ -234,18 +254,34 @@ async fn apply_correction(
     state.auth.require_pro().await?;
     let output_device_id =
         output_device_id.ok_or_else(|| "请先选择要应用校正的输出设备".to_string())?;
-    let guard = state.correction.lock().await;
-    let correction = guard
-        .as_ref()
+    let correction = state
+        .correction
+        .lock()
+        .await
+        .clone()
         .ok_or_else(|| "请先生成校正滤波器".to_string())?;
+    let channel_names = state
+        .calibration
+        .lock()
+        .await
+        .as_ref()
+        .map(|session| {
+            session
+                .channels
+                .iter()
+                .map(|channel| channel.apo_channel.clone())
+                .collect()
+        })
+        .unwrap_or_default();
     state
         .eq_backend
         .apply(&EqProfile {
             name: profile_name,
             output_device_id: Some(output_device_id),
             preamp_db: correction.preamp_db,
-            peq_filters: correction.filters.clone(),
+            peq_channels: correction.peq_channels.clone(),
             fir_channels: correction.fir_channels.clone(),
+            channel_names,
         })
         .await
 }
@@ -325,6 +361,8 @@ fn app_data_dir(app: &tauri::App) -> PathBuf {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let app_data = app_data_dir(app);
             std::fs::create_dir_all(&app_data)?;
@@ -354,6 +392,7 @@ fn main() {
             create_payment_order,
             check_payment_order,
             create_measurement_session,
+            submit_ambient_recording,
             play_measurement_sweep,
             submit_measurement_recording,
             generate_correction,

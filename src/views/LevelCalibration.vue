@@ -1,8 +1,8 @@
 <template>
   <WizardLayout
     title="校准测量音量"
-    :current-step="3"
-    :total-steps="7"
+    :current-step="4"
+    :total-steps="8"
     :can-proceed="resultStatus === 'passed'"
     next-text="继续：自动摆位检查"
     @next="next"
@@ -209,7 +209,7 @@ onUnmounted(() => {
 
 const formatDb = (value: number) => `${value.toFixed(1)} dBFS`
 const next = () => router.push('/placement')
-const back = () => router.push('/connect')
+const back = () => router.push('/ambient')
 </script>
 
 <style scoped>

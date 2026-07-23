@@ -19,8 +19,9 @@ pub struct EqProfile {
     pub name: String,
     pub output_device_id: Option<String>,
     pub preamp_db: f32,
-    pub peq_filters: Vec<BiquadFilter>,
+    pub peq_channels: Vec<Vec<BiquadFilter>>,
     pub fir_channels: Vec<MixedPhaseFir>,
+    pub channel_names: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -197,23 +198,33 @@ impl SystemEqBackend for EqualizerApoBackend {
             lines.push(format!("Device: {device_id}"));
         }
         lines.push(format!("Preamp: {:.1} dB", profile.preamp_db));
-        for (index, fir) in profile.fir_channels.iter().enumerate() {
-            let wav_path = fir_dir.join(format!("correction-ch{}.wav", index + 1));
-            write_float_wav(&wav_path, fir)?;
-            lines.push(format!("Channel: {}", if index == 0 { "L" } else { "R" }));
-            lines.push(format!(
-                "Convolution: tuning-expert/correction-ch{}.wav",
-                index + 1
-            ));
+        let channel_count = profile.fir_channels.len().max(profile.peq_channels.len());
+        for index in 0..channel_count {
+            let channel_name = profile
+                .channel_names
+                .get(index)
+                .cloned()
+                .unwrap_or_else(|| default_apo_channel_name(index).to_string());
+            lines.push(format!("Channel: {channel_name}"));
+            if let Some(fir) = profile.fir_channels.get(index) {
+                let wav_path = fir_dir.join(format!("correction-ch{}.wav", index + 1));
+                write_float_wav(&wav_path, fir)?;
+                lines.push(format!(
+                    "Convolution: tuning-expert/correction-ch{}.wav",
+                    index + 1
+                ));
+            }
+            if let Some(filters) = profile.peq_channels.get(index) {
+                for filter in filters {
+                    lines.push(format!(
+                        "Filter: ON PK Fc {:.1} Hz Gain {:.1} dB Q {:.2}",
+                        filter.frequency_hz, filter.gain_db, filter.q
+                    ));
+                }
+            }
         }
-        if !profile.fir_channels.is_empty() {
+        if channel_count > 0 {
             lines.push("Channel: all".to_string());
-        }
-        for filter in &profile.peq_filters {
-            lines.push(format!(
-                "Filter: ON PK Fc {:.1} Hz Gain {:.1} dB Q {:.2}",
-                filter.frequency_hz, filter.gain_db, filter.q
-            ));
         }
 
         let config_text = lines.join("\r\n");
@@ -344,6 +355,14 @@ fn config_device_id(config: &str) -> Option<&str> {
 }
 
 #[cfg(target_os = "windows")]
+fn default_apo_channel_name(index: usize) -> &'static str {
+    ["L", "R", "C", "LFE", "SL", "SR"]
+        .get(index)
+        .copied()
+        .unwrap_or("all")
+}
+
+#[cfg(target_os = "windows")]
 fn write_float_wav(path: &Path, fir: &MixedPhaseFir) -> Result<(), String> {
     let spec = hound::WavSpec {
         channels: 1,
@@ -460,8 +479,9 @@ mod tests {
             name: "test".to_string(),
             output_device_id: None,
             preamp_db: -3.0,
-            peq_filters: Vec::new(),
+            peq_channels: vec![Vec::new(), Vec::new()],
             fir_channels: vec![fir.clone(), fir],
+            channel_names: vec!["L".to_string(), "R".to_string()],
         };
 
         backend.apply(&profile).await.unwrap();

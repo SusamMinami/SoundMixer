@@ -36,6 +36,24 @@ export interface MeasurementSessionInfo {
   sample_rate: number
   sweep_duration_seconds: number
   sweep_samples: number[]
+  channels: MeasurementChannel[]
+}
+
+export type ChannelLayout = 'stereo' | 'surround-5.1'
+
+export interface MeasurementChannel {
+  id: string
+  label: string
+  output_channel: number
+  apo_channel: string
+  is_lfe: boolean
+}
+
+export interface NoiseProfileSummary {
+  sample_rate: number
+  duration_seconds: number
+  rms_dbfs: number
+  peak_dbfs: number
 }
 
 export interface AudioOutputDevice {
@@ -69,13 +87,23 @@ export interface CalibrationResult {
   measured_magnitude_db: number[]
   target_magnitude_db: number[]
   predicted_magnitude_db: number[]
-  filters: BiquadFilter[]
+  channel_results: Array<{
+    id: string
+    label: string
+    output_channel: number
+    is_lfe: boolean
+    measured_magnitude_db: number[]
+    target_magnitude_db: number[]
+    predicted_magnitude_db: number[]
+  }>
+  peq_channels: BiquadFilter[][]
   preamp_db: number
   fir_channels: Array<{
     taps: number[]
     sample_rate: number
     pre_delay_ms: number
   }>
+  noise_profile: NoiseProfileSummary | null
 }
 
 export interface CalibrationRequest {
@@ -151,8 +179,22 @@ export function checkPaymentOrder(orderId: string): Promise<PaymentOrder> {
   return requireTauri<PaymentOrder>('check_payment_order', { orderId })
 }
 
-export function createMeasurementSession(): Promise<MeasurementSessionInfo> {
-  return requireTauri<MeasurementSessionInfo>('create_measurement_session')
+export function createMeasurementSession(
+  channelLayout: ChannelLayout,
+): Promise<MeasurementSessionInfo> {
+  return requireTauri<MeasurementSessionInfo>('create_measurement_session', {
+    channelLayout,
+  })
+}
+
+export function submitAmbientRecording(
+  sampleRate: number,
+  samples: number[],
+): Promise<NoiseProfileSummary> {
+  return requireTauri<NoiseProfileSummary>('submit_ambient_recording', {
+    sampleRate,
+    samples,
+  })
 }
 
 export function getOutputDevices(): Promise<AudioOutputDevice[]> {

@@ -6,25 +6,40 @@
         <h2>频率与时间域结果</h2>
         <p>以实际测量和脉冲响应生成，校正后曲线为滤波器预测值。</p>
       </div>
-      <div class="tabs" role="tablist" aria-label="结果图类型">
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="activeView === 'response'"
-          :class="{ active: activeView === 'response' }"
-          @click="activeView = 'response'"
-        >
-          频率响应
-        </button>
-        <button
-          type="button"
-          role="tab"
-          :aria-selected="activeView === 'waterfall'"
-          :class="{ active: activeView === 'waterfall' }"
-          @click="activeView = 'waterfall'"
-        >
-          时间衰减
-        </button>
+      <div class="chart-controls">
+        <div class="tabs" role="tablist" aria-label="结果图类型">
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="activeView === 'response'"
+            :class="{ active: activeView === 'response' }"
+            @click="activeView = 'response'"
+          >
+            频率响应
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="activeView === 'waterfall'"
+            :class="{ active: activeView === 'waterfall' }"
+            @click="activeView = 'waterfall'"
+          >
+            时间衰减
+          </button>
+        </div>
+        <label v-if="activeView === 'response' && result.channel_results.length > 1">
+          <span>查看声道</span>
+          <select v-model="selectedChannelId">
+            <option value="all">非 LFE 声道平均</option>
+            <option
+              v-for="channel in result.channel_results"
+              :key="channel.id"
+              :value="channel.id"
+            >
+              {{ channel.label }}
+            </option>
+          </select>
+        </label>
       </div>
     </header>
 
@@ -102,30 +117,53 @@ interface WaterfallSlice {
 
 const canvas = ref<HTMLCanvasElement | null>(null)
 const activeView = ref<'response' | 'waterfall'>('response')
+const selectedChannelId = ref('all')
 const hoverIndex = ref<number | null>(null)
 const waterfallFrequencies = ref<number[]>([])
 const waterfallSlices = ref<WaterfallSlice[]>([])
+const selectedChannel = computed(() => props.result.channel_results.find(
+  (channel) => channel.id === selectedChannelId.value,
+))
+const sourceMeasured = computed(() => (
+  selectedChannel.value?.measured_magnitude_db ?? props.result.measured_magnitude_db
+))
+const sourceTarget = computed(() => (
+  selectedChannel.value?.target_magnitude_db ?? props.result.target_magnitude_db
+))
+const sourcePredicted = computed(() => (
+  selectedChannel.value?.predicted_magnitude_db ?? props.result.predicted_magnitude_db
+))
+const referenceRange = computed<[number, number]>(() => (
+  selectedChannel.value?.is_lfe ? [40, 100] : [300, 1_000]
+))
+const errorMaximumHz = computed(() => selectedChannel.value?.is_lfe ? 160 : 12_000)
 const measuredValues = computed(() => normalizeMeasured(
-  props.result.measured_magnitude_db,
+  sourceMeasured.value,
   props.result.frequencies_hz,
+  referenceRange.value[0],
+  referenceRange.value[1],
 ))
 const predictedValues = computed(() => {
   const reference = referenceLevel(
-    props.result.measured_magnitude_db,
+    sourceMeasured.value,
     props.result.frequencies_hz,
+    referenceRange.value[0],
+    referenceRange.value[1],
   )
-  return props.result.predicted_magnitude_db.map((value) => value - reference)
+  return sourcePredicted.value.map((value) => value - reference)
 })
-const targetValues = computed(() => props.result.target_magnitude_db)
+const targetValues = computed(() => sourceTarget.value)
 const beforeError = computed(() => rmsError(
   measuredValues.value,
   targetValues.value,
   props.result.frequencies_hz,
+  errorMaximumHz.value,
 ))
 const afterError = computed(() => rmsError(
   predictedValues.value,
   targetValues.value,
   props.result.frequencies_hz,
+  errorMaximumHz.value,
 ))
 const improvement = computed(() => Math.max(0, beforeError.value - afterError.value))
 const hoverData = computed(() => {
@@ -472,25 +510,40 @@ function handlePointerMove(event: PointerEvent) {
   hoverIndex.value = nearest
 }
 
-function normalizeMeasured(values: number[], frequencies: number[]) {
-  const reference = referenceLevel(values, frequencies)
+function normalizeMeasured(
+  values: number[],
+  frequencies: number[],
+  referenceMinHz: number,
+  referenceMaxHz: number,
+) {
+  const reference = referenceLevel(values, frequencies, referenceMinHz, referenceMaxHz)
   return values.map((value) => value - reference)
 }
 
-function referenceLevel(values: number[], frequencies: number[]) {
+function referenceLevel(
+  values: number[],
+  frequencies: number[],
+  referenceMinHz: number,
+  referenceMaxHz: number,
+) {
   const referenceValues = values.filter((_, index) => (
-    frequencies[index] >= 300 && frequencies[index] <= 1000
+    frequencies[index] >= referenceMinHz && frequencies[index] <= referenceMaxHz
   ))
   return referenceValues.length
     ? referenceValues.reduce((sum, value) => sum + value, 0) / referenceValues.length
     : 0
 }
 
-function rmsError(values: number[], target: number[], frequencies: number[]) {
+function rmsError(
+  values: number[],
+  target: number[],
+  frequencies: number[],
+  maximumHz: number,
+) {
   const errors = values
     .map((value, index) => ({ value: value - target[index], frequency: frequencies[index] }))
     .filter(({ value, frequency }) => (
-      Number.isFinite(value) && frequency >= 40 && frequency <= 12_000
+      Number.isFinite(value) && frequency >= 40 && frequency <= maximumHz
     ))
   if (!errors.length) return 0
   return Math.sqrt(
@@ -538,6 +591,10 @@ watch(activeView, () => {
   hoverIndex.value = null
   nextTick(draw)
 })
+watch(selectedChannelId, () => {
+  hoverIndex.value = null
+  nextTick(drawResponse)
+})
 watch(hoverIndex, () => {
   if (activeView.value === 'response') drawResponse()
 })
@@ -582,10 +639,13 @@ header {
 .eyebrow { color: #47d7ff; font-size: 9px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; }
 h2 { margin: 5px 0 3px; color: #f5fbfd; font-size: 18px; }
 header p { margin: 0; color: #9eb8c5; font-size: 10px; line-height: 1.5; }
+.chart-controls { display: grid; justify-items: end; gap: 8px; }
 .tabs { display: flex; padding: 3px; border: 1px solid #21465b; border-radius: 10px; background: #0a1926; }
 .tabs button { padding: 7px 10px; border: 0; border-radius: 7px; background: transparent; color: #8fb0bf; font-size: 10px; cursor: pointer; transition: background-color .2s ease, color .2s ease; }
 .tabs button.active { background: #14445b; color: #effcff; }
 .tabs button:focus-visible { outline: 2px solid #47d7ff; outline-offset: 2px; }
+.chart-controls label { display: flex; align-items: center; gap: 7px; color: #8fb0bf; font-size: 9px; }
+.chart-controls select { padding: 5px 7px; border: 1px solid #21465b; border-radius: 7px; background: #0a1926; color: #effcff; font-size: 9px; }
 .chart-stage { position: relative; margin: 0 12px; overflow: hidden; border: 1px solid #153448; border-radius: 13px; box-shadow: inset 0 0 40px rgba(0, 0, 0, .24); }
 canvas { display: block; width: 100%; height: auto; background: #071521; cursor: crosshair; }
 .tooltip { position: absolute; top: 18px; z-index: 2; display: grid; gap: 2px; min-width: 122px; padding: 9px 10px; transform: translateX(-50%); border: 1px solid rgba(71, 215, 255, .38); border-radius: 9px; background: rgba(5, 16, 25, .9); box-shadow: 0 10px 28px rgba(0, 0, 0, .28); color: #b9d3df; font-size: 9px; pointer-events: none; backdrop-filter: blur(9px); }
@@ -607,7 +667,7 @@ canvas { display: block; width: 100%; height: auto; background: #071521; cursor:
 .method-note { margin: 0; padding: 10px 15px 12px; color: #819ba8; font-size: 9px; line-height: 1.45; }
 @media (max-width: 680px) {
   header { display: grid; }
-  .tabs { justify-self: start; }
+  .chart-controls { justify-items: start; }
   .analysis-metrics { grid-template-columns: repeat(2, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) {

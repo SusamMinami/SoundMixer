@@ -172,6 +172,102 @@ pub fn analyze_recording(
     })
 }
 
+pub fn analyze_recording_with_noise(
+    recording: &[f32],
+    ambient_noise: &[f32],
+    config: SweepConfig,
+) -> Result<MeasurementResult, MeasurementError> {
+    let denoised = suppress_stationary_noise(recording, ambient_noise, config.sample_rate);
+    analyze_recording(&denoised, config)
+}
+
+fn suppress_stationary_noise(signal: &[f32], noise: &[f32], sample_rate: u32) -> Vec<f32> {
+    if signal.is_empty() || noise.is_empty() || sample_rate == 0 {
+        return signal.to_vec();
+    }
+    let frame_size = (sample_rate as usize / 40)
+        .next_power_of_two()
+        .clamp(256, 2_048);
+    if noise.len() < frame_size {
+        return signal.to_vec();
+    }
+    let hop = frame_size / 2;
+    let window: Vec<f64> = (0..frame_size)
+        .map(|index| {
+            0.5 - 0.5 * (std::f64::consts::TAU * index as f64 / (frame_size - 1) as f64).cos()
+        })
+        .collect();
+    let noise_starts: Vec<usize> = (0..=noise.len() - frame_size).step_by(hop).collect();
+    let mut noise_power = vec![0.0_f64; frame_size];
+    let mut planner = FftPlanner::new();
+    let forward = planner.plan_fft_forward(frame_size);
+    let inverse = planner.plan_fft_inverse(frame_size);
+
+    for start in &noise_starts {
+        let mut frame: Vec<Complex64> = (0..frame_size)
+            .map(|index| Complex64::new(noise[start + index] as f64 * window[index], 0.0))
+            .collect();
+        forward.process(&mut frame);
+        for (power, value) in noise_power.iter_mut().zip(frame) {
+            *power += value.norm_sqr() / noise_starts.len() as f64;
+        }
+    }
+
+    let padding = frame_size;
+    let mut padded_signal = vec![0.0_f32; padding];
+    padded_signal.extend_from_slice(signal);
+    padded_signal.resize(padded_signal.len() + padding, 0.0);
+    let mut output = vec![0.0_f64; padded_signal.len() + frame_size];
+    let mut normalization = vec![0.0_f64; padded_signal.len() + frame_size];
+    for start in (0..padded_signal.len()).step_by(hop) {
+        let mut frame: Vec<Complex64> = (0..frame_size)
+            .map(|index| {
+                let sample = padded_signal.get(start + index).copied().unwrap_or(0.0);
+                Complex64::new(sample as f64 * window[index], 0.0)
+            })
+            .collect();
+        forward.process(&mut frame);
+        let raw_gains: Vec<f64> = frame
+            .iter()
+            .zip(&noise_power)
+            .map(|(value, noise)| {
+                const MINIMUM_GAIN: f64 = 0.18;
+                let observed = value.norm_sqr().max(1e-18);
+                (1.0 - 1.15 * noise / observed)
+                    .clamp(MINIMUM_GAIN * MINIMUM_GAIN, 1.0)
+                    .sqrt()
+            })
+            .collect();
+        for index in 0..frame_size {
+            let previous = raw_gains[index.saturating_sub(1)];
+            let current = raw_gains[index];
+            let next = raw_gains[(index + 1).min(frame_size - 1)];
+            frame[index] *= (previous + current * 2.0 + next) / 4.0;
+        }
+        inverse.process(&mut frame);
+        for index in 0..frame_size {
+            let target = start + index;
+            let window_value = window[index];
+            output[target] += frame[index].re / frame_size as f64 * window_value;
+            normalization[target] += window_value * window_value;
+        }
+    }
+
+    output
+        .into_iter()
+        .zip(normalization)
+        .skip(padding)
+        .take(signal.len())
+        .map(|(sample, weight)| {
+            if weight > 1e-9 {
+                (sample / weight) as f32
+            } else {
+                0.0
+            }
+        })
+        .collect()
+}
+
 fn forward_real(input: &[f32], len: usize) -> Vec<Complex64> {
     let values: Vec<f64> = input.iter().map(|sample| *sample as f64).collect();
     forward_real_f64(&values, len)
@@ -255,6 +351,45 @@ mod tests {
 
         assert!(direct > 0.5);
         assert!((reflected / direct - 0.4).abs() < 0.05);
+    }
+
+    #[test]
+    fn test_stationary_noise_profile_reduces_noise_without_muting_sweep_bits_ut() {
+        let config = short_config();
+        let noise = deterministic_noise(8_000, 0.04);
+        let reduced_noise = suppress_stationary_noise(&noise, &noise, config.sample_rate);
+        let reduction_ratio = rms(&reduced_noise) / rms(&noise);
+        assert!(reduction_ratio < 0.8, "{reduction_ratio}");
+
+        let sweep = generate_log_sweep(config).unwrap();
+        let mut recording = noise[..800].to_vec();
+        recording.extend(
+            sweep
+                .iter()
+                .enumerate()
+                .map(|(index, sample)| sample + noise[800 + index]),
+        );
+        recording.extend_from_slice(&noise[4_800..5_600]);
+        let result = analyze_recording_with_noise(&recording, &noise, config).unwrap();
+        assert_eq!(result.frequencies_hz.len(), result.magnitude_db.len());
+        assert!(result.magnitude_db.iter().all(|value| value.is_finite()));
+    }
+
+    fn deterministic_noise(length: usize, amplitude: f32) -> Vec<f32> {
+        let mut state = 0x6d2b_79f5_u32;
+        (0..length)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state as f32 / u32::MAX as f32 * 2.0 - 1.0) * amplitude
+            })
+            .collect()
+    }
+
+    fn rms(samples: &[f32]) -> f32 {
+        (samples.iter().map(|sample| sample * sample).sum::<f32>() / samples.len().max(1) as f32)
+            .sqrt()
     }
 
     fn fft_convolve(left: &[f32], right: &[f32]) -> Vec<f32> {

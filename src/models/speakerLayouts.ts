@@ -1,3 +1,5 @@
+import type { ChannelLayout } from '../services/backend'
+
 export type SpeakerLayoutId = '2.0' | '2.1' | '5.1'
 
 export type SpeakerChannelId =
@@ -141,10 +143,21 @@ export function layoutForDeviceType(
   return '2.0'
 }
 
-export function activeChannelsForStereoSweep(
+export function channelLayoutForDeviceType(
+  deviceType: string | null | undefined,
+): ChannelLayout {
+  return deviceType === '5.1' ? 'surround-5.1' : 'stereo'
+}
+
+export function activeChannelsForSweep(
   layout: SpeakerLayoutId,
   channel: number,
 ): SpeakerChannelId[] {
-  const front = channel === 0 ? 'front-left' : 'front-right'
-  return layout === '2.1' ? [front, 'subwoofer'] : [front]
+  const speaker = speakerLayouts[layout].speakers.find(
+    (item) => item.outputChannel === channel,
+  )
+  if (!speaker) return []
+  return layout === '2.1' && channel < 2
+    ? [speaker.id, 'subwoofer']
+    : [speaker.id]
 }

@@ -1,8 +1,8 @@
 <template>
   <WizardLayout
     title="自动检查音响摆位"
-    :current-step="4"
-    :total-steps="7"
+    :current-step="5"
+    :total-steps="8"
     :can-proceed="canProceed"
     next-text="开始五点测量"
     @next="next"
@@ -91,7 +91,8 @@ import AudioWaveform from '../components/AudioWaveform.vue'
 import SpeakerLayout3D from '../components/SpeakerLayout3D.vue'
 import WizardLayout from '../components/WizardLayout.vue'
 import {
-  activeChannelsForStereoSweep,
+  activeChannelsForSweep,
+  channelLayoutForDeviceType,
   layoutForDeviceType,
   type SpeakerChannelId,
 } from '../models/speakerLayouts'
@@ -188,7 +189,11 @@ async function runPlacementTest() {
   placementResult.value = null
   continueWithWarning.value = false
   try {
-    measurementSession.value = await createMeasurementSession()
+    if (!measurementSession.value) {
+      measurementSession.value = await createMeasurementSession(
+        channelLayoutForDeviceType(config.deviceType),
+      )
+    }
     measurementResults.value = []
     calibrationResult.value = null
     measurementPeer.send({
@@ -222,7 +227,7 @@ async function captureChannel(
   captured.length = 0
   const captureId = ++captureSequence
   activeCaptureId = captureId
-  activeChannels.value = activeChannelsForStereoSweep(layoutId.value, channel)
+  activeChannels.value = activeChannelsForSweep(layoutId.value, channel)
   measurementPeer.send({ type: 'start-measurement', captureId })
   phaseText.value = '采集背景噪声'
   await wait(650)

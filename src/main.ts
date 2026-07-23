@@ -10,6 +10,7 @@ const routes = [
   { path: '/account', component: () => import('./views/Account.vue') },
   { path: '/device', component: () => import('./views/DeviceSelect.vue') },
   { path: '/connect', component: () => import('./views/ConnectPhone.vue') },
+  { path: '/ambient', component: () => import('./views/AmbientNoise.vue') },
   { path: '/level', component: () => import('./views/LevelCalibration.vue') },
   { path: '/placement', component: () => import('./views/PlacementGuide.vue') },
   { path: '/measure', component: () => import('./views/Measure.vue') },

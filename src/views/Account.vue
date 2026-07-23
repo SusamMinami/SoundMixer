@@ -19,6 +19,22 @@
         <div><span>保存当前系统校正</span><strong>{{ isPro ? '已解锁' : '专业版' }}</strong></div>
       </div>
 
+      <section class="update-settings">
+        <div>
+          <span>应用版本</span>
+          <strong>{{ appUpdate.currentVersion || '正在读取' }}</strong>
+          <small v-if="appUpdate.error">{{ appUpdate.error }}</small>
+        </div>
+        <button
+          type="button"
+          class="btn btn-secondary"
+          :disabled="appUpdate.status === 'checking'"
+          @click="checkForUpdates(true)"
+        >
+          {{ appUpdate.status === 'checking' ? '正在检查…' : '检查更新' }}
+        </button>
+      </section>
+
       <section v-if="!isPro" class="upgrade">
         <h2>解锁桌面专业版</h2>
         <p>一次性购买，手机网页与伴侣 App 免费，不需要手机登录。</p>
@@ -62,7 +78,7 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onUnmounted, ref } from 'vue'
+import { nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import QRCode from 'qrcode'
 import {
@@ -78,6 +94,11 @@ import {
   isPro,
   refreshAuthStatus,
 } from '../stores/account'
+import {
+  appUpdate,
+  checkForUpdates,
+  initializeUpdater,
+} from '../services/appUpdater'
 
 const router = useRouter()
 const provider = ref<PaymentProvider>('wechat')
@@ -148,6 +169,9 @@ const statusName = (value: PaymentOrder['status']) => ({
   expired: '二维码已过期',
 }[value])
 
+onMounted(() => {
+  void initializeUpdater()
+})
 onUnmounted(stopPolling)
 </script>
 
@@ -162,6 +186,11 @@ h1 { margin: 8px 0; font-size: 28px; } p { color: #6e6e73; }
 .entitlements { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin: 24px 0; }
 .entitlements div { display: flex; justify-content: space-between; padding: 13px 14px; border-radius: 10px; background: #f5f5f7; font-size: 13px; }
 .entitlements span { color: #6e6e73; }
+.update-settings { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0 0 24px; padding: 13px 14px; border: 1px solid #e5e5e7; border-radius: 10px; }
+.update-settings span, .update-settings strong, .update-settings small { display: block; }
+.update-settings span { color: #6e6e73; font-size: 11px; }
+.update-settings strong { margin-top: 3px; color: #1d1d1f; font-size: 14px; }
+.update-settings small { margin-top: 3px; color: #6e6e73; }
 .upgrade { padding: 20px; border: 1px solid #dce9f7; border-radius: 14px; background: #f7fbff; }
 h2 { margin: 0 0 6px; font-size: 19px; }
 .providers { display: flex; gap: 8px; margin: 18px 0 12px; }

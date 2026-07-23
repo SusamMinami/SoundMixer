@@ -2,9 +2,9 @@
   <WizardLayout
     title="连接测量麦克风"
     :current-step="2"
-    :total-steps="7"
+    :total-steps="8"
     :can-proceed="canProceed"
-    next-text="继续：校准音量"
+    next-text="继续：记录环境噪声"
     @next="next"
     @back="back"
   >
@@ -163,7 +163,7 @@ onUnmounted(() => {
   disposeStatus?.()
 })
 
-const next = () => router.push('/level')
+const next = () => router.push('/ambient')
 const back = () => router.push('/device')
 </script>
 

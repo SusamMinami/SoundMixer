@@ -1,8 +1,8 @@
 <template>
   <WizardLayout
     title="目标曲线"
-    :current-step="6"
-    :total-steps="7"
+    :current-step="7"
+    :total-steps="8"
     :can-proceed="!generating"
     :next-text="generating ? '正在生成…' : isPro ? '生成校正' : '生成结果预览'"
     @next="next"

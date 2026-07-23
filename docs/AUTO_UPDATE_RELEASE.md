@@ -1,0 +1,80 @@
+# macOS 自动更新与发布
+
+桌面端启动 3 秒后静默检查 GitHub Releases。发现更高版本时，右下角显示版本、发布说明和下载进度；用户确认后下载签名更新、安装并重启应用。账户页也可手动检查。
+
+更新地址固定为：
+
+```text
+https://github.com/SusamMinami/SoundMixer/releases/latest/download/latest.json
+```
+
+Updater 会使用 `src-tauri/tauri.conf.json` 中的公钥强制验证更新签名。签名不匹配的文件不会安装。
+
+## 本地测试包
+
+仓库已经生成一对本地 Updater 密钥：
+
+```text
+.tooling/updater/soundmixer.key
+.tooling/updater/soundmixer.key.pub
+```
+
+`.tooling/` 已被 Git 忽略。私钥不得提交、发送给客户端或写入应用包；应离线备份，丢失后已有客户端无法信任新密钥签发的更新。
+
+构建当前 Mac 的本地测试包：
+
+```sh
+npm install
+scripts/build-macos-test.sh
+```
+
+脚本会读取本地私钥，使用 ad-hoc 代码签名，并生成：
+
+```text
+src-tauri/target/debug/bundle/macos/调音专家.app
+src-tauri/target/debug/bundle/macos/调音专家.app.tar.gz
+src-tauri/target/debug/bundle/macos/调音专家.app.tar.gz.sig
+```
+
+ad-hoc 包只用于本机测试。它不具备 Developer ID 信任链，不能作为面向用户的正式发布包。
+
+## GitHub Secrets
+
+正式发布工作流位于 `.github/workflows/release-macos.yml`。在仓库的 `Settings > Secrets and variables > Actions` 配置：
+
+```text
+TAURI_SIGNING_PRIVATE_KEY
+TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+APPLE_CERTIFICATE
+APPLE_CERTIFICATE_PASSWORD
+APPLE_SIGNING_IDENTITY
+APPLE_ID
+APPLE_PASSWORD
+APPLE_TEAM_ID
+TUNING_EXPERT_AUTH_URL
+TUNING_EXPERT_LICENSE_PUBLIC_KEY
+TUNING_EXPERT_MOBILE_URL
+```
+
+- `TAURI_SIGNING_PRIVATE_KEY`：`.tooling/updater/soundmixer.key` 的完整内容。
+- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：生成密钥时设置的密码；无密码时留空。
+- `APPLE_CERTIFICATE`：Developer ID Application `.p12` 的 base64 内容。
+- `APPLE_PASSWORD`：用于公证的 App Store Connect app-specific password。
+- 三个 `TUNING_EXPERT_*` 值会在 Rust 编译时写入正式包。
+
+## 发布步骤
+
+1. 同步修改 `src-tauri/tauri.conf.json` 和 `package.json` 的版本号。
+2. 本地执行测试和本机包冒烟测试。
+3. 提交版本改动并创建相同版本 tag：
+
+```sh
+git tag v0.2.0
+git push origin main v0.2.0
+```
+
+4. GitHub Actions 构建 Universal macOS 包、Developer ID 签名、公证，并创建 draft release。
+5. 下载并验证 draft 中的应用；确认至少包含安装包、Updater 归档、`.sig` 和 `latest.json`。
+6. 在 GitHub Releases 发布 draft。`/releases/latest/download/latest.json` 随即对现有客户端生效。
+
+不要在测试完成前发布 draft，也不要删除仍被客户端使用的最新 release。回滚应发布更高版本号的新版本，不能只替换旧版本资产。

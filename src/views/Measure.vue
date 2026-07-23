@@ -1,8 +1,8 @@
 <template>
   <WizardLayout
     title="声学测量"
-    :current-step="5"
-    :total-steps="7"
+    :current-step="6"
+    :total-steps="8"
     :can-proceed="allComplete"
     next-text="选择目标曲线"
     @next="next"
@@ -40,7 +40,8 @@
           <span class="eyebrow">{{ currentPointName }}</span>
           <h3>{{ measuring ? phaseText : '把手机移动到该位置' }}</h3>
           <p>
-            手机麦克风朝上并保持与耳朵高度一致。点击开始后请保持安静，系统会自动播放左右声道扫频。
+            手机麦克风朝上并保持与耳朵高度一致。点击开始后请保持安静，系统会依次播放
+            {{ measurementSession?.channels.length === 6 ? 'L / R / C / LFE / SL / SR 六个声道' : '左右声道' }}扫频。
           </p>
           <SpeakerLayout3D
             v-if="measuring"
@@ -89,7 +90,8 @@ import AudioWaveform from '../components/AudioWaveform.vue'
 import SpeakerLayout3D from '../components/SpeakerLayout3D.vue'
 import WizardLayout from '../components/WizardLayout.vue'
 import {
-  activeChannelsForStereoSweep,
+  activeChannelsForSweep,
+  channelLayoutForDeviceType,
   layoutForDeviceType,
   type SpeakerChannelId,
 } from '../models/speakerLayouts'
@@ -97,6 +99,8 @@ import {
   createMeasurementSession,
   playMeasurementSweep,
   submitMeasurementRecording,
+  type MeasurementChannel,
+  type MeasurementResult,
 } from '../services/backend'
 import { measurementPeer } from '../services/webrtc'
 import {
@@ -140,7 +144,9 @@ async function measurePoint() {
   captured.length = 0
   try {
     if (!measurementSession.value) {
-      measurementSession.value = await createMeasurementSession()
+      measurementSession.value = await createMeasurementSession(
+        channelLayoutForDeviceType(config.deviceType),
+      )
     }
     measurementPeer.send({
       type: 'measurement-point',
@@ -148,12 +154,27 @@ async function measurePoint() {
       total: pointNames.length,
       name: currentPointName.value,
     })
-    const left = await captureChannel(0, '播放左声道扫频')
-    const right = await captureChannel(1, '播放右声道扫频')
+    const channelResults: Array<{
+      channel: MeasurementChannel
+      result: MeasurementResult
+    }> = []
+    for (const [channelIndex, channel] of measurementSession.value.channels.entries()) {
+      const result = await captureChannel(
+        channel,
+        channelIndex,
+        `播放${channel.label}扫频`,
+      )
+      channelResults.push({ channel, result })
+    }
+    const displayedResults = channelResults.filter(({ channel }) => !channel.is_lfe)
+    const reference = (displayedResults[0] ?? channelResults[0]).result
     const result = {
-      ...left,
-      magnitude_db: left.magnitude_db.map((value, index) => {
-        const linear = (10 ** (value / 20) + 10 ** (right.magnitude_db[index] / 20)) / 2
+      ...reference,
+      magnitude_db: reference.magnitude_db.map((_, index) => {
+        const linear = displayedResults.reduce(
+          (sum, item) => sum + 10 ** (item.result.magnitude_db[index] / 20),
+          0,
+        ) / displayedResults.length
         return 20 * Math.log10(linear)
       }),
     }
@@ -175,21 +196,28 @@ async function measurePoint() {
   }
 }
 
-async function captureChannel(channel: number, label: string) {
+async function captureChannel(
+  channel: MeasurementChannel,
+  channelIndex: number,
+  label: string,
+) {
   captured.length = 0
   const captureId = ++captureSequence
   activeCaptureId = captureId
-  activeChannels.value = activeChannelsForStereoSweep(layoutId.value, channel)
+  activeChannels.value = activeChannelsForSweep(layoutId.value, channel.output_channel)
   measurementPeer.send({ type: 'start-measurement', captureId })
   phaseText.value = '校准背景噪声'
   await wait(650)
   phaseText.value = label
-  await playMeasurementSweep(channel, config.outputDeviceId)
+  await playMeasurementSweep(channel.output_channel, config.outputDeviceId)
   phaseText.value = '采集房间尾响'
   await wait(850)
   await measurementPeer.stopMeasurement(captureId)
   activeCaptureId = null
-  const measurementKey = (currentPoint.value - 1) * 2 + channel + 1
+  const measurementKey = (currentPoint.value - 1)
+    * measurementSession.value!.channels.length
+    + channelIndex
+    + 1
   return submitMeasurementRecording(
     measurementKey,
     capturedSampleRate,

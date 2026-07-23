@@ -24,6 +24,33 @@ pub fn design_parametric_eq(
     sample_rate: u32,
     max_filters: usize,
 ) -> Vec<BiquadFilter> {
+    design_parametric_eq_in_band(
+        measured_frequencies,
+        measured_magnitude_db,
+        target_frequencies,
+        target_magnitude_db,
+        sample_rate,
+        max_filters,
+        200.0,
+        1_000.0,
+        20.0,
+        20_000.0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn design_parametric_eq_in_band(
+    measured_frequencies: &[f32],
+    measured_magnitude_db: &[f32],
+    target_frequencies: &[f32],
+    target_magnitude_db: &[f32],
+    sample_rate: u32,
+    max_filters: usize,
+    reference_min_hz: f32,
+    reference_max_hz: f32,
+    correction_min_hz: f32,
+    correction_max_hz: f32,
+) -> Vec<BiquadFilter> {
     if measured_frequencies.len() < 2
         || measured_frequencies.len() != measured_magnitude_db.len()
         || target_frequencies.len() < 2
@@ -41,7 +68,7 @@ pub fn design_parametric_eq(
     let reference_errors: Vec<f32> = measured_frequencies
         .iter()
         .zip(measured_magnitude_db)
-        .filter(|(frequency, _)| **frequency >= 200.0 && **frequency <= 1000.0)
+        .filter(|(frequency, _)| **frequency >= reference_min_hz && **frequency <= reference_max_hz)
         .map(|(frequency, measured)| {
             interpolate(target_frequencies, target_magnitude_db, *frequency) - measured
         })
@@ -55,6 +82,7 @@ pub fn design_parametric_eq(
     let mut candidates: Vec<_> = FILTER_FREQUENCIES
         .into_iter()
         .filter(|frequency| *frequency < sample_rate as f32 * 0.47)
+        .filter(|frequency| *frequency >= correction_min_hz && *frequency <= correction_max_hz)
         .filter_map(|frequency| {
             let measured = interpolate(measured_frequencies, measured_magnitude_db, frequency);
             let target = interpolate(target_frequencies, target_magnitude_db, frequency);

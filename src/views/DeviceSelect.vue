@@ -2,7 +2,7 @@
   <WizardLayout
     title="选择你的音响类型"
     :current-step="1"
-    :total-steps="7"
+    :total-steps="8"
     :can-proceed="canProceed"
     @next="next"
     @back="back"
@@ -19,7 +19,9 @@
         >
           <div class="device-name">{{ device.name }}</div>
           <div class="device-desc">{{ device.desc }}</div>
-          <small v-if="!device.measurable">{{ device.unavailableReason }}</small>
+          <small v-if="!device.measurable || device.id === '5.1'">
+            {{ device.unavailableReason }}
+          </small>
         </button>
       </div>
 
@@ -72,8 +74,16 @@
         <p v-else class="error">
           手机直连蓝牙音响还缺少手机端扫频播放与时钟同步，当前不会进入测量。
         </p>
-        <p v-if="selectedType === '5.1'" class="model-note">
-          5.1 模型和推荐角度已可检查；当前校正内核、测量记录和系统 EQ 仍是双声道，暂不进入正式测量。
+        <p
+          v-if="selectedType === '5.1'"
+          class="model-note"
+          :class="{ warning: (selectedOutputDevice?.channels ?? 0) < 6 }"
+        >
+          {{
+            (selectedOutputDevice?.channels ?? 0) >= 6
+              ? '将按 L / R / C / LFE / SL / SR 六个离散声道执行五点测量，共 30 次扫频。'
+              : '所选输出设备不足 6 个离散声道，请选择 HDMI、多声道 USB 声卡或聚合设备。'
+          }}
         </p>
 
         <h3>请选择音响具备的功能</h3>
@@ -122,7 +132,14 @@ import {
   openApoDeviceSelector,
   type AudioOutputDevice,
 } from '../services/backend'
-import { config, type DeviceType } from '../stores/tuning'
+import {
+  ambientNoiseProfile,
+  calibrationResult,
+  config,
+  measurementResults,
+  measurementSession,
+  type DeviceType,
+} from '../stores/tuning'
 
 const router = useRouter()
 
@@ -141,8 +158,8 @@ const deviceTypes: DeviceOption[] = [
     id: '5.1',
     name: '5.1 环绕音响',
     desc: '前方三声道、低音炮与左右环绕组成的系统',
-    measurable: false,
-    unavailableReason: '独立六声道测量与校正待接入',
+    measurable: true,
+    unavailableReason: '需要输出设备提供至少 6 个离散声道',
   },
   { id: 'bluetooth-pc', name: '电脑蓝牙音响', desc: '音响直接作为电脑的蓝牙输出设备', measurable: true },
   {
@@ -170,7 +187,11 @@ const selectedLayout = computed<SpeakerLayoutId>(
 const canProceed = computed(
   () => !!selectedType.value
     && selectedOption.value?.measurable === true
-    && !!config.outputDeviceId,
+    && !!config.outputDeviceId
+    && (
+      selectedType.value !== '5.1'
+      || (selectedOutputDevice.value?.channels ?? 0) >= 6
+    ),
 )
 
 function selectDevice(device: DeviceOption) {
@@ -215,6 +236,10 @@ onMounted(async () => {
 const next = () => {
   if (!canProceed.value) return
   config.deviceType = selectedType.value
+  measurementSession.value = null
+  ambientNoiseProfile.value = null
+  measurementResults.value = []
+  calibrationResult.value = null
   router.push('/connect')
 }
 
@@ -293,6 +318,7 @@ const back = () => {
 .device-status button:disabled { cursor: default; opacity: .6; }
 .error { margin: 0; color: #b42318; font-size: 13px; line-height: 1.5; }
 .model-note { margin: 0 0 20px; padding: 10px 12px; border-radius: 9px; background: #eef8fc; color: #31596b; font-size: 12px; line-height: 1.5; }
+.model-note.warning { background: #fff7e8; color: #7a5200; }
 
 .checkbox-item {
   display: flex;

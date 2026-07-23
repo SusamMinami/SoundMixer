@@ -20,9 +20,9 @@
       />
 
       <div v-if="calibrationResult && isPro" class="metrics">
-        <div><strong>{{ calibrationResult.filters.length }}</strong><span>PEQ 滤波器</span></div>
+        <div><strong>{{ totalPeqFilters }}</strong><span>逐声道 PEQ 滤波器</span></div>
         <div><strong>{{ calibrationResult.preamp_db.toFixed(1) }} dB</strong><span>安全预衰减</span></div>
-        <div><strong>{{ calibrationResult.fir_channels.length ? `${calibrationResult.fir_channels[0].pre_delay_ms.toFixed(0)} ms` : '低延迟' }}</strong><span>附加预延迟</span></div>
+        <div><strong>{{ calibrationResult.channel_results.length }}</strong><span>独立校正声道</span></div>
       </div>
 
       <div
@@ -82,7 +82,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AcousticResultChart from '../components/AcousticResultChart.vue'
 import {
@@ -105,6 +105,12 @@ const eqStatus = ref<EqBackendStatus | null>(null)
 const applied = ref(false)
 const busy = ref(false)
 const errorMessage = ref('')
+const totalPeqFilters = computed(() => (
+  calibrationResult.value?.peq_channels.reduce(
+    (total, filters) => total + filters.length,
+    0,
+  ) ?? 0
+))
 
 async function apply() {
   busy.value = true
