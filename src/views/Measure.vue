@@ -42,6 +42,13 @@
           <p>
             手机麦克风朝上并保持与耳朵高度一致。点击开始后请保持安静，系统会自动播放左右声道扫频。
           </p>
+          <SpeakerLayout3D
+            v-if="measuring"
+            class="measurement-model"
+            :layout="layoutId"
+            :active-channels="activeChannels"
+            compact
+          />
           <AudioWaveform
             v-if="measuring"
             class="measurement-waveform"
@@ -57,8 +64,18 @@
         <div v-else class="result-area">
           <span class="eyebrow">真实测量结果</span>
           <h3>五个位置已完成</h3>
-          <p>红线为五点空间平均频响，下一步将基于该数据生成校正。</p>
-          <canvas ref="chartCanvas" width="680" height="240"></canvas>
+          <p>细线为五个听音位置，亮蓝线为空间平均频响。下一步将基于该数据生成校正。</p>
+          <canvas
+            ref="chartCanvas"
+            width="680"
+            height="280"
+            role="img"
+            aria-label="五个听音位置的频率响应和空间平均曲线"
+          ></canvas>
+          <div class="result-legend">
+            <span><i class="positions"></i>五个位置</span>
+            <span><i class="average"></i>空间平均</span>
+          </div>
         </div>
       </section>
     </div>
@@ -69,7 +86,13 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AudioWaveform from '../components/AudioWaveform.vue'
+import SpeakerLayout3D from '../components/SpeakerLayout3D.vue'
 import WizardLayout from '../components/WizardLayout.vue'
+import {
+  activeChannelsForStereoSweep,
+  layoutForDeviceType,
+  type SpeakerChannelId,
+} from '../models/speakerLayouts'
 import {
   createMeasurementSession,
   playMeasurementSweep,
@@ -88,6 +111,7 @@ const measuring = ref(false)
 const phaseText = ref('')
 const errorMessage = ref('')
 const chartCanvas = ref<HTMLCanvasElement | null>(null)
+const activeChannels = ref<SpeakerChannelId[]>([])
 const captured: number[] = []
 let capturedSampleRate = 48000
 let disposeAudio: (() => void) | null = null
@@ -104,6 +128,7 @@ const pointNames = [
 const currentPointName = computed(() => pointNames[currentPoint.value - 1])
 const completedCount = computed(() => measurementResults.value.filter(Boolean).length)
 const allComplete = computed(() => completedCount.value === pointNames.length)
+const layoutId = computed(() => layoutForDeviceType(config.deviceType))
 
 function selectPoint(point: number) {
   currentPoint.value = point
@@ -146,6 +171,7 @@ async function measurePoint() {
     errorMessage.value = error instanceof Error ? error.message : String(error)
   } finally {
     measuring.value = false
+    activeChannels.value = []
   }
 }
 
@@ -153,6 +179,7 @@ async function captureChannel(channel: number, label: string) {
   captured.length = 0
   const captureId = ++captureSequence
   activeCaptureId = captureId
+  activeChannels.value = activeChannelsForStereoSweep(layoutId.value, channel)
   measurementPeer.send({ type: 'start-measurement', captureId })
   phaseText.value = '校准背景噪声'
   await wait(650)
@@ -177,16 +204,52 @@ function drawChart() {
   if (!context) return
   const width = canvas.width
   const height = canvas.height
-  context.clearRect(0, 0, width, height)
-  context.strokeStyle = '#e5e5e7'
-  for (let row = 0; row <= 4; row++) {
-    const y = 20 + row * (height - 40) / 4
+  const plot = { left: 52, right: width - 18, top: 22, bottom: height - 42 }
+  const background = context.createLinearGradient(0, 0, width, height)
+  background.addColorStop(0, '#0b1f2e')
+  background.addColorStop(1, '#050d16')
+  context.fillStyle = background
+  context.fillRect(0, 0, width, height)
+  context.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace'
+  context.textBaseline = 'middle'
+
+  for (let db = -12; db <= 12; db += 6) {
+    const y = plot.top + (12 - db) / 24 * (plot.bottom - plot.top)
+    context.strokeStyle = db === 0 ? '#315a70' : '#17364a'
+    context.lineWidth = db === 0 ? 1.2 : 1
     context.beginPath()
-    context.moveTo(42, y)
-    context.lineTo(width - 10, y)
+    context.moveTo(plot.left, y)
+    context.lineTo(plot.right, y)
     context.stroke()
+    context.fillStyle = '#7fa4b5'
+    context.textAlign = 'right'
+    context.fillText(`${db > 0 ? '+' : ''}${db}`, plot.left - 8, y)
   }
+  for (const frequency of [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]) {
+    const x = chartX(frequency)
+    context.strokeStyle = '#17364a'
+    context.lineWidth = 1
+    context.beginPath()
+    context.moveTo(x, plot.top)
+    context.lineTo(x, plot.bottom)
+    context.stroke()
+    context.fillStyle = '#7fa4b5'
+    context.textAlign = frequency === 20 ? 'left' : frequency === 20000 ? 'right' : 'center'
+    context.fillText(frequency >= 1000 ? `${frequency / 1000}k` : `${frequency}`, x, plot.bottom + 19)
+  }
+
   const reference = measurementResults.value[0]
+  const normalizedResults = measurementResults.value.map((result) => {
+    const mid = result.magnitude_db.filter((_, index) => {
+      const frequency = result.frequencies_hz[index]
+      return frequency >= 300 && frequency <= 1000
+    })
+    const level = mid.reduce((sum, value) => sum + value, 0) / Math.max(1, mid.length)
+    return result.magnitude_db.map((value) => value - level)
+  })
+  normalizedResults.forEach((values, resultIndex) => {
+    drawResultLine(values, `hsla(${194 + resultIndex * 8}, 62%, 66%, .28)`, 1)
+  })
   const average = reference.magnitude_db.map((_, index) => {
     const linear = measurementResults.value.reduce(
       (sum, result) => sum + 10 ** (result.magnitude_db[index] / 20),
@@ -194,18 +257,36 @@ function drawChart() {
     ) / measurementResults.value.length
     return 20 * Math.log10(linear)
   })
-  const center = average.reduce((sum, value) => sum + value, 0) / average.length
-  context.strokeStyle = '#d70015'
-  context.lineWidth = 2
-  context.beginPath()
-  reference.frequencies_hz.forEach((frequency, index) => {
-    const x = 42 + (Math.log10(frequency) - Math.log10(20))
-      / (Math.log10(20000) - Math.log10(20)) * (width - 52)
-    const y = height / 2 - (average[index] - center) * 3
-    if (index === 0) context.moveTo(x, y)
-    else context.lineTo(x, y)
+  const averageMid = average.filter((_, index) => {
+    const frequency = reference.frequencies_hz[index]
+    return frequency >= 300 && frequency <= 1000
   })
-  context.stroke()
+  const center = averageMid.reduce((sum, value) => sum + value, 0)
+    / Math.max(1, averageMid.length)
+  context.save()
+  context.shadowColor = 'rgba(45, 212, 255, .72)'
+  context.shadowBlur = 12
+  drawResultLine(average.map((value) => value - center), '#2dd4ff', 2.8)
+  context.restore()
+
+  function chartX(frequency: number) {
+    return plot.left + (Math.log10(frequency) - Math.log10(20))
+      / (Math.log10(20000) - Math.log10(20)) * (plot.right - plot.left)
+  }
+
+  function drawResultLine(values: number[], color: string, lineWidth: number) {
+    context!.beginPath()
+    context!.strokeStyle = color
+    context!.lineWidth = lineWidth
+    reference.frequencies_hz.forEach((frequency, index) => {
+      const x = chartX(frequency)
+      const value = Math.max(-12, Math.min(12, values[index]))
+      const y = plot.top + (12 - value) / 24 * (plot.bottom - plot.top)
+      if (index === 0) context!.moveTo(x, y)
+      else context!.lineTo(x, y)
+    })
+    context!.stroke()
+  }
 }
 
 onMounted(() => {
@@ -240,7 +321,12 @@ const back = () => router.push('/placement')
 h3 { margin: 9px 0; color: #1d1d1f; font-size: 24px; }
 p { color: #6e6e73; line-height: 1.55; }
 .measurement-waveform { margin: 18px 0; }
+.measurement-model { margin: 18px 0 12px; }
 .error { margin-top: 14px; color: #b42318; }
-canvas { width: 100%; height: auto; margin-top: 20px; border-radius: 10px; background: #fafafc; }
+canvas { width: 100%; height: auto; margin-top: 20px; border-radius: 10px; background: #071521; }
+.result-legend { display: flex; justify-content: center; gap: 20px; margin-top: 10px; color: #6e6e73; font-size: 10px; }
+.result-legend i { display: inline-block; width: 18px; height: 3px; margin-right: 6px; vertical-align: middle; }
+.result-legend .positions { background: rgba(45, 170, 210, .45); }
+.result-legend .average { background: #2dd4ff; box-shadow: 0 0 8px rgba(45, 212, 255, .5); }
 @media (max-width: 700px) { .measure-page { grid-template-columns: 1fr; } }
 </style>

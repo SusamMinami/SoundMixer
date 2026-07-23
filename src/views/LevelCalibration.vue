@@ -20,6 +20,12 @@
         </div>
       </section>
 
+      <SpeakerLayout3D
+        :layout="layoutId"
+        :active-channels="calibrationActiveChannels"
+        compact
+      />
+
       <AudioWaveform
         title="主听音位实时输入"
         @level="handleSignalLevel"
@@ -54,7 +60,12 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AudioWaveform from '../components/AudioWaveform.vue'
+import SpeakerLayout3D from '../components/SpeakerLayout3D.vue'
 import WizardLayout from '../components/WizardLayout.vue'
+import {
+  layoutForDeviceType,
+  type SpeakerChannelId,
+} from '../models/speakerLayouts'
 import { playLevelCalibrationSignal } from '../services/backend'
 import { measurementPeer } from '../services/webrtc'
 import { config } from '../stores/tuning'
@@ -89,6 +100,13 @@ let disposeStatus: (() => void) | null = null
 const signalAvailable = computed(() => (
   !!latestLevel.value && Date.now() - latestLevel.value.receivedAt < 2000
 ))
+const layoutId = computed(() => layoutForDeviceType(config.deviceType))
+const calibrationActiveChannels = computed<SpeakerChannelId[]>(() => {
+  if (!testing.value) return []
+  const channels: SpeakerChannelId[] = ['front-left', 'front-right']
+  if (layoutId.value === '2.1') channels.push('subwoofer')
+  return channels
+})
 
 const resultTitle = computed(() => ({
   idle: '准备检查手机录音余量',

@@ -5,7 +5,7 @@ import type {
   MeasurementSessionInfo,
 } from '../services/backend'
 
-export type DeviceType = 'wired' | 'bluetooth-pc' | 'bluetooth-phone' | '2.1'
+export type DeviceType = 'wired' | 'bluetooth-pc' | 'bluetooth-phone' | '2.1' | '5.1'
 export type ConnectionMode = 'web' | 'app' | 'usb'
 export type TargetCurve = 'harman' | 'bk' | 'flat'
 

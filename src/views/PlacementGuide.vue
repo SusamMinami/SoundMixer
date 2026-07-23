@@ -19,6 +19,14 @@
         </div>
         <p>{{ statusMessage }}</p>
 
+        <SpeakerLayout3D
+          class="placement-model"
+          :layout="layoutId"
+          :active-channels="activeChannels"
+          show-angles
+          compact
+        />
+
         <AudioWaveform
           v-if="testing"
           class="live-waveform"
@@ -80,7 +88,13 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AudioWaveform from '../components/AudioWaveform.vue'
+import SpeakerLayout3D from '../components/SpeakerLayout3D.vue'
 import WizardLayout from '../components/WizardLayout.vue'
+import {
+  activeChannelsForStereoSweep,
+  layoutForDeviceType,
+  type SpeakerChannelId,
+} from '../models/speakerLayouts'
 import {
   createMeasurementSession,
   playMeasurementSweep,
@@ -111,6 +125,7 @@ const phaseText = ref('')
 const errorMessage = ref('')
 const placementResult = ref<PlacementResult | null>(null)
 const continueWithWarning = ref(false)
+const activeChannels = ref<SpeakerChannelId[]>([])
 const captured: number[] = []
 let capturedSampleRate = 48_000
 let captureSequence = 1000
@@ -136,6 +151,7 @@ const canProceed = computed(() => (
   testStatus.value === 'passed'
   || (testStatus.value === 'warning' && continueWithWarning.value)
 ))
+const layoutId = computed(() => layoutForDeviceType(config.deviceType))
 
 const statusTitle = computed(() => ({
   idle: '手机保持在主听音位',
@@ -194,6 +210,7 @@ async function runPlacementTest() {
     errorMessage.value = error instanceof Error ? error.message : String(error)
   } finally {
     testing.value = false
+    activeChannels.value = []
   }
 }
 
@@ -205,6 +222,7 @@ async function captureChannel(
   captured.length = 0
   const captureId = ++captureSequence
   activeCaptureId = captureId
+  activeChannels.value = activeChannelsForStereoSweep(layoutId.value, channel)
   measurementPeer.send({ type: 'start-measurement', captureId })
   phaseText.value = '采集背景噪声'
   await wait(650)
@@ -303,6 +321,7 @@ p { margin: 0; color: #6e6e73; line-height: 1.5; }
 .passed .status-pill { background: #e3f6e8; color: #187a31; }
 .warning .status-pill, .failed .status-pill { background: #fff1d6; color: #8a4b08; }
 .live-waveform { margin-top: 16px; }
+.placement-model { margin-top: 16px; }
 .test-progress { display: flex; align-items: center; gap: 10px; margin: 16px 0; color: #0066cc; font-size: 13px; }
 .progress-line { width: 34px; height: 3px; border-radius: 3px; background: #0066cc; }
 .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 17px 0; }

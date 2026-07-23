@@ -1,6 +1,6 @@
 # AI Handoff：调音专家
 
-> 最后更新：2026-07-23
+> 最后更新：2026-07-24
 >
 > 当前平台：Windows 闭环已完成；Apple Silicon macOS 构建与测量首测准备中
 >
@@ -44,6 +44,10 @@
 - 配对成功后 Mac 显示实时 PCM 波形、RMS、峰值、采样率和信号状态。
 - 新增主听音位录音余量校准：播放 3 秒、峰值约 `-20 dBFS` 的双声道粉红噪声；当前通过阈值为 RMS `-36` 至 `-10 dBFS`、峰值低于 `-1 dBFS`、相对底噪至少 `10 dB`。
 - 摆位检查改为左右独立 ESS 测量；当前通过阈值为 200 Hz–4 kHz 平均电平差不超过 `3 dB`、归一化频响形状差不超过 `5.5 dB`。
+- `SpeakerLayout3D.vue` 使用 Three.js 程序化构建 2.0、2.1、5.1 音响布局；支持拖动视角、方位角/内倾角提示，以及在音量校准、摆位检查和正式扫频时高亮当前发声单元。
+- 2.1 扫频会同时标记低音炮随左右声道分频联动；普通立体声输出仍不能单独控制或测量低音炮。
+- 5.1 模型已可在设备页预览，但六声道测量、校正和系统 EQ 通道映射未实现，UI 会阻止进入正式测量。
+- `AcousticResultChart.vue` 提供频率响应和时间衰减双视图；瀑布图由主听音位保存的 0.5 秒脉冲响应计算 16 个时间切片，不使用随机或装饰数据。
 - 停止录音使用确认握手：手机先刷新 AudioWorklet 尾帧，再发送 `measurement-stopped`，防止左右串音。
 - 反卷积包含扫频后 0.5 秒尾响。
 
@@ -201,6 +205,9 @@ Phone HTTPS page / Flutter
 src/services/backend.ts              Tauri 命令类型
 src/services/webrtc.ts               桌面 WebRTC Peer
 src/components/AudioWaveform.vue     PCM 波形与电平诊断
+src/components/SpeakerLayout3D.vue   2.0/2.1/5.1 程序化 3D 布局与声道高亮
+src/components/AcousticResultChart.vue 频响对比与脉冲响应衰减瀑布图
+src/models/speakerLayouts.ts          布局、角度和输出声道元数据
 src/views/LevelCalibration.vue       主听音位录音余量校准
 src/views/PlacementGuide.vue         左右声道自动摆位检查
 src/views/Measure.vue                左右声道采集编排
@@ -293,6 +300,7 @@ Rust Clippy             passed
 git diff --check        passed
 NSIS build              generated successfully
 Local WebRTC signaling  DataChannel connected
+Browser 3D/result UI     2.1/5.1 + five-point/response/waterfall passed
 ```
 
 关键命令：
@@ -339,6 +347,7 @@ Windows SDK NuGet 内容位于忽略目录 `.tooling/windows-sdk`。不要再放
 - 专业版当前只保存 APO 活跃配置，没有多命名 profile 数据库、历史测量和设备自动绑定。
 - 未实现验证测量和 true peak。
 - USB 麦克风、`.cal`、2.1 独立低音炮和采样率漂移估计未完成。
+- 5.1 只有程序化布局模型；六声道录音编排、动态记录键、各声道 FIR/PEQ 和 APO/Core Audio 通道映射未实现。
 - WebRTC 只有 STUN，没有 TURN；设计目标仍是同一局域网。
 - Workers 当前使用 `soundmixer-lab.workers.dev` 测试域名，正式品牌域名尚未绑定。
 - 授权服务缺少邮箱验证、密码重置、验证码和登录速率限制。
@@ -347,7 +356,7 @@ Windows SDK NuGet 内容位于忽略目录 `.tooling/windows-sdk`。不要再放
 
 - Flutter 目录只有 Dart 源码，没有 Android/iOS 平台工程，本机也没有 Flutter SDK。
 - 手机直连蓝牙音响已在 UI 禁止进入桌面测量，需要手机端播放和时钟同步后再开放。
-- UI 已改为干净浅色，但仍需在真实 Tauri 900×750、125%/150% 缩放下手工验收。
+- Three.js 布局和结果图已在浏览器完成渲染、切换与控制台检查，仍需在真实 Tauri 900×750、125%/150% 缩放及低端 GPU 上验收。
 
 ## 8. macOS 接口与实施要求
 
@@ -384,6 +393,7 @@ pub trait SystemEqBackend: Send + Sync {
 5. 为 Workers 绑定正式品牌域名。
 6. 在临时 APO 配置验证通过后，再允许应用到 Windows 用户真实 endpoint。
 7. 增加 profile store、稳定设备绑定并补齐 Flutter 平台工程。
+8. 以真实 5.1 输出设备确认 CPAL 声道顺序后，再开放六声道测量和校正；不能仅按通用声道索引假定所有设备一致。
 
 ## 10. 不要回退的决策
 

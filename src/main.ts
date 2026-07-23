@@ -1,30 +1,20 @@
 import { createApp } from 'vue'
 import { createRouter, createWebHashHistory } from 'vue-router'
 import App from './App.vue'
-import Welcome from './views/Welcome.vue'
-import DeviceSelect from './views/DeviceSelect.vue'
-import ConnectPhone from './views/ConnectPhone.vue'
-import LevelCalibration from './views/LevelCalibration.vue'
-import PlacementGuide from './views/PlacementGuide.vue'
-import Measure from './views/Measure.vue'
-import CurveEdit from './views/CurveEdit.vue'
-import Complete from './views/Complete.vue'
-import Login from './views/Login.vue'
-import Account from './views/Account.vue'
 import { refreshAuthStatus } from './stores/account'
 import './style.css'
 
 const routes = [
-  { path: '/login', component: Login, meta: { public: true } },
-  { path: '/', component: Welcome },
-  { path: '/account', component: Account },
-  { path: '/device', component: DeviceSelect },
-  { path: '/connect', component: ConnectPhone },
-  { path: '/level', component: LevelCalibration },
-  { path: '/placement', component: PlacementGuide },
-  { path: '/measure', component: Measure },
-  { path: '/curve', component: CurveEdit },
-  { path: '/complete', component: Complete },
+  { path: '/login', component: () => import('./views/Login.vue'), meta: { public: true } },
+  { path: '/', component: () => import('./views/Welcome.vue') },
+  { path: '/account', component: () => import('./views/Account.vue') },
+  { path: '/device', component: () => import('./views/DeviceSelect.vue') },
+  { path: '/connect', component: () => import('./views/ConnectPhone.vue') },
+  { path: '/level', component: () => import('./views/LevelCalibration.vue') },
+  { path: '/placement', component: () => import('./views/PlacementGuide.vue') },
+  { path: '/measure', component: () => import('./views/Measure.vue') },
+  { path: '/curve', component: () => import('./views/CurveEdit.vue') },
+  { path: '/complete', component: () => import('./views/Complete.vue') },
 ]
 
 const router = createRouter({

@@ -12,12 +12,12 @@
         </div>
       </div>
 
-      <canvas ref="finalCanvas" width="800" height="300"></canvas>
-      <div class="legend">
-        <span><i class="before"></i>测量</span>
-        <span><i class="target"></i>目标</span>
-        <span><i class="predicted"></i>预测校正后</span>
-      </div>
+      <AcousticResultChart
+        v-if="calibrationResult"
+        class="analysis-chart"
+        :result="calibrationResult"
+        :measurements="measurementResults"
+      />
 
       <div v-if="calibrationResult && isPro" class="metrics">
         <div><strong>{{ calibrationResult.filters.length }}</strong><span>PEQ 滤波器</span></div>
@@ -26,7 +26,11 @@
       </div>
 
       <div
-        v-if="isPro && eqStatus?.device_apo_enabled !== true"
+        v-if="
+          isPro
+          && eqStatus?.backend === 'equalizer-apo'
+          && eqStatus.device_apo_enabled !== true
+        "
         class="apo-warning"
       >
         <div>
@@ -72,14 +76,15 @@
           {{ busy ? '正在应用…' : '应用到系统' }}
         </button>
       </div>
-      <p v-if="errorMessage" class="error">{{ errorMessage }}</p>
+      <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
     </section>
   </div>
 </template>
 
 <script setup lang="ts">
-import { nextTick, onMounted, ref } from 'vue'
+import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import AcousticResultChart from '../components/AcousticResultChart.vue'
 import {
   applyCorrection,
   getEqStatus,
@@ -91,11 +96,11 @@ import {
   calibrationResult,
   config,
   correctionEnabled,
+  measurementResults,
 } from '../stores/tuning'
 import { isPro } from '../stores/account'
 
 const router = useRouter()
-const finalCanvas = ref<HTMLCanvasElement | null>(null)
 const eqStatus = ref<EqBackendStatus | null>(null)
 const applied = ref(false)
 const busy = ref(false)
@@ -158,51 +163,8 @@ async function toggleAB() {
   }
 }
 
-function drawChart() {
-  const result = calibrationResult.value
-  const canvas = finalCanvas.value
-  if (!result || !canvas) return
-  const context = canvas.getContext('2d')
-  if (!context) return
-  context.clearRect(0, 0, canvas.width, canvas.height)
-  context.strokeStyle = '#e5e5e7'
-  for (let row = 0; row <= 4; row++) {
-    const y = 20 + row * (canvas.height - 40) / 4
-    context.beginPath()
-    context.moveTo(44, y)
-    context.lineTo(canvas.width - 12, y)
-    context.stroke()
-  }
-  const mid = result.measured_magnitude_db.filter((_, index) => {
-    const frequency = result.frequencies_hz[index]
-    return frequency >= 300 && frequency <= 1000
-  })
-  const reference = mid.reduce((sum, value) => sum + value, 0) / mid.length
-  drawLine(result.measured_magnitude_db.map((value) => value - reference), '#d70015', 1.5)
-  drawLine(result.target_magnitude_db, '#0066cc', 2)
-  drawLine(result.predicted_magnitude_db.map((value) => value - reference), '#248a3d', 2.5)
-
-  function drawLine(values: number[], color: string, width: number) {
-    context!.beginPath()
-    context!.strokeStyle = color
-    context!.lineWidth = width
-    result!.frequencies_hz.forEach((frequency, index) => {
-      const x = 44 + (Math.log10(frequency) - Math.log10(20))
-        / (Math.log10(20000) - Math.log10(20)) * (canvas!.width - 56)
-      const y = 20 + (12 - values[index]) / 24 * (canvas!.height - 40)
-      if (index === 0) context!.moveTo(x, y)
-      else context!.lineTo(x, y)
-    })
-    context!.stroke()
-  }
-}
-
 onMounted(async () => {
-  if (!isPro.value) {
-    await nextTick()
-    drawChart()
-    return
-  }
+  if (!isPro.value) return
   try {
     eqStatus.value = await getEqStatus(config.outputDeviceId)
     correctionEnabled.value = eqStatus.value.enabled
@@ -212,8 +174,6 @@ onMounted(async () => {
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : String(error)
   }
-  await nextTick()
-  drawChart()
 })
 
 const back = () => router.push('/curve')
@@ -221,17 +181,14 @@ const back = () => router.push('/curve')
 
 <style scoped>
 .complete-page { min-height: 100%; padding: 30px; display: grid; place-items: center; overflow-y: auto; }
-.result-card { width: min(860px, 100%); padding: 30px; border: 1px solid #e5e5e7; border-radius: 20px; background: #fff; }
+.result-card { width: min(980px, 100%); padding: 30px; border: 1px solid #e5e5e7; border-radius: 20px; background: #fff; }
 .header-row { display: flex; justify-content: space-between; gap: 20px; align-items: flex-start; margin-bottom: 20px; }
 .eyebrow { color: #0066cc; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .7px; }
 h1 { margin: 8px 0; color: #1d1d1f; font-size: 30px; letter-spacing: -.5px; }
 p { color: #6e6e73; }
 .state-pill { padding: 8px 13px; border-radius: 999px; background: #f2f2f7; color: #6e6e73; font-size: 13px; white-space: nowrap; }
 .state-pill.on { background: #dff7e5; color: #187a31; }
-canvas { width: 100%; height: auto; border-radius: 12px; background: #fafafc; }
-.legend { display: flex; justify-content: center; gap: 22px; margin: 10px 0 24px; color: #6e6e73; font-size: 12px; }
-.legend i { display: inline-block; width: 16px; height: 3px; margin-right: 6px; vertical-align: middle; }
-.before { background: #d70015; }.target { background: #0066cc; }.predicted { background: #248a3d; }
+.analysis-chart { margin: 18px 0 20px; }
 .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
 .metrics div { padding: 16px; border-radius: 12px; background: #f5f5f7; }
 .metrics strong, .metrics span { display: block; }

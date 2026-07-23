@@ -9,20 +9,28 @@
   >
     <div class="device-select">
       <div class="device-grid">
-        <div 
+        <button
           v-for="device in deviceTypes" 
           :key="device.id"
+          type="button"
           class="device-card card"
           :class="{ active: selectedType === device.id, unavailable: !device.measurable }"
           @click="selectDevice(device)"
         >
           <div class="device-name">{{ device.name }}</div>
           <div class="device-desc">{{ device.desc }}</div>
-          <small v-if="!device.measurable">手机播放链路待接入</small>
-        </div>
+          <small v-if="!device.measurable">{{ device.unavailableReason }}</small>
+        </button>
       </div>
 
       <div v-if="selectedType" class="capabilities card">
+        <SpeakerLayout3D
+          class="layout-preview"
+          :layout="selectedLayout"
+          show-angles
+          compact
+        />
+
         <div v-if="selectedType !== 'bluetooth-phone'" class="output-device">
           <label for="outputDevice">扫频输出设备</label>
           <select id="outputDevice" v-model="config.outputDeviceId">
@@ -64,6 +72,9 @@
         <p v-else class="error">
           手机直连蓝牙音响还缺少手机端扫频播放与时钟同步，当前不会进入测量。
         </p>
+        <p v-if="selectedType === '5.1'" class="model-note">
+          5.1 模型和推荐角度已可检查；当前校正内核、测量记录和系统 EQ 仍是双声道，暂不进入正式测量。
+        </p>
 
         <h3>请选择音响具备的功能</h3>
         
@@ -103,7 +114,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import SpeakerLayout3D from '../components/SpeakerLayout3D.vue'
 import WizardLayout from '../components/WizardLayout.vue'
+import { layoutForDeviceType, type SpeakerLayoutId } from '../models/speakerLayouts'
 import {
   getOutputDevices,
   openApoDeviceSelector,
@@ -118,13 +131,27 @@ interface DeviceOption {
   name: string
   desc: string
   measurable: boolean
+  unavailableReason?: string
 }
 
 const deviceTypes: DeviceOption[] = [
   { id: 'wired', name: '2.0 有线音响', desc: 'AUX、USB、HDMI 或外置声卡连接到电脑', measurable: true },
   { id: '2.1', name: '2.1 音响', desc: '双声道音箱与独立低音炮组成的系统', measurable: true },
+  {
+    id: '5.1',
+    name: '5.1 环绕音响',
+    desc: '前方三声道、低音炮与左右环绕组成的系统',
+    measurable: false,
+    unavailableReason: '独立六声道测量与校正待接入',
+  },
   { id: 'bluetooth-pc', name: '电脑蓝牙音响', desc: '音响直接作为电脑的蓝牙输出设备', measurable: true },
-  { id: 'bluetooth-phone', name: '手机蓝牙音响', desc: '音响由手机直接播放，暂不支持桌面扫频', measurable: false },
+  {
+    id: 'bluetooth-phone',
+    name: '手机蓝牙音响',
+    desc: '音响由手机直接播放，暂不支持桌面扫频',
+    measurable: false,
+    unavailableReason: '手机播放链路待接入',
+  },
 ]
 
 const selectedType = ref<DeviceType | null>(config.deviceType)
@@ -134,9 +161,15 @@ const openingSelector = ref(false)
 const selectedOutputDevice = computed(
   () => outputDevices.value.find((device) => device.id === config.outputDeviceId) ?? null,
 )
+const selectedOption = computed(
+  () => deviceTypes.find((device) => device.id === selectedType.value) ?? null,
+)
+const selectedLayout = computed<SpeakerLayoutId>(
+  () => layoutForDeviceType(selectedType.value),
+)
 const canProceed = computed(
   () => !!selectedType.value
-    && selectedType.value !== 'bluetooth-phone'
+    && selectedOption.value?.measurable === true
     && !!config.outputDeviceId,
 )
 
@@ -180,6 +213,7 @@ onMounted(async () => {
 })
 
 const next = () => {
+  if (!canProceed.value) return
   config.deviceType = selectedType.value
   router.push('/connect')
 }
@@ -203,6 +237,10 @@ const back = () => {
 }
 
 .device-card {
+  width: 100%;
+  border: 1px solid #e5e5e7;
+  background: #fff;
+  color: #1d1d1f;
   cursor: pointer;
   text-align: left;
   transition: all 0.2s ease;
@@ -219,6 +257,7 @@ const back = () => {
 }
 .device-card.unavailable { opacity: .58; }
 .device-card small { display: block; margin-top: 10px; color: #b45309; }
+.device-card:focus-visible { outline: 2px solid #0066cc; outline-offset: 2px; }
 
 .device-name {
   font-size: 18px;
@@ -235,6 +274,7 @@ const back = () => {
 .capabilities {
   margin-bottom: 16px;
 }
+.layout-preview { margin-bottom: 20px; }
 
 .capabilities h3 {
   font-size: 16px;
@@ -252,6 +292,7 @@ const back = () => {
 .device-status button { justify-self: start; margin-top: 4px; padding: 6px 9px; border: 1px solid #d6b45f; border-radius: 7px; background: #fff; color: #7a5200; cursor: pointer; }
 .device-status button:disabled { cursor: default; opacity: .6; }
 .error { margin: 0; color: #b42318; font-size: 13px; line-height: 1.5; }
+.model-note { margin: 0 0 20px; padding: 10px 12px; border-radius: 9px; background: #eef8fc; color: #31596b; font-size: 12px; line-height: 1.5; }
 
 .checkbox-item {
   display: flex;
