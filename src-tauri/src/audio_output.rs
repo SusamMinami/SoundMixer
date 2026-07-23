@@ -88,25 +88,48 @@ pub fn output_device_name(device_id: &str) -> Option<String> {
     }
 }
 
+#[cfg(target_os = "windows")]
 pub fn equalizer_apo_enabled(device_id: &str) -> Option<bool> {
-    #[cfg(target_os = "windows")]
-    {
-        windows_output_endpoints()
-            .into_iter()
-            .find(|endpoint| endpoint.id.eq_ignore_ascii_case(device_id))
-            .map(|endpoint| endpoint.apo_enabled)
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = device_id;
-        None
-    }
+    windows_output_endpoints()
+        .into_iter()
+        .find(|endpoint| endpoint.id.eq_ignore_ascii_case(device_id))
+        .map(|endpoint| endpoint.apo_enabled)
 }
 
 pub fn play_mono_sweep(
     samples: Vec<f32>,
     source_sample_rate: u32,
     channel: usize,
+    device_id: Option<&str>,
+) -> Result<(), String> {
+    play_signal(
+        samples,
+        source_sample_rate,
+        OutputRouting::Channel(channel),
+        device_id,
+    )
+}
+
+pub fn play_calibration_noise(device_id: Option<&str>) -> Result<(), String> {
+    const SAMPLE_RATE: u32 = 48_000;
+    play_signal(
+        generate_pink_noise(SAMPLE_RATE, 3.0),
+        SAMPLE_RATE,
+        OutputRouting::StereoPair,
+        device_id,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum OutputRouting {
+    Channel(usize),
+    StereoPair,
+}
+
+fn play_signal(
+    samples: Vec<f32>,
+    source_sample_rate: u32,
+    routing: OutputRouting,
     device_id: Option<&str>,
 ) -> Result<(), String> {
     let host = cpal::default_host();
@@ -136,7 +159,6 @@ pub fn play_mono_sweep(
     };
     let stream_config = supported.config();
     let channels = stream_config.channels as usize;
-    let selected_channel = channel.min(channels.saturating_sub(1));
     let progress = Arc::new(AtomicUsize::new(0));
     let samples = Arc::new(resampled);
     let stream_error = Arc::new(Mutex::new(None));
@@ -149,7 +171,7 @@ pub fn play_mono_sweep(
             progress.clone(),
             stream_error.clone(),
             channels,
-            selected_channel,
+            routing,
         ),
         cpal::SampleFormat::F32 => build_stream::<f32>(
             &device,
@@ -158,7 +180,7 @@ pub fn play_mono_sweep(
             progress.clone(),
             stream_error.clone(),
             channels,
-            selected_channel,
+            routing,
         ),
         cpal::SampleFormat::F64 => build_stream::<f64>(
             &device,
@@ -167,7 +189,7 @@ pub fn play_mono_sweep(
             progress.clone(),
             stream_error.clone(),
             channels,
-            selected_channel,
+            routing,
         ),
         cpal::SampleFormat::I16 => build_stream::<i16>(
             &device,
@@ -176,7 +198,7 @@ pub fn play_mono_sweep(
             progress.clone(),
             stream_error.clone(),
             channels,
-            selected_channel,
+            routing,
         ),
         cpal::SampleFormat::I24 => build_stream::<I24>(
             &device,
@@ -185,7 +207,7 @@ pub fn play_mono_sweep(
             progress.clone(),
             stream_error.clone(),
             channels,
-            selected_channel,
+            routing,
         ),
         cpal::SampleFormat::I32 => build_stream::<i32>(
             &device,
@@ -194,7 +216,7 @@ pub fn play_mono_sweep(
             progress.clone(),
             stream_error.clone(),
             channels,
-            selected_channel,
+            routing,
         ),
         cpal::SampleFormat::I64 => build_stream::<i64>(
             &device,
@@ -203,7 +225,7 @@ pub fn play_mono_sweep(
             progress.clone(),
             stream_error.clone(),
             channels,
-            selected_channel,
+            routing,
         ),
         cpal::SampleFormat::U8 => build_stream::<u8>(
             &device,
@@ -212,7 +234,7 @@ pub fn play_mono_sweep(
             progress.clone(),
             stream_error.clone(),
             channels,
-            selected_channel,
+            routing,
         ),
         cpal::SampleFormat::U16 => build_stream::<u16>(
             &device,
@@ -221,7 +243,7 @@ pub fn play_mono_sweep(
             progress.clone(),
             stream_error.clone(),
             channels,
-            selected_channel,
+            routing,
         ),
         cpal::SampleFormat::U32 => build_stream::<u32>(
             &device,
@@ -230,7 +252,7 @@ pub fn play_mono_sweep(
             progress.clone(),
             stream_error.clone(),
             channels,
-            selected_channel,
+            routing,
         ),
         cpal::SampleFormat::U64 => build_stream::<u64>(
             &device,
@@ -239,14 +261,14 @@ pub fn play_mono_sweep(
             progress.clone(),
             stream_error.clone(),
             channels,
-            selected_channel,
+            routing,
         ),
         format => return Err(format!("暂不支持输出采样格式: {format:?}")),
     }?;
 
     stream
         .play()
-        .map_err(|error| format!("无法开始播放扫频: {error}"))?;
+        .map_err(|error| format!("无法开始播放测试信号: {error}"))?;
     let started_at = Instant::now();
     let timeout = Duration::from_secs_f64(samples.len() as f64 / output_sample_rate as f64 + 3.0);
     while progress.load(Ordering::Acquire) < samples.len() {
@@ -258,7 +280,7 @@ pub fn play_mono_sweep(
             return Err(error);
         }
         if started_at.elapsed() > timeout {
-            return Err("扫频播放超时，请检查所选输出设备是否仍然连接".to_string());
+            return Err("测试信号播放超时，请检查所选输出设备是否仍然连接".to_string());
         }
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -274,7 +296,7 @@ fn build_stream<T>(
     progress: Arc<AtomicUsize>,
     stream_error: Arc<Mutex<Option<String>>>,
     channels: usize,
-    selected_channel: usize,
+    routing: OutputRouting,
 ) -> Result<cpal::Stream, String>
 where
     T: SizedSample + FromSample<f32>,
@@ -287,10 +309,21 @@ where
                     let index = progress.fetch_add(1, Ordering::AcqRel);
                     let sample = samples.get(index).copied().unwrap_or(0.0);
                     for (channel_index, output_sample) in frame.iter_mut().enumerate() {
-                        let value = if channel_index == selected_channel {
-                            sample
-                        } else {
-                            0.0
+                        let value = match routing {
+                            OutputRouting::Channel(selected) => {
+                                if channel_index == selected.min(channels.saturating_sub(1)) {
+                                    sample
+                                } else {
+                                    0.0
+                                }
+                            }
+                            OutputRouting::StereoPair => {
+                                if channel_index < 2 {
+                                    sample
+                                } else {
+                                    0.0
+                                }
+                            }
                         };
                         *output_sample = T::from_sample(value);
                     }
@@ -352,6 +385,40 @@ fn windows_output_endpoints() -> Vec<WindowsOutputEndpoint> {
         .collect()
 }
 
+fn generate_pink_noise(sample_rate: u32, duration_seconds: f32) -> Vec<f32> {
+    let sample_count = (sample_rate as f32 * duration_seconds).round() as usize;
+    let mut state = 0x7f4a_7c15_u32;
+    let mut filters = [0.0_f32; 7];
+    let mut samples = Vec::with_capacity(sample_count);
+    for _ in 0..sample_count {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let white = state as f32 / u32::MAX as f32 * 2.0 - 1.0;
+        filters[0] = 0.99886 * filters[0] + white * 0.0555179;
+        filters[1] = 0.99332 * filters[1] + white * 0.0750759;
+        filters[2] = 0.96900 * filters[2] + white * 0.153_852;
+        filters[3] = 0.86650 * filters[3] + white * 0.3104856;
+        filters[4] = 0.55000 * filters[4] + white * 0.5329522;
+        filters[5] = -0.7616 * filters[5] - white * 0.0168980;
+        let pink = filters[..6].iter().sum::<f32>() + filters[6] + white * 0.5362;
+        filters[6] = white * 0.115926;
+        samples.push(pink);
+    }
+
+    let peak = samples.iter().copied().map(f32::abs).fold(0.0, f32::max);
+    let gain = 0.1 / peak.max(1e-6);
+    let fade_samples = (sample_rate as f32 * 0.05).round() as usize;
+    let last = samples.len().saturating_sub(1);
+    for (index, sample) in samples.iter_mut().enumerate() {
+        let fade_in = index.min(fade_samples) as f32 / fade_samples.max(1) as f32;
+        let fade_out =
+            last.saturating_sub(index).min(fade_samples) as f32 / fade_samples.max(1) as f32;
+        *sample *= gain * fade_in.min(fade_out);
+    }
+    samples
+}
+
 fn resample_linear(samples: &[f32], source_rate: u32, target_rate: u32) -> Vec<f32> {
     if samples.is_empty() || source_rate == target_rate {
         return samples.to_vec();
@@ -367,4 +434,21 @@ fn resample_linear(samples: &[f32], source_rate: u32, target_rate: u32) -> Vec<f
             samples[lower] * (1.0 - fraction) + samples[upper] * fraction
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn calibration_noise_has_safe_peak_and_fades_bits_ut() {
+        let samples = generate_pink_noise(48_000, 3.0);
+        let peak = samples.iter().copied().map(f32::abs).fold(0.0, f32::max);
+
+        assert_eq!(samples.len(), 144_000);
+        assert_eq!(samples[0], 0.0);
+        assert_eq!(*samples.last().unwrap(), 0.0);
+        assert!((0.09..=0.101).contains(&peak));
+        assert!(samples.iter().all(|sample| sample.is_finite()));
+    }
 }

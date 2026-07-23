@@ -114,6 +114,8 @@ pub struct AuthService {
     verifying_key: Option<VerifyingKey>,
     client: Client,
     access_token: Mutex<Option<String>>,
+    #[cfg(debug_assertions)]
+    developer_claims: Option<LicenseClaims>,
 }
 
 impl AuthService {
@@ -137,6 +139,8 @@ impl AuthService {
                 .build()
                 .expect("failed to build authorization HTTP client"),
             access_token: Mutex::new(None),
+            #[cfg(debug_assertions)]
+            developer_claims: developer_claims(),
         }
     }
 
@@ -148,10 +152,27 @@ impl AuthService {
             verifying_key: Some(verifying_key),
             client: Client::new(),
             access_token: Mutex::new(None),
+            developer_claims: None,
         }
     }
 
     pub async fn status(&self) -> AuthStatus {
+        #[cfg(debug_assertions)]
+        if let Some(claims) = self.developer_claims.clone() {
+            let is_pro = claims.plan == AccountPlan::Pro;
+            return AuthStatus {
+                signed_in: true,
+                user_id: Some(claims.user_id),
+                email: Some(claims.email),
+                display_name: claims.display_name,
+                plan: claims.plan,
+                is_pro,
+                offline: true,
+                offline_expires_at: None,
+                api_configured: false,
+                message: "本地开发测试授权，仅用于未签名 debug 构建".to_string(),
+            };
+        }
         match self.load_claims() {
             Ok(claims) => status_from_claims(
                 claims,
@@ -192,6 +213,10 @@ impl AuthService {
     }
 
     pub async fn require_authenticated(&self) -> Result<LicenseClaims, String> {
+        #[cfg(debug_assertions)]
+        if let Some(claims) = self.developer_claims.clone() {
+            return Ok(claims);
+        }
         self.load_claims()
             .map_err(|_| "请先登录桌面端账户".to_string())
     }
@@ -385,6 +410,31 @@ fn configured_value(name: &str, compiled: Option<&str>) -> Option<String> {
                 .map(str::to_string)
                 .filter(|value| !value.trim().is_empty())
         })
+}
+
+#[cfg(debug_assertions)]
+fn developer_claims() -> Option<LicenseClaims> {
+    let plan = configured_value(
+        "TUNING_EXPERT_DEV_AUTH",
+        option_env!("TUNING_EXPERT_DEV_AUTH"),
+    )?;
+    let plan = match plan.trim().to_ascii_lowercase().as_str() {
+        "free" => AccountPlan::Free,
+        "pro" => AccountPlan::Pro,
+        invalid => {
+            eprintln!("忽略无效的 TUNING_EXPERT_DEV_AUTH={invalid:?}，仅支持 free 或 pro");
+            return None;
+        }
+    };
+    Some(LicenseClaims {
+        license_id: "local-debug-license".to_string(),
+        user_id: "local-debug-user".to_string(),
+        email: "debug@localhost".to_string(),
+        display_name: Some("Mac 实机测试".to_string()),
+        plan,
+        issued_at: now_unix(),
+        offline_expires_at: None,
+    })
 }
 
 fn decode_verifying_key(encoded: &str) -> Result<VerifyingKey, String> {

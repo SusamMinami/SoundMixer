@@ -2,7 +2,7 @@
   <WizardLayout
     title="选择你的音响类型"
     :current-step="1"
-    :total-steps="6"
+    :total-steps="7"
     :can-proceed="canProceed"
     @next="next"
     @back="back"
@@ -24,7 +24,7 @@
 
       <div v-if="selectedType" class="capabilities card">
         <div v-if="selectedType !== 'bluetooth-phone'" class="output-device">
-          <label for="outputDevice">Windows 扫频输出设备</label>
+          <label for="outputDevice">扫频输出设备</label>
           <select id="outputDevice" v-model="config.outputDeviceId">
             <option v-for="device in outputDevices" :key="device.id" :value="device.id">
               {{ device.name }}{{ device.is_default ? '（系统默认）' : '' }} · {{ formatSampleRate(device.sample_rate) }}
@@ -166,7 +166,7 @@ onMounted(async () => {
   try {
     outputDevices.value = await getOutputDevices()
     if (!outputDevices.value.length) {
-      throw new Error('没有检测到可用的 Windows 输出设备')
+      throw new Error('没有检测到可用的音频输出设备')
     }
     if (!outputDevices.value.some((device) => device.id === config.outputDeviceId)) {
       config.outputDeviceId = (

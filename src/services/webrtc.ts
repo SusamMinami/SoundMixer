@@ -6,7 +6,12 @@ export interface PeerStatus {
 }
 
 export interface MeasurementCommand {
-  type: 'start-measurement' | 'stop-measurement' | 'measurement-point'
+  type:
+    | 'start-measurement'
+    | 'stop-measurement'
+    | 'measurement-point'
+    | 'start-monitor'
+    | 'stop-monitor'
   point?: number
   total?: number
   name?: string
@@ -40,12 +45,17 @@ export class DesktopMeasurementPeer {
     timeout: number
   }>()
 
-  async createPairing(signalingBase: string): Promise<{ code: string; url: string }> {
+  async createPairing(
+    signalingBase: string,
+    mobilePageBase = signalingBase,
+  ): Promise<{ code: string; url: string }> {
     this.close()
     this.signalingBase = signalingBase.replace(/\/$/, '')
     this.pairingCode = createPairingCode()
+    const signalingHost = new URL(this.signalingBase).hostname
+    const localSignaling = signalingHost === '127.0.0.1' || signalingHost === 'localhost'
     this.connection = new RTCPeerConnection({
-      iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }],
+      iceServers: localSignaling ? [] : [{ urls: 'stun:stun.cloudflare.com:3478' }],
     })
     this.channel = this.connection.createDataChannel('measurement', {
       ordered: true,
@@ -95,12 +105,13 @@ export class DesktopMeasurementPeer {
 
     return {
       code: this.pairingCode,
-      url: `${this.signalingBase}/?pair=${encodeURIComponent(this.pairingCode)}`,
+      url: `${mobilePageBase.replace(/\/$/, '')}/?pair=${encodeURIComponent(this.pairingCode)}`,
     }
   }
 
   onStatus(listener: (status: PeerStatus) => void): () => void {
     this.statusListeners.add(listener)
+    listener(this.currentStatus())
     return () => this.statusListeners.delete(listener)
   }
 
@@ -183,13 +194,17 @@ export class DesktopMeasurementPeer {
   }
 
   private emitStatus(): void {
-    const status: PeerStatus = {
+    const status = this.currentStatus()
+    this.statusListeners.forEach((listener) => listener(status))
+  }
+
+  private currentStatus(): PeerStatus {
+    return {
       connected: this.channel?.readyState === 'open',
       microphoneReady: this.microphoneReady,
       sampleRate: this.microphoneSampleRate,
       state: this.connection?.connectionState ?? 'closed',
     }
-    this.statusListeners.forEach((listener) => listener(status))
   }
 }
 

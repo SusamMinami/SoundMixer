@@ -7,6 +7,8 @@
     "dev": "vite",
     "typecheck": "vue-tsc --noEmit",
     "build": "npm run typecheck && vite build",
+    "build:macos:local-test": "scripts/build-macos-local-test.sh",
+    "local:signaling": "node scripts/local-signaling.mjs",
     "preview": "vite preview",
     "tauri": "tauri"
   },

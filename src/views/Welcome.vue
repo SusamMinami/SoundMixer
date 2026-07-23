@@ -19,7 +19,7 @@
         </article>
         <article>
           <strong>系统级生效</strong>
-          <span>Windows 使用 Equalizer APO；macOS 14.2+ 预留 Core Audio Process Tap。</span>
+          <span>Windows 使用 Equalizer APO；macOS 14.2+ 的 Core Audio 系统校正正在开发。</span>
         </article>
       </div>
 

@@ -1,69 +1,326 @@
 <template>
   <WizardLayout
-    title="先检查音响摆位"
-    :current-step="3"
-    :total-steps="6"
-    :can-proceed="checkedCount === checks.length"
-    next-text="开始测量"
-    show-skip
+    title="自动检查音响摆位"
+    :current-step="4"
+    :total-steps="7"
+    :can-proceed="canProceed"
+    next-text="开始五点测量"
     @next="next"
     @back="back"
-    @skip="next"
   >
-    <div class="placement">
-      <p class="intro">物理摆位通常比大幅 EQ 更有效。完成下面三项检查后，再测量剩余的房间问题。</p>
-      <button
-        v-for="(check, index) in checks"
-        :key="check.title"
-        class="check"
-        :class="{ done: completed[index] }"
-        @click="completed[index] = !completed[index]"
-      >
-        <span class="indicator">{{ completed[index] ? '✓' : index + 1 }}</span>
-        <div>
-          <strong>{{ check.title }}</strong>
-          <p>{{ check.detail }}</p>
+    <div class="placement-page">
+      <section class="test-card" :class="testStatus">
+        <div class="test-header">
+          <div>
+            <span class="eyebrow">左右声道对称性</span>
+            <h2>{{ statusTitle }}</h2>
+          </div>
+          <span class="status-pill" aria-live="polite">{{ statusLabel }}</span>
         </div>
-      </button>
-      <p class="counter">{{ checkedCount }} / {{ checks.length }} 已确认</p>
+        <p>{{ statusMessage }}</p>
+
+        <AudioWaveform
+          v-if="testing"
+          class="live-waveform"
+          title="摆位测试实时输入"
+          compact
+        />
+
+        <div v-if="testing" class="test-progress" aria-live="polite">
+          <span class="progress-line"></span>
+          <strong>{{ phaseText }}</strong>
+        </div>
+
+        <div v-if="placementResult" class="metrics">
+          <div>
+            <strong>{{ formatSignedDb(placementResult.levelDifferenceDb) }}</strong>
+            <span>左减右平均电平</span>
+          </div>
+          <div>
+            <strong>{{ placementResult.shapeDifferenceDb.toFixed(1) }} dB</strong>
+            <span>归一化频响差</span>
+          </div>
+          <div>
+            <strong>200 Hz–4 kHz</strong>
+            <span>判断频段</span>
+          </div>
+        </div>
+
+        <ul v-if="placementResult" class="recommendations">
+          <li v-for="message in placementResult.messages" :key="message">{{ message }}</li>
+        </ul>
+
+        <button class="btn btn-primary" :disabled="testing" @click="runPlacementTest">
+          {{ testing ? '正在测试左右声道…' : placementResult ? '调整后重新测试' : '开始自动摆位测试' }}
+        </button>
+
+        <label v-if="testStatus === 'warning'" class="override">
+          <input v-model="continueWithWarning" type="checkbox">
+          <span>房间条件暂时无法继续调整，保留警告并进入正式测量</span>
+        </label>
+        <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
+      </section>
+
+      <section class="manual-card">
+        <span class="eyebrow">测试边界</span>
+        <h3>自动测试后仍需保留的三项目视检查</h3>
+        <div class="manual-grid">
+          <div v-for="(check, index) in manualChecks" :key="check.title">
+            <span>{{ index + 1 }}</span>
+            <strong>{{ check.title }}</strong>
+            <p>{{ check.detail }}</p>
+          </div>
+        </div>
+      </section>
     </div>
   </WizardLayout>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import AudioWaveform from '../components/AudioWaveform.vue'
 import WizardLayout from '../components/WizardLayout.vue'
+import {
+  createMeasurementSession,
+  playMeasurementSweep,
+  submitMeasurementRecording,
+  type MeasurementResult,
+} from '../services/backend'
+import { measurementPeer } from '../services/webrtc'
+import {
+  calibrationResult,
+  config,
+  measurementResults,
+  measurementSession,
+} from '../stores/tuning'
+
+interface PlacementResult {
+  passed: boolean
+  levelDifferenceDb: number
+  shapeDifferenceDb: number
+  messages: string[]
+}
+
+type TestStatus = 'idle' | 'running' | 'passed' | 'warning' | 'failed'
 
 const router = useRouter()
-const completed = ref([false, false, false])
-const checks = [
+const testing = ref(false)
+const testStatus = ref<TestStatus>('idle')
+const phaseText = ref('')
+const errorMessage = ref('')
+const placementResult = ref<PlacementResult | null>(null)
+const continueWithWarning = ref(false)
+const captured: number[] = []
+let capturedSampleRate = 48_000
+let captureSequence = 1000
+let activeCaptureId: number | null = null
+let disposeAudio: (() => void) | null = null
+
+const manualChecks = [
   {
-    title: '左右距离尽量对称',
-    detail: '主听音位到左右音箱的距离接近，两个音箱高度一致，正负极连接正确。',
+    title: '高音单元接近耳朵高度',
+    detail: '单点手机录音不能可靠判断垂直角度，请确认左右高度一致。',
   },
   {
-    title: '与墙面留出空间',
-    detail: '先从 20–50 cm 开始。若低频轰鸣，优先增加距墙距离或避开墙角。',
+    title: '音箱前方没有遮挡',
+    detail: '显示器、桌面物品或家具会造成自动测试看到的左右频响差。',
   },
   {
-    title: '轻微内倾并保持无遮挡',
-    detail: '高音单元朝向耳朵附近，音箱前方不要被显示器、桌面物品或家具遮挡。',
+    title: '低音炮与分频设置保持不变',
+    detail: '普通立体声输出无法独立识别模拟 2.1 系统中的低音炮位置。',
   },
 ]
-const checkedCount = computed(() => completed.value.filter(Boolean).length)
+
+const canProceed = computed(() => (
+  testStatus.value === 'passed'
+  || (testStatus.value === 'warning' && continueWithWarning.value)
+))
+
+const statusTitle = computed(() => ({
+  idle: '手机保持在主听音位',
+  running: '正在比较左右声道',
+  passed: '左右声道在主听音位较为对称',
+  warning: '检测到需要调整的摆位差异',
+  failed: '摆位测试未完成',
+}[testStatus.value]))
+
+const statusLabel = computed(() => ({
+  idle: '待测试',
+  running: '测试中',
+  passed: '通过',
+  warning: '建议调整',
+  failed: '失败',
+}[testStatus.value]))
+
+const statusMessage = computed(() => ({
+  idle: '将分别播放左右扫频，比较主听音位的中频电平和频响形状。测试期间请保持手机不动。',
+  running: '测试约需 13 秒。请保持房间安静，不要移动手机。',
+  passed: '自动检查没有发现明显左右不平衡。继续正式五点测量可以进一步处理房间误差。',
+  warning: '根据下面建议调整音箱后重新测试。该判断不替代卷尺和目视检查。',
+  failed: '检查实时波形、手机连接和输出设备后重新测试。',
+}[testStatus.value]))
+
+async function runPlacementTest() {
+  if (!config.outputDeviceId) {
+    errorMessage.value = '请返回设备选择页指定输出设备'
+    return
+  }
+  testing.value = true
+  testStatus.value = 'running'
+  errorMessage.value = ''
+  placementResult.value = null
+  continueWithWarning.value = false
+  try {
+    measurementSession.value = await createMeasurementSession()
+    measurementResults.value = []
+    calibrationResult.value = null
+    measurementPeer.send({
+      type: 'measurement-point',
+      point: 1,
+      total: 5,
+      name: '主听音位 · 摆位检查',
+    })
+    const left = await captureChannel(0, 1, '正在播放左声道扫频')
+    const right = await captureChannel(1, 2, '正在播放右声道扫频')
+    placementResult.value = compareChannels(left, right)
+    testStatus.value = placementResult.value.passed ? 'passed' : 'warning'
+  } catch (error) {
+    if (activeCaptureId !== null) {
+      try { await measurementPeer.stopMeasurement(activeCaptureId) } catch {}
+      activeCaptureId = null
+    }
+    testStatus.value = 'failed'
+    errorMessage.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    testing.value = false
+  }
+}
+
+async function captureChannel(
+  channel: number,
+  measurementKey: number,
+  label: string,
+): Promise<MeasurementResult> {
+  captured.length = 0
+  const captureId = ++captureSequence
+  activeCaptureId = captureId
+  measurementPeer.send({ type: 'start-measurement', captureId })
+  phaseText.value = '采集背景噪声'
+  await wait(650)
+  phaseText.value = label
+  await playMeasurementSweep(channel, config.outputDeviceId)
+  phaseText.value = '采集房间尾响'
+  await wait(850)
+  await measurementPeer.stopMeasurement(captureId)
+  activeCaptureId = null
+  if (!captured.length) throw new Error('没有收到手机 PCM，请检查实时波形')
+  return submitMeasurementRecording(
+    measurementKey,
+    capturedSampleRate,
+    [...captured],
+  )
+}
+
+function compareChannels(
+  left: MeasurementResult,
+  right: MeasurementResult,
+): PlacementResult {
+  const indices = left.frequencies_hz
+    .map((frequency, index) => ({ frequency, index }))
+    .filter(({ frequency, index }) => (
+      frequency >= 200
+      && frequency <= 4000
+      && Number.isFinite(left.magnitude_db[index])
+      && Number.isFinite(right.magnitude_db[index])
+    ))
+    .map(({ index }) => index)
+  if (indices.length < 8) throw new Error('左右声道有效频率点不足')
+
+  const leftMean = average(indices.map((index) => left.magnitude_db[index]))
+  const rightMean = average(indices.map((index) => right.magnitude_db[index]))
+  const levelDifferenceDb = leftMean - rightMean
+  const shapeDifferenceDb = Math.sqrt(average(indices.map((index) => {
+    const leftNormalized = left.magnitude_db[index] - leftMean
+    const rightNormalized = right.magnitude_db[index] - rightMean
+    return (leftNormalized - rightNormalized) ** 2
+  })))
+  const messages: string[] = []
+
+  if (Math.abs(levelDifferenceDb) > 3) {
+    const louder = levelDifferenceDb > 0 ? '左' : '右'
+    const quieter = levelDifferenceDb > 0 ? '右' : '左'
+    messages.push(`${louder}声道约高 ${Math.abs(levelDifferenceDb).toFixed(1)} dB；检查${quieter}音箱是否更远、被遮挡或音量设置不同。`)
+  }
+  if (shapeDifferenceDb > 5.5) {
+    messages.push(`左右频响形状差 ${shapeDifferenceDb.toFixed(1)} dB；检查距墙距离、桌面反射和内倾角是否对称。`)
+  }
+  if (!messages.length) {
+    messages.push('左右平均电平差不超过 3 dB，频响形状差处于当前测试阈值内。')
+  }
+  return {
+    passed: Math.abs(levelDifferenceDb) <= 3 && shapeDifferenceDb <= 5.5,
+    levelDifferenceDb,
+    shapeDifferenceDb,
+    messages,
+  }
+}
+
+const average = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length
+const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
+const formatSignedDb = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(1)} dB`
 const next = () => router.push('/measure')
-const back = () => router.push('/connect')
+const back = () => router.push('/level')
+
+onMounted(() => {
+  disposeAudio = measurementPeer.onAudio((frame) => {
+    if (!testing.value) return
+    capturedSampleRate = frame.sampleRate
+    captured.push(...frame.samples)
+  })
+})
+
+onUnmounted(() => {
+  disposeAudio?.()
+  if (activeCaptureId !== null) {
+    void measurementPeer.stopMeasurement(activeCaptureId).catch(() => {})
+  }
+})
 </script>
 
 <style scoped>
-.placement { width: 650px; max-width: 100%; }
-.intro { margin: 0 0 16px; color: #6e6e73; line-height: 1.55; }
-.check { display: flex; gap: 14px; width: 100%; margin-bottom: 9px; padding: 18px; border: 1px solid #e5e5e7; border-radius: 14px; background: #fff; color: #1d1d1f; text-align: left; cursor: pointer; }
-.check.done { border-color: #80c990; background: #f3fbf5; }
-.indicator { display: grid; place-items: center; flex: 0 0 32px; height: 32px; border-radius: 50%; background: #e8e8ed; color: #6e6e73; font-size: 13px; font-weight: 700; }
-.check.done .indicator { background: #34c759; color: #fff; }
-.check strong { display: block; margin: 2px 0 6px; font-size: 16px; }
-.check p { margin: 0; color: #6e6e73; font-size: 13px; line-height: 1.5; }
-.counter { margin: 14px 2px 0; color: #8e8e93; font-size: 12px; text-align: right; }
+.placement-page { width: 760px; max-width: 100%; display: grid; gap: 14px; }
+.test-card, .manual-card { padding: 22px; border: 1px solid #e5e5e7; border-radius: 18px; background: #fff; }
+.test-card.passed { border-color: #80c990; background: #f7fcf8; }
+.test-card.warning, .test-card.failed { border-color: #efc27a; background: #fffaf2; }
+.test-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.eyebrow { color: #0066cc; font-size: 10px; font-weight: 700; letter-spacing: .65px; text-transform: uppercase; }
+h2, h3 { margin: 7px 0; color: #1d1d1f; }
+h2 { font-size: 23px; }
+h3 { font-size: 17px; }
+p { margin: 0; color: #6e6e73; line-height: 1.5; }
+.status-pill { padding: 7px 10px; border-radius: 999px; background: #f2f2f7; color: #6e6e73; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.passed .status-pill { background: #e3f6e8; color: #187a31; }
+.warning .status-pill, .failed .status-pill { background: #fff1d6; color: #8a4b08; }
+.live-waveform { margin-top: 16px; }
+.test-progress { display: flex; align-items: center; gap: 10px; margin: 16px 0; color: #0066cc; font-size: 13px; }
+.progress-line { width: 34px; height: 3px; border-radius: 3px; background: #0066cc; }
+.metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 17px 0; }
+.metrics div { padding: 12px; border-radius: 11px; background: rgba(255,255,255,.8); }
+.metrics strong, .metrics span { display: block; }
+.metrics strong { color: #1d1d1f; font-size: 15px; font-variant-numeric: tabular-nums; }
+.metrics span { margin-top: 3px; color: #6e6e73; font-size: 10px; }
+.recommendations { margin: 0 0 16px; padding-left: 20px; color: #515154; font-size: 13px; line-height: 1.55; }
+.btn { margin-top: 18px; }
+.override { display: flex; align-items: flex-start; gap: 9px; margin-top: 14px; color: #6e6e73; font-size: 12px; line-height: 1.45; cursor: pointer; }
+.override input { margin-top: 2px; accent-color: #0066cc; }
+.error { margin-top: 12px; color: #b42318; font-size: 12px; }
+.manual-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; margin-top: 14px; }
+.manual-grid div { padding: 13px; border-radius: 11px; background: #f5f5f7; }
+.manual-grid span { display: grid; place-items: center; width: 24px; height: 24px; margin-bottom: 9px; border-radius: 50%; background: #e1e1e6; color: #515154; font-size: 11px; font-weight: 700; }
+.manual-grid strong { display: block; margin-bottom: 5px; color: #1d1d1f; font-size: 12px; }
+.manual-grid p { font-size: 11px; }
+@media (max-width: 660px) {
+  .metrics, .manual-grid { grid-template-columns: 1fr; }
+}
 </style>

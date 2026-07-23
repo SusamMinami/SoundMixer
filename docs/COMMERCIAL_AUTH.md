@@ -67,7 +67,13 @@ cloudflare/auth/
 - `POST /v1/payments/orders`
 - `GET /v1/payments/orders/:id`
 
-密码使用 PBKDF2-SHA256、随机 salt 和 310,000 次迭代保存。访问令牌在 D1 中只保存加 pepper 的 SHA-256。
+当前授权基线部署在：
+
+```text
+https://tuning-expert-auth.soundmixer-lab.workers.dev
+```
+
+密码使用 PBKDF2-SHA256、随机 salt 和 Cloudflare Web Crypto 允许的 100,000 次迭代保存。访问令牌在 D1 中只保存加 pepper 的 SHA-256。生产上线前仍应评估迁移到专用身份服务或支持内存困难算法的密码服务。
 
 ### 创建 D1
 
@@ -86,7 +92,13 @@ npx wrangler d1 migrations apply tuning-expert-auth --remote
 
 ### 生成许可证密钥
 
-需要本机有 OpenSSL：
+跨平台生成：
+
+```sh
+node scripts/generate-license-key.mjs
+```
+
+Windows PowerShell 也可使用：
 
 ```powershell
 scripts\generate-license-key.ps1
@@ -166,7 +178,7 @@ scripts\tauri-local.ps1 --bundles nsis
 
 1. 注册并认证微信支付与支付宝商户。
 2. 申请所需 Native/当面付产品权限。
-3. 配置生产 D1、Worker 域名和所有 Secret。
+3. 将当前 Workers 测试域名切换为正式品牌域名，并复核 D1 与 Secret。
 4. 将专业版最终价格写入 `PRO_PRICE_CNY_FEN`，单位为人民币分。
 5. 增加支付回调验签、幂等处理、退款和对账。
 6. 增加邮箱验证、密码重置、验证码和速率限制。

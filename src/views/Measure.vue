@@ -1,8 +1,8 @@
 <template>
   <WizardLayout
     title="声学测量"
-    :current-step="4"
-    :total-steps="6"
+    :current-step="5"
+    :total-steps="7"
     :can-proceed="allComplete"
     next-text="选择目标曲线"
     @next="next"
@@ -42,13 +42,16 @@
           <p>
             手机麦克风朝上并保持与耳朵高度一致。点击开始后请保持安静，系统会自动播放左右声道扫频。
           </p>
-          <div v-if="measuring" class="activity">
-            <span></span><span></span><span></span><span></span>
-          </div>
+          <AudioWaveform
+            v-if="measuring"
+            class="measurement-waveform"
+            title="当前扫频实时输入"
+            compact
+          />
           <button class="btn btn-primary" :disabled="measuring" @click="measurePoint">
             {{ measuring ? '正在测量…' : measurementResults[currentPoint - 1] ? '重新测量此位置' : '开始测量' }}
           </button>
-          <p v-if="errorMessage" class="error">{{ errorMessage }}</p>
+          <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
         </div>
 
         <div v-else class="result-area">
@@ -65,6 +68,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import AudioWaveform from '../components/AudioWaveform.vue'
 import WizardLayout from '../components/WizardLayout.vue'
 import {
   createMeasurementSession,
@@ -235,12 +239,7 @@ const back = () => router.push('/placement')
 .instruction, .result-area { width: 100%; text-align: center; }
 h3 { margin: 9px 0; color: #1d1d1f; font-size: 24px; }
 p { color: #6e6e73; line-height: 1.55; }
-.activity { display: flex; justify-content: center; gap: 6px; height: 38px; margin: 28px 0 18px; align-items: center; }
-.activity span { width: 5px; height: 12px; border-radius: 3px; background: #0066cc; animation: level .8s ease-in-out infinite alternate; }
-.activity span:nth-child(2) { animation-delay: .15s; }
-.activity span:nth-child(3) { animation-delay: .3s; }
-.activity span:nth-child(4) { animation-delay: .45s; }
-@keyframes level { to { height: 34px; } }
+.measurement-waveform { margin: 18px 0; }
 .error { margin-top: 14px; color: #b42318; }
 canvas { width: 100%; height: auto; margin-top: 20px; border-radius: 10px; background: #fafafc; }
 @media (max-width: 700px) { .measure-page { grid-template-columns: 1fr; } }

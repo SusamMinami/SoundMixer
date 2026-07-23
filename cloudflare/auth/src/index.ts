@@ -20,6 +20,8 @@ type Plan = 'free' | 'pro'
 type Provider = 'wechat' | 'alipay'
 type OrderStatus = 'pending' | 'paid' | 'closed' | 'expired'
 
+const PASSWORD_HASH_ITERATIONS = 100_000
+
 interface UserRow {
   id: string
   email: string
@@ -506,7 +508,7 @@ async function passwordHash(password: string, salt: string): Promise<string> {
     name: 'PBKDF2',
     hash: 'SHA-256',
     salt: base64UrlDecode(salt),
-    iterations: 310_000,
+    iterations: PASSWORD_HASH_ITERATIONS,
   }, material, 256)
   return base64UrlEncode(bits)
 }

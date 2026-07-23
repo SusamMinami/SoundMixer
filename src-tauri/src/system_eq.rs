@@ -1,8 +1,11 @@
+#[cfg(target_os = "windows")]
 use crate::audio_output::{equalizer_apo_enabled, output_device_name};
 use async_trait::async_trait;
 use dsp_core::{BiquadFilter, MixedPhaseFir};
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "windows")]
+use std::path::Path;
+use std::path::PathBuf;
 
 #[cfg(target_os = "windows")]
 use winreg::{
@@ -10,6 +13,7 @@ use winreg::{
     RegKey,
 };
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub struct EqProfile {
     pub name: String,
@@ -379,14 +383,14 @@ impl SystemEqBackend for MacProcessTapBackend {
     async fn status(&self, output_device_id: Option<&str>) -> EqBackendStatus {
         EqBackendStatus {
             backend: "core-audio-process-tap".to_string(),
-            installed: true,
+            installed: false,
             configured: false,
             enabled: false,
             selected_device_id: output_device_id.map(str::to_string),
             selected_device_name: None,
             device_apo_enabled: None,
             root_include_registered: false,
-            message: "Core Audio Process Tap 接口已预留，需在 macOS 14.2+ 构建验证".to_string(),
+            message: "macOS 测量与滤波器预览可用；系统级 Core Audio 校正仍在开发".to_string(),
         }
     }
 

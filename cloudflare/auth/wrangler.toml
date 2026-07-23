@@ -5,7 +5,7 @@ compatibility_date = "2026-07-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "tuning-expert-auth"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "99da8724-fbe9-4715-97aa-119343835f7a"
 migrations_dir = "migrations"
 
 [vars]

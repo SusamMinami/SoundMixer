@@ -2,9 +2,9 @@
 
 > 最后更新：2026-07-23
 >
-> 当前平台：Windows 开发与构建
+> 当前平台：Windows 闭环已完成；Apple Silicon macOS 构建与测量首测准备中
 >
-> 状态：Windows 工程闭环已实现并通过自动测试；生产 HTTPS、真实手机声学验收和 macOS 原生音频仍待完成
+> 状态：Windows 工程闭环已实现；Cloudflare 信令与授权基线已部署；macOS arm64 应用已构建，真实手机声学验收和 macOS 原生音频仍待完成
 
 ## 0. 商业模式与授权
 
@@ -41,6 +41,9 @@
 - 输出设备断开、流错误或超时会终止扫频，不再无限等待。
 - 五个空间位置，每点左右独立测量，共 10 个后端记录。
 - 手机 PCM 与桌面命令经有序 WebRTC DataChannel 传输。
+- 配对成功后 Mac 显示实时 PCM 波形、RMS、峰值、采样率和信号状态。
+- 新增主听音位录音余量校准：播放 3 秒、峰值约 `-20 dBFS` 的双声道粉红噪声；当前通过阈值为 RMS `-36` 至 `-10 dBFS`、峰值低于 `-1 dBFS`、相对底噪至少 `10 dB`。
+- 摆位检查改为左右独立 ESS 测量；当前通过阈值为 200 Hz–4 kHz 平均电平差不超过 `3 dB`、归一化频响形状差不超过 `5.5 dB`。
 - 停止录音使用确认握手：手机先刷新 AudioWorklet 尾帧，再发送 `measurement-stopped`，防止左右串音。
 - 反卷积包含扫频后 0.5 秒尾响。
 
@@ -52,6 +55,7 @@
   - AudioWorklet 采集 Float32 PCM。
   - 10 秒麦克风启动超时。
   - 真实输入电平和测量点位。
+  - `start-monitor` / `stop-monitor` 支持非测量阶段的桌面实时波形调试。
 - `src/services/webrtc.ts`：
   - 24 字节 base64url 一次性配对码。
   - 非 trickle offer/answer。
@@ -62,6 +66,13 @@
   - Durable Object 保存 offer/answer 十分钟。
   - CORS、CSP、无缓存和自动过期。
   - 音频不经过 Worker。
+- 测试部署 `https://tuning-expert-mobile.soundmixer-lab.workers.dev` 已上线：
+  - HTTPS 静态页返回 200。
+  - Durable Object 配对 PUT/GET 冒烟测试通过。
+- 网络无法访问 `workers.dev` 时可使用 `scripts/local-signaling.mjs`：
+  - 手机通过本地 CA 访问局域网 HTTPS 页面。
+  - 桌面通过 HTTP 回环地址读写同一份内存配对记录。
+  - 本地模式不使用 STUN，offer/answer 与 PCM 均不经过云端。
 - 本机双浏览器验证结果：
   - OPTIONS、PUT offer、GET offer、PUT answer 成功。
   - DataChannel 成功打开。
@@ -154,6 +165,22 @@ tuning-expert.exe
 - 新增微信/支付宝购买页，二维码和金额来自授权服务。
 - 授权 Worker 使用 D1 保存用户、会话和订单。
 - 微信使用 API v3 Native Pay；支付宝使用当面付预下单和订单查询。
+- debug 构建可通过 `TUNING_EXPERT_DEV_AUTH=free|pro` 启用本地实机测试授权；该路径由 `debug_assertions` 隔离，不会进入 release 构建。
+- 授权 Worker 已部署到 `https://tuning-expert-auth.soundmixer-lab.workers.dev`。
+- D1 位于 APAC，初始迁移、Ed25519/会话 Secret、注册和许可证验签冒烟测试已完成。
+- Cloudflare Web Crypto 的 PBKDF2 单次上限为 100,000，代码已按该平台限制修正；正式商用前仍需评估专用身份服务。
+
+### 2.7 macOS 构建基线
+
+- 已在 Apple Silicon、macOS 15.7.7 上完成 Tauri arm64 debug `.app` 构建和启动。
+- bundle 与 Mach-O 最低系统版本均已锁定为 macOS 14.2。
+- 本地 ad-hoc 深度签名校验通过；Developer ID 签名与公证尚未配置。
+- debug 实测 `.app` 已嵌入真实手机 Worker URL；release 基线已嵌入授权 Worker、公钥和手机 Worker，且确认不含 debug 授权。
+- release `.app` 已生成保留签名的 ZIP；DMG 因当前 IDE 沙箱禁止访问 `/dev/disk*` 未生成。
+- Vue 构建、Python DSP 5 项、Rust DSP 5 项和 macOS Tauri 后端 8 项测试通过。
+- 手机扫码本地 HTTPS 页面已可用；真实音响的音量、摆位和完整 10 次测量仍需人工执行验收。
+- macOS 系统 EQ 状态不再伪装为已安装；测量和结果预览可继续，应用按钮保持禁用。
+- 首轮实机范围、构建脚本和通过标准见 `docs/MACOS_FIRST_DEVICE_TEST.md`。
 
 ## 3. 当前架构
 
@@ -173,6 +200,9 @@ Phone HTTPS page / Flutter
 ```text
 src/services/backend.ts              Tauri 命令类型
 src/services/webrtc.ts               桌面 WebRTC Peer
+src/components/AudioWaveform.vue     PCM 波形与电平诊断
+src/views/LevelCalibration.vue       主听音位录音余量校准
+src/views/PlacementGuide.vue         左右声道自动摆位检查
 src/views/Measure.vue                左右声道采集编排
 src-tauri/src/auth.rs                桌面账户与离线许可证
 src-tauri/src/audio_output.rs        CPAL 输出
@@ -204,6 +234,8 @@ Float32 LE[sampleCount]
 
 ```json
 {"type":"microphone-ready","sampleRate":48000}
+{"type":"start-monitor"}
+{"type":"stop-monitor"}
 {"type":"measurement-point","point":1,"total":5,"name":"主听音位"}
 {"type":"start-measurement","captureId":1}
 {"type":"stop-measurement","captureId":1}
@@ -215,6 +247,7 @@ Float32 LE[sampleCount]
 ```text
 get_server_info
 get_output_devices
+play_level_calibration_signal(deviceId)
 get_auth_status
 login
 register
@@ -245,10 +278,13 @@ open_apo_device_selector
 ```text
 Python DSP              5 passed
 Rust dsp-core           5 passed
-Tauri backend           9 passed
+Tauri backend macOS     8 passed
+Windows-only APO        2 tests (not run on Mac)
 Vue typecheck/build     passed, Vite 8.1.5
 Auth Worker check       passed
 Signaling Worker check  passed
+Auth register/signature passed
+Signaling production API passed
 Root npm audit          0 vulnerabilities
 Auth npm audit          0 vulnerabilities
 Signaling npm audit     0 vulnerabilities
@@ -290,14 +326,12 @@ Windows SDK NuGet 内容位于忽略目录 `.tooling/windows-sdk`。不要再放
 
 ### P0
 
-1. Cloudflare 尚未生产部署。本机 `wrangler whoami` 显示未登录。
-2. 默认 `https://mobile.tuning-expert.app` 只是目标域名，当前不能视为可用服务。
-3. 授权 Worker 的 D1、生产域名、许可证密钥及微信/支付宝商户资料尚未配置。
+1. 手机扫码已可用；需要在真实音响上验收实时波形、音量校准、自动摆位检查和完整 10 次测量。
+2. macOS `MacProcessTapBackend` 仍是接口占位，不能应用系统级校正。
+3. 微信/支付宝商户资料尚未配置，授权 Worker 不能生产下单。
 4. 微信/支付宝生产支付需补回调验签、退款、对账与风控。
-5. 需要一台真实手机完成 10 次测量，检查 PCM、采样率、声道、尾响和重测。
-6. 需要在真实音响上应用 APO，验证左右 FIR、自动重载、无削波和 A/B 响度差。
-7. macOS `MacProcessTapBackend` 仍是接口占位，不能应用校正。
-8. 本机当前活动的 `AB13X USB Audio` 与 `Realtek(R) Audio` endpoint 均未启用 APO，已能被新诊断正确识别，仍需启用并重启后验收。
+5. 需要在真实音响上应用 APO，验证左右 FIR、自动重载、无削波和 A/B 响度差。
+6. Windows 实测机当前活动的 `AB13X USB Audio` 与 `Realtek(R) Audio` endpoint 均未启用 APO；诊断已能识别，仍需启用并重启后验收。
 
 ### P1
 
@@ -306,6 +340,8 @@ Windows SDK NuGet 内容位于忽略目录 `.tooling/windows-sdk`。不要再放
 - 未实现验证测量和 true peak。
 - USB 麦克风、`.cal`、2.1 独立低音炮和采样率漂移估计未完成。
 - WebRTC 只有 STUN，没有 TURN；设计目标仍是同一局域网。
+- Workers 当前使用 `soundmixer-lab.workers.dev` 测试域名，正式品牌域名尚未绑定。
+- 授权服务缺少邮箱验证、密码重置、验证码和登录速率限制。
 
 ### P2
 
@@ -341,13 +377,13 @@ pub trait SystemEqBackend: Send + Sync {
 
 ## 9. 下一步建议顺序
 
-1. 登录 Cloudflare，部署 Worker，绑定真实 HTTPS 域名。
-2. 用真实手机和 Windows 音响完成一轮五点左右测量。
-3. 先验证低延迟 PEQ，再验证 FIR；记录校正前后测量而不是只看预测。
-4. 在临时 APO 配置验证通过后，再允许应用到用户真实 endpoint。
-5. 增加 profile store 和稳定设备绑定。
-6. 转到 Mac 实现 Process Tap 原生桥和实时 Rust DSP。
-7. 补齐 Flutter 平台工程。
+1. 用真实手机完成音量校准和左右摆位检查，记录阈值是否适合不同手机。
+2. 在 Mac 音响完成一轮五点左右测量，先验证低延迟 PEQ，再验证 FIR。
+3. 实现 Mac Process Tap 原生桥和实时 Rust DSP，再做校正前后验证测量。
+4. 配置微信/支付宝沙箱与生产商户资料，补齐支付回调和风控。
+5. 为 Workers 绑定正式品牌域名。
+6. 在临时 APO 配置验证通过后，再允许应用到 Windows 用户真实 endpoint。
+7. 增加 profile store、稳定设备绑定并补齐 Flutter 平台工程。
 
 ## 10. 不要回退的决策
 

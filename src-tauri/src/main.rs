@@ -5,7 +5,9 @@ mod auth;
 mod calibration;
 mod system_eq;
 
-use audio_output::{list_output_devices, play_mono_sweep, AudioOutputDevice};
+use audio_output::{
+    list_output_devices, play_calibration_noise, play_mono_sweep, AudioOutputDevice,
+};
 use auth::{AccountPlan, AuthService, AuthStatus, PaymentOrder, PaymentProvider};
 use calibration::{CalibrationRequest, CalibrationResult, CalibrationSession};
 use serde::Serialize;
@@ -44,17 +46,49 @@ struct ServerInfo {
 
 #[tauri::command]
 fn get_server_info() -> ServerInfo {
+    let secure_mobile_url = configured_url(
+        "TUNING_EXPERT_MOBILE_URL",
+        option_env!("TUNING_EXPERT_MOBILE_URL"),
+        "https://tuning-expert-mobile.soundmixer-lab.workers.dev",
+    );
+    let local_api_url = configured_url(
+        "TUNING_EXPERT_SIGNALING_URL",
+        option_env!("TUNING_EXPERT_SIGNALING_URL"),
+        &secure_mobile_url,
+    );
     ServerInfo {
         transport: "webrtc-datachannel".to_string(),
-        secure_mobile_url: std::env::var("TUNING_EXPERT_MOBILE_URL")
-            .unwrap_or_else(|_| "https://mobile.tuning-expert.app".to_string()),
-        local_api_url: "tauri://localhost".to_string(),
+        secure_mobile_url,
+        local_api_url,
     }
+}
+
+fn configured_url(name: &str, compiled: Option<&str>, fallback: &str) -> String {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            compiled
+                .map(str::to_string)
+                .filter(|value| !value.trim().is_empty())
+        })
+        .unwrap_or_else(|| fallback.to_string())
 }
 
 #[tauri::command]
 fn get_output_devices() -> Result<Vec<AudioOutputDevice>, String> {
     list_output_devices()
+}
+
+#[tauri::command]
+async fn play_level_calibration_signal(
+    state: State<'_, Arc<AppState>>,
+    device_id: Option<String>,
+) -> Result<(), String> {
+    state.auth.require_authenticated().await?;
+    tokio::task::spawn_blocking(move || play_calibration_noise(device_id.as_deref()))
+        .await
+        .map_err(|error| format!("音量校准播放任务失败: {error}"))?
 }
 
 #[tauri::command]
@@ -312,6 +346,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_server_info,
             get_output_devices,
+            play_level_calibration_signal,
             get_auth_status,
             login,
             register,

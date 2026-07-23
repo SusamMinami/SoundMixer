@@ -2,9 +2,9 @@
   <WizardLayout
     title="连接测量麦克风"
     :current-step="2"
-    :total-steps="6"
+    :total-steps="7"
     :can-proceed="canProceed"
-    next-text="继续：摆位引导"
+    next-text="继续：校准音量"
     @next="next"
     @back="back"
   >
@@ -38,11 +38,17 @@
           <button class="btn btn-secondary compact" @click="createPairing">
             重新生成配对码
           </button>
-          <p v-if="errorMessage" class="error">{{ errorMessage }}</p>
+          <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
         </div>
       </section>
 
-      <section v-else class="panel unavailable">
+      <AudioWaveform
+        v-if="config.connectionMode === 'web' && microphoneReady"
+        class="waveform-debug"
+        title="手机到 Mac 的实时音频"
+      />
+
+      <section v-if="config.connectionMode !== 'web'" class="panel unavailable">
         <span class="eyebrow">{{ selectedMethod?.name }}</span>
         <h3>该连接方式正在工程化</h3>
         <p>
@@ -59,6 +65,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import QRCode from 'qrcode'
+import AudioWaveform from '../components/AudioWaveform.vue'
 import WizardLayout from '../components/WizardLayout.vue'
 import { getServerInfo } from '../services/backend'
 import { measurementPeer } from '../services/webrtc'
@@ -74,8 +81,10 @@ const qrcodeCanvas = ref<HTMLCanvasElement | null>(null)
 const statusText = ref('正在创建安全配对会话')
 const errorMessage = ref('')
 const signalingBase = ref('')
+const mobilePageBase = ref('')
 const microphoneReady = ref(false)
 let disposeStatus: (() => void) | null = null
+let monitorActive = false
 
 const methods: Array<{ id: ConnectionMode; name: string; desc: string }> = [
   { id: 'web', name: '手机网页', desc: '推荐，无需安装' },
@@ -93,11 +102,17 @@ async function createPairing() {
   statusText.value = '正在创建安全配对会话'
   phoneConnected.value = false
   microphoneReady.value = false
+  monitorActive = false
   try {
     if (!signalingBase.value) {
-      signalingBase.value = (await getServerInfo()).secure_mobile_url
+      const serverInfo = await getServerInfo()
+      signalingBase.value = serverInfo.local_api_url
+      mobilePageBase.value = serverInfo.secure_mobile_url
     }
-    const pairing = await measurementPeer.createPairing(signalingBase.value)
+    const pairing = await measurementPeer.createPairing(
+      signalingBase.value,
+      mobilePageBase.value,
+    )
     serverUrl.value = pairing.url
     await nextTick()
     if (qrcodeCanvas.value) {
@@ -122,6 +137,16 @@ onMounted(async () => {
   disposeStatus = measurementPeer.onStatus((status) => {
     phoneConnected.value = status.connected
     microphoneReady.value = status.microphoneReady
+    if (status.microphoneReady && !monitorActive) {
+      try {
+        measurementPeer.send({ type: 'start-monitor' })
+        monitorActive = true
+      } catch (error) {
+        errorMessage.value = error instanceof Error ? error.message : String(error)
+      }
+    } else if (!status.connected) {
+      monitorActive = false
+    }
     statusText.value = status.microphoneReady
       ? `麦克风已就绪 · ${status.sampleRate ?? 0} Hz`
       : status.connected
@@ -131,9 +156,14 @@ onMounted(async () => {
   await createPairing()
 })
 
-onUnmounted(() => disposeStatus?.())
+onUnmounted(() => {
+  if (monitorActive) {
+    try { measurementPeer.send({ type: 'stop-monitor' }) } catch {}
+  }
+  disposeStatus?.()
+})
 
-const next = () => router.push('/placement')
+const next = () => router.push('/level')
 const back = () => router.push('/device')
 </script>
 
@@ -187,6 +217,7 @@ p { color: #6e6e73; line-height: 1.55; }
 .status.failed, .error { color: #b42318; }
 code { width: 100%; overflow: hidden; padding: 9px 10px; border-radius: 8px; background: #f5f5f7; color: #6e6e73; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .compact { margin-top: 12px; padding: 8px 14px; font-size: 13px; }
+.waveform-debug { margin-top: 14px; }
 .unavailable { display: block; min-height: 230px; }
 @media (max-width: 640px) {
   .panel { grid-template-columns: 1fr; }

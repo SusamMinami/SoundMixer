@@ -100,8 +100,11 @@ export interface EqBackendStatus {
 
 const defaultServerInfo: ServerInfo = {
   transport: 'webrtc-datachannel',
-  secure_mobile_url: import.meta.env.VITE_MOBILE_URL || 'https://mobile.tuning-expert.app',
-  local_api_url: 'browser-preview',
+  secure_mobile_url: import.meta.env.VITE_MOBILE_URL
+    || 'https://tuning-expert-mobile.soundmixer-lab.workers.dev',
+  local_api_url: import.meta.env.VITE_SIGNALING_URL
+    || import.meta.env.VITE_MOBILE_URL
+    || 'https://tuning-expert-mobile.soundmixer-lab.workers.dev',
 }
 
 export async function getServerInfo(): Promise<ServerInfo> {
@@ -154,6 +157,10 @@ export function createMeasurementSession(): Promise<MeasurementSessionInfo> {
 
 export function getOutputDevices(): Promise<AudioOutputDevice[]> {
   return requireTauri<AudioOutputDevice[]>('get_output_devices')
+}
+
+export function playLevelCalibrationSignal(deviceId: string | null): Promise<void> {
+  return requireTauri<void>('play_level_calibration_signal', { deviceId })
 }
 
 export function playMeasurementSweep(

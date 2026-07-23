@@ -19,10 +19,13 @@ Tauri 2 + Vue 3 桌面端音响校准工具。Windows 端已接通真实扫频�
 
 ## 当前能力
 
-- Windows MMDevice endpoint GUID + CPAL 输出设备枚举及左右声道 5 秒 ESS 扫频。
+- Windows 使用 MMDevice endpoint GUID 绑定 CPAL 输出设备，macOS 使用 CPAL 设备标识；均支持左右声道 5 秒 ESS 扫频。
+- Mac 端显示手机 PCM 实时波形、RMS、峰值、采样率和信号状态。
+- 主听音位先用 3 秒安全粉红噪声校准手机录音余量。
+- 摆位页分别测量左右声道，自动比较 200 Hz–4 kHz 电平差与频响形状差。
 - 五个位置、左右声道独立录音，共 10 次测量。
 - HTTPS 手机网页 + WebRTC DataChannel 点对点 PCM。
-- Cloudflare Worker + Durable Object 一次性信令，云端不转发音频。
+- 已部署 Cloudflare Worker + Durable Object 一次性信令，云端不转发音频。
 - Rust ESS 相关定位、反卷积、0.5 秒尾响、空间平均和目标曲线。
 - 两种互斥校正模式：
   - 混合相位 FIR：幅度使用五点相对误差，相位使用主听音位左右 IR。
@@ -50,12 +53,15 @@ docs/MACOS_PRODUCT_TECH_DESIGN.md
 docs/WINDOWS_DESKTOP_ROADMAP.md
 scripts/cargo-local.ps1      当前 Windows 机器的隔离 Rust 构建
 scripts/tauri-local.ps1      当前 Windows 机器的安装包构建
+scripts/local-signaling.mjs  不经过云端的局域网 HTTPS 配对服务
 ```
 
 ## 环境
 
 - Node.js `>= 20.19`，推荐 22.12+。
-- Rust stable、MSVC C++ Build Tools、Windows SDK。
+- Rust stable。
+- Windows 构建需要 MSVC C++ Build Tools 和 Windows SDK。
+- macOS 构建需要 macOS 14.2+、Apple Command Line Tools；原生音频桥开发和发布签名需要完整 Xcode。
 - Python 3.10+ 仅用于算法基准，桌面运行时不依赖 Python。
 - Windows 系统级应用需要 Equalizer APO，并为目标输出设备启用 APO。
 
@@ -89,6 +95,25 @@ src-tauri/target/release/bundle/nsis/调音专家_0.1.0_x64-setup.exe
 
 该开发构建未写入生产授权服务地址和许可证公钥，只用于构建验证。发布包必须按商业授权说明设置编译环境变量后重新构建。
 
+macOS 首轮测量链路测试使用：
+
+```sh
+TUNING_EXPERT_MOBILE_URL='https://tuning-expert-mobile.soundmixer-lab.workers.dev' \
+  scripts/build-macos-test.sh
+```
+
+该脚本只生成带本地测试授权的 arm64 debug 包，不用于分发。测试范围和通过标准见 [macOS 首轮实机测试](docs/MACOS_FIRST_DEVICE_TEST.md)。
+
+当前本机产物：
+
+```text
+src-tauri/target/debug/bundle/macos/调音专家.app
+src-tauri/target/release/bundle/macos/调音专家.app
+src-tauri/target/release/bundle/macos/调音专家_0.1.0_aarch64-test.zip
+```
+
+release 基线已写入 Cloudflare 授权地址、许可证公钥和手机页面地址，但仍为 ad-hoc 签名，未做 Developer ID 签名与公证。
+
 ## 部署手机 HTTPS 页面
 
 手机浏览器必须使用 HTTPS；局域网 `http://192.168.x.x` 不能可靠获取麦克风权限。
@@ -101,27 +126,43 @@ npm run check
 npm run deploy
 ```
 
-把部署后的 Worker URL 绑定到 `mobile.tuning-expert.app`，或在启动桌面端前设置：
+当前测试部署：
+
+```text
+https://tuning-expert-mobile.soundmixer-lab.workers.dev
+```
+
+正式发布前可把 Worker 绑定到 `mobile.tuning-expert.app`。覆盖默认地址时，在构建或启动桌面端前设置：
 
 ```powershell
-$env:TUNING_EXPERT_MOBILE_URL = 'https://your-worker.workers.dev'
+$env:TUNING_EXPERT_MOBILE_URL = 'https://tuning-expert-mobile.soundmixer-lab.workers.dev'
 ```
 
 桌面二维码只携带 24 字节随机配对码。Worker 保存 offer/answer 十分钟；PCM 通过 WebRTC DataChannel 在手机和桌面之间传输。
 
+如果当前网络无法访问 `workers.dev`，可改用完全本地的 HTTPS 配对：
+
+```sh
+npm run local:signaling -- --host 192.168.1.10
+npm run build:macos:local-test -- 192.168.1.10
+```
+
+手机需要安装并信任本地测试 CA。完整步骤见 [本地局域网配对](docs/LOCAL_PAIRING.md)。
+
 ## 使用流程
 
-1. 选择电脑实际连接的音响类型和 Windows 输出设备。
+1. 选择电脑实际连接的音响类型和输出设备。
 2. 扫描 HTTPS 二维码并在手机上允许麦克风。
-3. 完成可人工确认的摆位检查。
-4. 在主位、前、后、左、右五个位置分别测量左右声道。
-5. 选择目标曲线和 FIR/PEQ 模式。
-6. 检查真实预测曲线和安全预衰减。
-7. 应用到 Equalizer APO，并用保留相同 Preamp 的 A/B 旁路试听。
+3. 在 Mac 实时波形中确认手机 PCM、采样率和输入电平持续更新。
+4. 把手机放到主听音位，用粉红噪声校准录音余量。
+5. 自动测量左右声道对称性，根据电平差和频响差调整摆位。
+6. 在主位、前、后、左、右五个位置分别测量左右声道。
+7. 选择目标曲线和 FIR/PEQ 模式，检查预测曲线和安全预衰减。
+8. 应用到 Equalizer APO，并用保留相同 Preamp 的 A/B 旁路试听。
 
 ## 尚未完成
 
-- Cloudflare 生产部署和真实域名绑定。本机 Wrangler 未登录。
+- Cloudflare Workers 已部署到 `soundmixer-lab.workers.dev`；正式品牌域名仍待绑定。
 - 微信支付和支付宝尚未配置真实商户资料，授权 Worker 不能生产下单。
 - 真实手机到 Windows 的完整 10 次测量验收；本地双浏览器已验证信令和 DataChannel。
 - Equalizer APO 自动安装和安装器集成。
