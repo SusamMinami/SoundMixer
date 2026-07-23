@@ -19,7 +19,7 @@ Tauri 2 + Vue 3 桌面端音响校准工具。Windows 端已接通真实扫频�
 
 ## 当前能力
 
-- Windows CPAL 输出设备枚举及左右声道 5 秒 ESS 扫频。
+- Windows MMDevice endpoint GUID + CPAL 输出设备枚举及左右声道 5 秒 ESS 扫频。
 - 五个位置、左右声道独立录音，共 10 次测量。
 - HTTPS 手机网页 + WebRTC DataChannel 点对点 PCM。
 - Cloudflare Worker + Durable Object 一次性信令，云端不转发音频。
@@ -29,7 +29,7 @@ Tauri 2 + Vue 3 桌面端音响校准工具。Windows 端已接通真实扫频�
   - 低延迟 PEQ：只应用 Biquad，不与全量 FIR 重复叠加。
 - 300 Hz 以下较强校正，300–600 Hz 平滑过渡，高频限制校正。
 - 单频提升上限 `+6 dB`，总预衰减限制在 `-3` 至 `-6 dB`。
-- Equalizer APO 托管 Include、左右 FIR WAV、PEQ、配置备份及等响度 A/B。
+- Equalizer APO endpoint 启用检测、设备限定配置、左右 FIR WAV、PEQ、配置备份及等响度 A/B。
 - Windows NSIS 安装包构建。
 
 ## 项目结构
@@ -47,6 +47,7 @@ cloudflare/auth/             账户、离线许可证、微信/支付宝支付
 mobile-app/                  Flutter App 源码骨架
 docs/AI_HANDOFF.md           当前工程状态和后续任务
 docs/MACOS_PRODUCT_TECH_DESIGN.md
+docs/WINDOWS_DESKTOP_ROADMAP.md
 scripts/cargo-local.ps1      当前 Windows 机器的隔离 Rust 构建
 scripts/tauri-local.ps1      当前 Windows 机器的安装包构建
 ```
@@ -123,7 +124,7 @@ $env:TUNING_EXPERT_MOBILE_URL = 'https://your-worker.workers.dev'
 - Cloudflare 生产部署和真实域名绑定。本机 Wrangler 未登录。
 - 微信支付和支付宝尚未配置真实商户资料，授权 Worker 不能生产下单。
 - 真实手机到 Windows 的完整 10 次测量验收；本地双浏览器已验证信令和 DataChannel。
-- Equalizer APO 目标设备启用检测、自动安装和安装器捆绑。
+- Equalizer APO 自动安装和安装器集成。
 - 配置数据库、稳定设备 UID 绑定、历史测量及自动切换。
 - USB 测量麦和 `.cal` 文件。
 - 手机直连蓝牙音响的手机端扫频与时钟同步。

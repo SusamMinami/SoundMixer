@@ -9,17 +9,12 @@ use tokio::sync::Mutex;
 const LICENSE_FILE_NAME: &str = "license.json";
 const PRODUCT_ID: &str = "desktop_pro";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AccountPlan {
+    #[default]
     Free,
     Pro,
-}
-
-impl Default for AccountPlan {
-    fn default() -> Self {
-        Self::Free
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

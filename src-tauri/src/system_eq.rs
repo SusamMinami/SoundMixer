@@ -1,11 +1,19 @@
+use crate::audio_output::{equalizer_apo_enabled, output_device_name};
 use async_trait::async_trait;
 use dsp_core::{BiquadFilter, MixedPhaseFir};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "windows")]
+use winreg::{
+    enums::{HKEY_LOCAL_MACHINE, KEY_READ},
+    RegKey,
+};
+
 #[derive(Debug, Clone)]
 pub struct EqProfile {
     pub name: String,
+    pub output_device_id: Option<String>,
     pub preamp_db: f32,
     pub peq_filters: Vec<BiquadFilter>,
     pub fir_channels: Vec<MixedPhaseFir>,
@@ -17,12 +25,16 @@ pub struct EqBackendStatus {
     pub installed: bool,
     pub configured: bool,
     pub enabled: bool,
+    pub selected_device_id: Option<String>,
+    pub selected_device_name: Option<String>,
+    pub device_apo_enabled: Option<bool>,
+    pub root_include_registered: bool,
     pub message: String,
 }
 
 #[async_trait]
 pub trait SystemEqBackend: Send + Sync {
-    async fn status(&self) -> EqBackendStatus;
+    async fn status(&self, output_device_id: Option<&str>) -> EqBackendStatus;
     async fn apply(&self, profile: &EqProfile) -> Result<(), String>;
     async fn set_enabled(&self, enabled: bool) -> Result<(), String>;
 }
@@ -42,10 +54,32 @@ pub fn create_system_eq_backend(app_data_dir: PathBuf) -> Box<dyn SystemEqBacken
     }
 }
 
+pub fn open_equalizer_apo_device_selector() -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let config_dir =
+            find_equalizer_apo_config_dir().ok_or_else(|| "未检测到 Equalizer APO".to_string())?;
+        let executable = config_dir
+            .parent()
+            .map(|directory| directory.join("DeviceSelector.exe"))
+            .filter(|path| path.is_file())
+            .ok_or_else(|| "未找到 Equalizer APO Device Selector".to_string())?;
+        std::process::Command::new(executable)
+            .spawn()
+            .map_err(|error| format!("无法打开 Equalizer APO Device Selector: {error}"))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Device Selector 仅适用于 Windows".to_string())
+    }
+}
+
 #[cfg(target_os = "windows")]
 struct EqualizerApoBackend {
     config_dir: Option<PathBuf>,
     state_dir: PathBuf,
+    require_device_binding: bool,
 }
 
 #[cfg(target_os = "windows")]
@@ -54,6 +88,7 @@ impl EqualizerApoBackend {
         Self {
             config_dir: find_equalizer_apo_config_dir(),
             state_dir,
+            require_device_binding: true,
         }
     }
 
@@ -71,24 +106,61 @@ impl EqualizerApoBackend {
 #[cfg(target_os = "windows")]
 #[async_trait]
 impl SystemEqBackend for EqualizerApoBackend {
-    async fn status(&self) -> EqBackendStatus {
+    async fn status(&self, output_device_id: Option<&str>) -> EqBackendStatus {
         let installed = self.config_dir.is_some();
-        let configured = self.saved_profile_path().is_file();
-        let enabled = self
-            .include_path()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .map(|content| content.contains("# TUNING_EXPERT_ENABLED"))
+        let root_include_registered = self
+            .config_dir
+            .as_deref()
+            .map(root_include_registered)
             .unwrap_or(false);
+        let saved_profile = std::fs::read_to_string(self.saved_profile_path()).ok();
+        let managed_profile = self
+            .include_path()
+            .and_then(|path| std::fs::read_to_string(path).ok());
+        let configured = saved_profile
+            .as_deref()
+            .map(|content| config_targets_device(content, output_device_id))
+            .unwrap_or(false)
+            && self
+                .include_path()
+                .map(|path| path.is_file())
+                .unwrap_or(false)
+            && root_include_registered;
+        let enabled = managed_profile
+            .as_deref()
+            .map(|content| {
+                content.contains("# TUNING_EXPERT_ENABLED")
+                    && config_targets_device(content, output_device_id)
+            })
+            .unwrap_or(false);
+        let selected_device_id = output_device_id.map(str::to_string);
+        let selected_device_name = output_device_id.and_then(output_device_name);
+        let device_apo_enabled = output_device_id.and_then(equalizer_apo_enabled);
+        let message = if !installed {
+            "未检测到 Equalizer APO，请先完成安装".to_string()
+        } else {
+            match device_apo_enabled {
+                Some(true) => "Equalizer APO 已为所选输出设备启用".to_string(),
+                Some(false) => {
+                    "所选输出设备尚未启用 Equalizer APO，请先在 Device Selector 中启用并重启电脑"
+                        .to_string()
+                }
+                None if output_device_id.is_some() => {
+                    "无法确认所选输出设备的 Equalizer APO 状态，请重新选择设备".to_string()
+                }
+                None => "Equalizer APO 已安装，请选择输出设备".to_string(),
+            }
+        };
         EqBackendStatus {
             backend: "equalizer-apo".to_string(),
             installed,
             configured,
             enabled,
-            message: if installed {
-                "Equalizer APO 已就绪".to_string()
-            } else {
-                "未检测到 Equalizer APO，请先完成安装并为输出设备启用 APO".to_string()
-            },
+            selected_device_id,
+            selected_device_name,
+            device_apo_enabled,
+            root_include_registered,
+            message,
         }
     }
 
@@ -97,6 +169,16 @@ impl SystemEqBackend for EqualizerApoBackend {
             .config_dir
             .as_ref()
             .ok_or_else(|| "未检测到 Equalizer APO".to_string())?;
+        if let Some(device_id) = profile.output_device_id.as_deref() {
+            match equalizer_apo_enabled(device_id) {
+                Some(true) => {}
+                Some(false) => return Err(
+                    "所选输出设备尚未启用 Equalizer APO，请先在 Device Selector 中启用并重启电脑"
+                        .to_string(),
+                ),
+                None => return Err("无法确认所选输出设备，请返回并重新选择".to_string()),
+            }
+        }
         std::fs::create_dir_all(&self.state_dir)
             .map_err(|error| format!("无法创建配置目录: {error}"))?;
         let fir_dir = config_dir.join("tuning-expert");
@@ -106,8 +188,11 @@ impl SystemEqBackend for EqualizerApoBackend {
             "# Tuning Expert managed configuration".to_string(),
             "# TUNING_EXPERT_ENABLED".to_string(),
             format!("# Profile: {}", profile.name.replace(['\r', '\n'], " ")),
-            format!("Preamp: {:.1} dB", profile.preamp_db),
         ];
+        if let Some(device_id) = profile.output_device_id.as_deref() {
+            lines.push(format!("Device: {device_id}"));
+        }
+        lines.push(format!("Preamp: {:.1} dB", profile.preamp_db));
         for (index, fir) in profile.fir_channels.iter().enumerate() {
             let wav_path = fir_dir.join(format!("correction-ch{}.wav", index + 1));
             write_float_wav(&wav_path, fir)?;
@@ -141,22 +226,33 @@ impl SystemEqBackend for EqualizerApoBackend {
         let managed = self
             .include_path()
             .ok_or_else(|| "未检测到 Equalizer APO".to_string())?;
+        let saved = std::fs::read_to_string(self.saved_profile_path())
+            .map_err(|_| "没有可恢复的校正配置，请重新应用".to_string())?;
         if enabled {
-            let saved = std::fs::read_to_string(self.saved_profile_path())
-                .map_err(|_| "没有可恢复的校正配置，请重新应用".to_string())?;
+            if self.require_device_binding {
+                let device_id = config_device_id(&saved)
+                    .ok_or_else(|| "旧版校正未绑定输出设备，请重新测量并应用".to_string())?;
+                if equalizer_apo_enabled(device_id) != Some(true) {
+                    return Err(
+                        "校正绑定的输出设备当前未启用 Equalizer APO，请重新检查设备".to_string()
+                    );
+                }
+            }
             std::fs::write(managed, saved).map_err(|error| format!("无法启用校正: {error}"))?;
         } else {
-            let saved = std::fs::read_to_string(self.saved_profile_path())
-                .map_err(|_| "没有可旁路的校正配置".to_string())?;
             let preamp = saved
                 .lines()
                 .find(|line| line.starts_with("Preamp:"))
                 .unwrap_or("Preamp: -3 dB");
-            std::fs::write(
-                managed,
-                format!("# Tuning Expert level-matched bypass\r\n{preamp}\r\n"),
-            )
-            .map_err(|error| format!("无法旁路校正: {error}"))?;
+            let device = saved.lines().find(|line| line.starts_with("Device:"));
+            let mut bypass = "# Tuning Expert level-matched bypass\r\n".to_string();
+            if let Some(device) = device {
+                bypass.push_str(device);
+                bypass.push_str("\r\n");
+            }
+            bypass.push_str(preamp);
+            bypass.push_str("\r\n");
+            std::fs::write(managed, bypass).map_err(|error| format!("无法旁路校正: {error}"))?;
         }
         Ok(())
     }
@@ -164,12 +260,18 @@ impl SystemEqBackend for EqualizerApoBackend {
 
 #[cfg(target_os = "windows")]
 fn find_equalizer_apo_config_dir() -> Option<PathBuf> {
-    [
-        PathBuf::from(r"C:\Program Files\EqualizerAPO\config"),
-        PathBuf::from(r"C:\Program Files (x86)\EqualizerAPO\config"),
-    ]
-    .into_iter()
-    .find(|path| path.is_dir())
+    let registry_path = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey_with_flags(r"SOFTWARE\EqualizerAPO", KEY_READ)
+        .ok()
+        .and_then(|key| key.get_value::<String, _>("ConfigPath").ok())
+        .map(PathBuf::from);
+    registry_path
+        .into_iter()
+        .chain([
+            PathBuf::from(r"C:\Program Files\EqualizerAPO\config"),
+            PathBuf::from(r"C:\Program Files (x86)\EqualizerAPO\config"),
+        ])
+        .find(|path| path.is_dir())
 }
 
 #[cfg(target_os = "windows")]
@@ -177,7 +279,10 @@ fn ensure_root_include(config_dir: &Path) -> Result<(), String> {
     let root = config_dir.join("config.txt");
     let include_line = "Include: tuning-expert.txt";
     let existing = std::fs::read_to_string(&root).unwrap_or_default();
-    if !existing.lines().any(|line| line.trim() == include_line) {
+    if !existing
+        .lines()
+        .any(|line| line.trim().eq_ignore_ascii_case(include_line))
+    {
         let backup = config_dir.join("config.tuning-expert.backup.txt");
         if root.exists() && !backup.exists() {
             std::fs::copy(&root, &backup)
@@ -192,6 +297,46 @@ fn ensure_root_include(config_dir: &Path) -> Result<(), String> {
         std::fs::write(root, updated).map_err(|error| format!("无法注册托管配置: {error}"))?;
     }
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn root_include_registered(config_dir: &Path) -> bool {
+    std::fs::read_to_string(config_dir.join("config.txt"))
+        .map(|content| {
+            content.lines().any(|line| {
+                line.trim()
+                    .eq_ignore_ascii_case("Include: tuning-expert.txt")
+            })
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+fn config_targets_device(config: &str, output_device_id: Option<&str>) -> bool {
+    let Some(output_device_id) = output_device_id else {
+        return true;
+    };
+    config.lines().any(|line| {
+        line.split_once(':')
+            .filter(|(command, _)| command.trim().eq_ignore_ascii_case("Device"))
+            .map(|(_, value)| {
+                value
+                    .split(';')
+                    .any(|pattern| pattern.trim().eq_ignore_ascii_case(output_device_id))
+            })
+            .unwrap_or(false)
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn config_device_id(config: &str) -> Option<&str> {
+    config.lines().find_map(|line| {
+        line.split_once(':')
+            .filter(|(command, _)| command.trim().eq_ignore_ascii_case("Device"))
+            .and_then(|(_, value)| value.split(';').next())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    })
 }
 
 #[cfg(target_os = "windows")]
@@ -231,12 +376,16 @@ impl MacProcessTapBackend {
 #[cfg(target_os = "macos")]
 #[async_trait]
 impl SystemEqBackend for MacProcessTapBackend {
-    async fn status(&self) -> EqBackendStatus {
+    async fn status(&self, output_device_id: Option<&str>) -> EqBackendStatus {
         EqBackendStatus {
             backend: "core-audio-process-tap".to_string(),
             installed: true,
             configured: false,
             enabled: false,
+            selected_device_id: output_device_id.map(str::to_string),
+            selected_device_name: None,
+            device_apo_enabled: None,
+            root_include_registered: false,
             message: "Core Audio Process Tap 接口已预留，需在 macOS 14.2+ 构建验证".to_string(),
         }
     }
@@ -256,12 +405,16 @@ struct UnsupportedBackend;
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 #[async_trait]
 impl SystemEqBackend for UnsupportedBackend {
-    async fn status(&self) -> EqBackendStatus {
+    async fn status(&self, output_device_id: Option<&str>) -> EqBackendStatus {
         EqBackendStatus {
             backend: "unsupported".to_string(),
             installed: false,
             configured: false,
             enabled: false,
+            selected_device_id: output_device_id.map(str::to_string),
+            selected_device_name: None,
+            device_apo_enabled: None,
+            root_include_registered: false,
             message: "当前平台不支持系统级 EQ".to_string(),
         }
     }
@@ -289,6 +442,7 @@ mod tests {
         let backend = EqualizerApoBackend {
             config_dir: Some(config_dir.clone()),
             state_dir,
+            require_device_binding: false,
         };
         let fir = MixedPhaseFir {
             taps: vec![1.0],
@@ -300,6 +454,7 @@ mod tests {
         };
         let profile = EqProfile {
             name: "test".to_string(),
+            output_device_id: None,
             preamp_db: -3.0,
             peq_filters: Vec::new(),
             fir_channels: vec![fir.clone(), fir],
@@ -319,12 +474,26 @@ mod tests {
         let bypass = std::fs::read_to_string(config_dir.join("tuning-expert.txt")).unwrap();
         assert!(bypass.contains("Preamp: -3.0 dB"));
         assert!(!bypass.contains("# TUNING_EXPERT_ENABLED"));
-        let bypass_status = backend.status().await;
+        let bypass_status = backend.status(None).await;
         assert!(bypass_status.configured);
         assert!(!bypass_status.enabled);
 
         backend.set_enabled(true).await.unwrap();
-        assert!(backend.status().await.enabled);
+        assert!(backend.status(None).await.enabled);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn managed_config_is_scoped_to_selected_endpoint_bits_ut() {
+        let config = "Device: {11111111-1111-1111-1111-111111111111}\r\nPreamp: -3.0 dB\r\n";
+
+        assert!(config_targets_device(
+            config,
+            Some("{11111111-1111-1111-1111-111111111111}")
+        ));
+        assert!(!config_targets_device(
+            config,
+            Some("{22222222-2222-2222-2222-222222222222}")
+        ));
     }
 }

@@ -25,6 +25,27 @@
         <div><strong>{{ calibrationResult.fir_channels.length ? `${calibrationResult.fir_channels[0].pre_delay_ms.toFixed(0)} ms` : '低延迟' }}</strong><span>附加预延迟</span></div>
       </div>
 
+      <div
+        v-if="isPro && eqStatus?.device_apo_enabled !== true"
+        class="apo-warning"
+      >
+        <div>
+          <strong>Windows 系统 EQ 尚未就绪</strong>
+          <span>{{ eqStatus?.message || '正在检查所选输出设备' }}</span>
+        </div>
+        <button
+          v-if="eqStatus?.installed"
+          class="btn btn-secondary"
+          :disabled="busy"
+          @click="openSelector"
+        >
+          打开 Device Selector
+        </button>
+        <button class="btn btn-secondary" :disabled="busy" @click="refreshEqStatus">
+          重新检查
+        </button>
+      </div>
+
       <div class="actions">
         <button class="btn btn-secondary" @click="back">返回微调</button>
         <button
@@ -45,7 +66,7 @@
         <button
           v-else
           class="btn btn-primary"
-          :disabled="busy || !eqStatus?.installed"
+          :disabled="busy || eqStatus?.device_apo_enabled !== true"
           @click="apply"
         >
           {{ busy ? '正在应用…' : '应用到系统' }}
@@ -62,11 +83,13 @@ import { useRouter } from 'vue-router'
 import {
   applyCorrection,
   getEqStatus,
+  openApoDeviceSelector,
   setCorrectionEnabled,
   type EqBackendStatus,
 } from '../services/backend'
 import {
   calibrationResult,
+  config,
   correctionEnabled,
 } from '../stores/tuning'
 import { isPro } from '../stores/account'
@@ -82,10 +105,38 @@ async function apply() {
   busy.value = true
   errorMessage.value = ''
   try {
-    await applyCorrection('当前音响')
+    await applyCorrection('当前音响', config.outputDeviceId)
     correctionEnabled.value = true
     applied.value = true
-    eqStatus.value = await getEqStatus()
+    eqStatus.value = await getEqStatus(config.outputDeviceId)
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function refreshEqStatus() {
+  busy.value = true
+  errorMessage.value = ''
+  try {
+    eqStatus.value = await getEqStatus(config.outputDeviceId)
+    correctionEnabled.value = eqStatus.value.enabled
+      && eqStatus.value.device_apo_enabled === true
+    applied.value = eqStatus.value.configured
+      && eqStatus.value.device_apo_enabled === true
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function openSelector() {
+  busy.value = true
+  errorMessage.value = ''
+  try {
+    await openApoDeviceSelector()
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : String(error)
   } finally {
@@ -153,9 +204,11 @@ onMounted(async () => {
     return
   }
   try {
-    eqStatus.value = await getEqStatus()
+    eqStatus.value = await getEqStatus(config.outputDeviceId)
     correctionEnabled.value = eqStatus.value.enabled
+      && eqStatus.value.device_apo_enabled === true
     applied.value = eqStatus.value.configured
+      && eqStatus.value.device_apo_enabled === true
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : String(error)
   }
@@ -184,6 +237,11 @@ canvas { width: 100%; height: auto; border-radius: 12px; background: #fafafc; }
 .metrics strong, .metrics span { display: block; }
 .metrics strong { color: #1d1d1f; font-size: 20px; }
 .metrics span { margin-top: 4px; color: #6e6e73; font-size: 12px; }
+.apo-warning { display: flex; align-items: center; gap: 9px; margin-top: 16px; padding: 13px; border-radius: 11px; background: #fff7e8; color: #7a5200; }
+.apo-warning div { flex: 1; }
+.apo-warning strong, .apo-warning span { display: block; }
+.apo-warning span { margin-top: 3px; font-size: 12px; line-height: 1.45; }
+.apo-warning .btn { padding: 8px 11px; white-space: nowrap; }
 .actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; }
 .error { margin-top: 14px; color: #b42318; text-align: right; }
 </style>

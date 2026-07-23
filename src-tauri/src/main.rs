@@ -11,7 +11,10 @@ use calibration::{CalibrationRequest, CalibrationResult, CalibrationSession};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;
-use system_eq::{create_system_eq_backend, EqBackendStatus, EqProfile, SystemEqBackend};
+use system_eq::{
+    create_system_eq_backend, open_equalizer_apo_device_selector, EqBackendStatus, EqProfile,
+    SystemEqBackend,
+};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, State};
@@ -181,16 +184,22 @@ async fn generate_correction(
 }
 
 #[tauri::command]
-async fn get_eq_status(state: State<'_, Arc<AppState>>) -> Result<EqBackendStatus, String> {
-    Ok(state.eq_backend.status().await)
+async fn get_eq_status(
+    state: State<'_, Arc<AppState>>,
+    output_device_id: Option<String>,
+) -> Result<EqBackendStatus, String> {
+    Ok(state.eq_backend.status(output_device_id.as_deref()).await)
 }
 
 #[tauri::command]
 async fn apply_correction(
     state: State<'_, Arc<AppState>>,
     profile_name: String,
+    output_device_id: Option<String>,
 ) -> Result<(), String> {
     state.auth.require_pro().await?;
+    let output_device_id =
+        output_device_id.ok_or_else(|| "请先选择要应用校正的输出设备".to_string())?;
     let guard = state.correction.lock().await;
     let correction = guard
         .as_ref()
@@ -199,6 +208,7 @@ async fn apply_correction(
         .eq_backend
         .apply(&EqProfile {
             name: profile_name,
+            output_device_id: Some(output_device_id),
             preamp_db: correction.preamp_db,
             peq_filters: correction.filters.clone(),
             fir_channels: correction.fir_channels.clone(),
@@ -213,6 +223,12 @@ async fn set_correction_enabled(
 ) -> Result<(), String> {
     state.auth.require_pro().await?;
     state.eq_backend.set_enabled(enabled).await
+}
+
+#[tauri::command]
+async fn open_apo_device_selector(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    state.auth.require_authenticated().await?;
+    open_equalizer_apo_device_selector()
 }
 
 fn create_tray(app: &tauri::App) -> tauri::Result<()> {
@@ -309,6 +325,7 @@ fn main() {
             get_eq_status,
             apply_correction,
             set_correction_enabled,
+            open_apo_device_selector,
         ])
         .run(tauri::generate_context!())
         .expect("无法启动调音专家");

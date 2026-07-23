@@ -1,6 +1,6 @@
 # AI Handoff：调音专家
 
-> 最后更新：2026-07-22
+> 最后更新：2026-07-23
 >
 > 当前平台：Windows 开发与构建
 >
@@ -36,7 +36,9 @@
 - Vue 生产构建已修复，状态迁移到 `src/stores/tuning.ts`。
 - Tauri 2 托盘 API、命令和受限 CSP 已接通。
 - CPAL 枚举 Windows 输出设备，UI 选择结果会传入每次扫频。
+- Windows 输出设备使用 MMDevice endpoint GUID 稳定标识，并显示采样率、声道数和 APO 状态。
 - 桌面生成 5 秒、20 Hz–20 kHz ESS，并分别播放左右声道。
+- 输出设备断开、流错误或超时会终止扫频，不再无限等待。
 - 五个空间位置，每点左右独立测量，共 10 个后端记录。
 - 手机 PCM 与桌面命令经有序 WebRTC DataChannel 传输。
 - 停止录音使用确认握手：手机先刷新 AudioWorklet 尾帧，再发送 `measurement-stopped`，防止左右串音。
@@ -99,6 +101,9 @@ Python `dsp/` 保留为算法参考和交叉验证，不打包进桌面应用。
 `src-tauri/src/system_eq.rs` 已实现：
 
 - 检测 `C:\Program Files\EqualizerAPO\config`。
+- 优先从注册表读取自定义 `ConfigPath`。
+- 检查所选活动 endpoint 是否已启用 APO；未启用时后端拒绝应用。
+- 配置使用 `Device: {endpoint-guid}`，只作用于测量时选择的输出设备。
 - 写入独立 `tuning-expert.txt`，根 `config.txt` 只追加：
 
 ```text
@@ -110,7 +115,9 @@ Include: tuning-expert.txt
 - FIR 为 32-bit float mono WAV，相对路径位于 `tuning-expert/`。
 - PEQ 使用 APO `PK` 指令。
 - A/B 旁路保留相同 Preamp，减少“更响更好”的偏差。
+- A/B 旁路同时保留 endpoint 范围，避免影响其他 APO 设备。
 - 区分 `configured` 和 `enabled`，旁路后可直接切回 B。
+- UI 可直接打开 Equalizer APO Device Selector。
 
 本机已检测到 Equalizer APO，原配置为 `Include: peace.txt`。自动测试只使用临时目录，没有覆盖真实 APO 配置。
 
@@ -127,10 +134,10 @@ src-tauri/target/release/bundle/nsis/调音专家_0.1.0_x64-setup.exe
 
 ```text
 tuning-expert.exe
-E8FAF2B0DF75D813147ADAAC3FD84BE7864222D2F604F8EC2FD82D94D0AE2704
+63DD20247AB8AB4710A80AB00FAF424821DB7FAF885E3E2E9AB2E7AC3F685F47
 
 调音专家_0.1.0_x64-setup.exe
-57716A1B383899C9830C1A7CC4233F83031816194DD67F4B4F54AA4E56E325B3
+8E7C5AE36ED98D5E18CC88A9935AD0EF043D5F93DF703BCE5651A2D4E823D13F
 ```
 
 该构建未写入生产授权服务地址和许可证公钥，只用于验证当前源码可完成 release/NSIS 打包。生产发布前必须配置授权环境变量后重新构建并重算哈希。
@@ -218,9 +225,10 @@ create_measurement_session
 play_measurement_sweep(channel, deviceId)
 submit_measurement_recording(point, sampleRate, samples)
 generate_correction(request)
-get_eq_status
-apply_correction(profileName)
+get_eq_status(outputDeviceId)
+apply_correction(profileName, outputDeviceId)
 set_correction_enabled(enabled)
+open_apo_device_selector
 ```
 
 测量 key：
@@ -237,7 +245,7 @@ set_correction_enabled(enabled)
 ```text
 Python DSP              5 passed
 Rust dsp-core           5 passed
-Tauri backend           7 passed
+Tauri backend           9 passed
 Vue typecheck/build     passed, Vite 8.1.5
 Auth Worker check       passed
 Signaling Worker check  passed
@@ -245,6 +253,7 @@ Root npm audit          0 vulnerabilities
 Auth npm audit          0 vulnerabilities
 Signaling npm audit     0 vulnerabilities
 Rust format check       passed
+Rust Clippy             passed
 git diff --check        passed
 NSIS build              generated successfully
 Local WebRTC signaling  DataChannel connected
@@ -288,12 +297,11 @@ Windows SDK NuGet 内容位于忽略目录 `.tooling/windows-sdk`。不要再放
 5. 需要一台真实手机完成 10 次测量，检查 PCM、采样率、声道、尾响和重测。
 6. 需要在真实音响上应用 APO，验证左右 FIR、自动重载、无削波和 A/B 响度差。
 7. macOS `MacProcessTapBackend` 仍是接口占位，不能应用校正。
+8. 本机当前活动的 `AB13X USB Audio` 与 `Realtek(R) Audio` endpoint 均未启用 APO，已能被新诊断正确识别，仍需启用并重启后验收。
 
 ### P1
 
-- APO 只检测安装目录，尚未检测所选 Windows endpoint 是否已启用 APO。
 - Equalizer APO 安装器未捆绑。
-- 输出设备当前以 CPAL 名称匹配，不是稳定设备 UID。
 - 专业版当前只保存 APO 活跃配置，没有多命名 profile 数据库、历史测量和设备自动绑定。
 - 未实现验证测量和 true peak。
 - USB 麦克风、`.cal`、2.1 独立低音炮和采样率漂移估计未完成。

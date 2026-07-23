@@ -42,6 +42,10 @@ export interface AudioOutputDevice {
   id: string
   name: string
   is_default: boolean
+  sample_rate: number
+  channels: number
+  endpoint_id: string | null
+  apo_enabled: boolean | null
 }
 
 export interface MeasurementResult {
@@ -87,6 +91,10 @@ export interface EqBackendStatus {
   installed: boolean
   configured: boolean
   enabled: boolean
+  selected_device_id: string | null
+  selected_device_name: string | null
+  device_apo_enabled: boolean | null
+  root_include_registered: boolean
   message: string
 }
 
@@ -173,16 +181,25 @@ export function generateCorrection(
   return requireTauri<CalibrationResult>('generate_correction', { request })
 }
 
-export function getEqStatus(): Promise<EqBackendStatus> {
-  return requireTauri<EqBackendStatus>('get_eq_status')
+export function getEqStatus(
+  outputDeviceId: string | null,
+): Promise<EqBackendStatus> {
+  return requireTauri<EqBackendStatus>('get_eq_status', { outputDeviceId })
 }
 
-export function applyCorrection(profileName: string): Promise<void> {
-  return requireTauri<void>('apply_correction', { profileName })
+export function applyCorrection(
+  profileName: string,
+  outputDeviceId: string | null,
+): Promise<void> {
+  return requireTauri<void>('apply_correction', { profileName, outputDeviceId })
 }
 
 export function setCorrectionEnabled(enabled: boolean): Promise<void> {
   return requireTauri<void>('set_correction_enabled', { enabled })
+}
+
+export function openApoDeviceSelector(): Promise<void> {
+  return requireTauri<void>('open_apo_device_selector')
 }
 
 function requireTauri<T>(

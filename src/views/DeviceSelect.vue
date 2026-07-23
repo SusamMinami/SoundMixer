@@ -27,9 +27,38 @@
           <label for="outputDevice">Windows 扫频输出设备</label>
           <select id="outputDevice" v-model="config.outputDeviceId">
             <option v-for="device in outputDevices" :key="device.id" :value="device.id">
-              {{ device.name }}{{ device.is_default ? '（系统默认）' : '' }}
+              {{ device.name }}{{ device.is_default ? '（系统默认）' : '' }} · {{ formatSampleRate(device.sample_rate) }}
             </option>
           </select>
+          <div
+            v-if="selectedOutputDevice"
+            class="device-status"
+            :class="{
+              ready: selectedOutputDevice.apo_enabled === true,
+              warning: selectedOutputDevice.apo_enabled === false,
+            }"
+          >
+            <strong>
+              {{ selectedOutputDevice.channels }} 声道 · {{ formatSampleRate(selectedOutputDevice.sample_rate) }}
+            </strong>
+            <span v-if="selectedOutputDevice.apo_enabled === true">
+              Equalizer APO 已为此设备启用
+            </span>
+            <span v-else-if="selectedOutputDevice.apo_enabled === false">
+              可完成测量与预览；应用到系统前需在 Equalizer APO Device Selector 中启用此设备并重启电脑
+            </span>
+            <span v-else>
+              暂时无法确认此设备的 Equalizer APO 状态
+            </span>
+            <button
+              v-if="selectedOutputDevice.apo_enabled === false"
+              type="button"
+              :disabled="openingSelector"
+              @click="openDeviceSelector"
+            >
+              {{ openingSelector ? '正在打开…' : '打开 Device Selector' }}
+            </button>
+          </div>
           <p v-if="deviceError" class="error">{{ deviceError }}</p>
         </div>
         <p v-else class="error">
@@ -77,6 +106,7 @@ import { useRouter } from 'vue-router'
 import WizardLayout from '../components/WizardLayout.vue'
 import {
   getOutputDevices,
+  openApoDeviceSelector,
   type AudioOutputDevice,
 } from '../services/backend'
 import { config, type DeviceType } from '../stores/tuning'
@@ -100,6 +130,10 @@ const deviceTypes: DeviceOption[] = [
 const selectedType = ref<DeviceType | null>(config.deviceType)
 const outputDevices = ref<AudioOutputDevice[]>([])
 const deviceError = ref('')
+const openingSelector = ref(false)
+const selectedOutputDevice = computed(
+  () => outputDevices.value.find((device) => device.id === config.outputDeviceId) ?? null,
+)
 const canProceed = computed(
   () => !!selectedType.value
     && selectedType.value !== 'bluetooth-phone'
@@ -108,6 +142,24 @@ const canProceed = computed(
 
 function selectDevice(device: DeviceOption) {
   selectedType.value = device.id
+}
+
+function formatSampleRate(sampleRate: number) {
+  return sampleRate % 1000 === 0
+    ? `${sampleRate / 1000} kHz`
+    : `${(sampleRate / 1000).toFixed(1)} kHz`
+}
+
+async function openDeviceSelector() {
+  openingSelector.value = true
+  deviceError.value = ''
+  try {
+    await openApoDeviceSelector()
+  } catch (error) {
+    deviceError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    openingSelector.value = false
+  }
 }
 
 onMounted(async () => {
@@ -193,6 +245,12 @@ const back = () => {
 .output-device { display: grid; gap: 8px; margin-bottom: 20px; padding-bottom: 20px; border-bottom: 1px solid #ececf0; }
 .output-device label { color: #1d1d1f; font-size: 14px; font-weight: 600; }
 .output-device select { width: 100%; padding: 9px 10px; border: 1px solid #d2d2d7; border-radius: 8px; background: #fff; color: #1d1d1f; }
+.device-status { display: grid; gap: 4px; padding: 10px 12px; border-radius: 9px; background: #f5f5f7; color: #6e6e73; font-size: 12px; line-height: 1.45; }
+.device-status strong { color: #1d1d1f; font-size: 13px; }
+.device-status.ready { background: #edf8f0; color: #187a31; }
+.device-status.warning { background: #fff7e8; color: #9a6700; }
+.device-status button { justify-self: start; margin-top: 4px; padding: 6px 9px; border: 1px solid #d6b45f; border-radius: 7px; background: #fff; color: #7a5200; cursor: pointer; }
+.device-status button:disabled { cursor: default; opacity: .6; }
 .error { margin: 0; color: #b42318; font-size: 13px; line-height: 1.5; }
 
 .checkbox-item {

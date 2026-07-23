@@ -55,8 +55,15 @@ impl CalibrationSession {
         sample_rate: u32,
         samples: Vec<f32>,
     ) -> Result<MeasurementResult, String> {
-        if sample_rate == 0 {
-            return Err("录音采样率无效".to_string());
+        if !(8_000..=192_000).contains(&sample_rate) {
+            return Err("录音采样率必须在 8 kHz 至 192 kHz 之间".to_string());
+        }
+        let maximum_samples = sample_rate as usize * 15;
+        if samples.len() > maximum_samples {
+            return Err("单次录音超过 15 秒限制".to_string());
+        }
+        if samples.iter().any(|sample| !sample.is_finite()) {
+            return Err("录音包含无效采样值".to_string());
         }
         let normalized = if sample_rate == self.sweep.sample_rate {
             samples
@@ -338,5 +345,18 @@ mod tests {
             .unwrap_err();
 
         assert!(error.contains("缺少记录"));
+    }
+
+    #[test]
+    fn recording_rejects_invalid_sample_rate_and_non_finite_values_bits_ut() {
+        let mut session = test_session();
+
+        let sample_rate_error = session.add_recording(1, 0, vec![0.0; 100]).unwrap_err();
+        assert!(sample_rate_error.contains("采样率"));
+
+        let invalid_sample_error = session
+            .add_recording(1, 8_000, vec![f32::NAN; 4_000])
+            .unwrap_err();
+        assert!(invalid_sample_error.contains("无效采样值"));
     }
 }
