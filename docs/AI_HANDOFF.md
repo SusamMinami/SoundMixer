@@ -46,6 +46,10 @@
 - 新增主听音位录音余量校准：播放 3 秒、峰值约 `-20 dBFS` 的双声道粉红噪声；当前通过阈值为 RMS `-36` 至 `-10 dBFS`、峰值低于 `-1 dBFS`、相对底噪至少 `10 dB`。
 - 摆位检查改为左右独立 ESS 测量；当前通过阈值为 200 Hz–4 kHz 平均电平差不超过 `3 dB`、归一化频响形状差不超过 `5.5 dB`。
 - `SpeakerLayout3D.vue` 使用 Three.js 程序化构建 2.0、2.1、5.1 音响布局；支持拖动视角、方位角/内倾角提示，以及在音量校准、摆位检查和正式扫频时高亮当前发声单元。
+- 音响选择页改为左侧紧凑类型列表、右侧空间布局模型；输出设备和附加功能在下方并排显示，减少 900×750 窗口中的纵向滚动。
+- 手机连接页的长配对 URL 改为多行换行，桌面卡片和手机网页均限制横向溢出，不再依赖底部滚动条。
+- USB 测量麦准备界面已接入 CPAL 输入设备枚举，以及 `.cal`、`.txt`、`.csv` 文件导入；Rust 解析器限制 2 MB/20000 点、校验频率与增益，并支持 REW 风格 `Sens Factor`。
+- 麦克风校准增益会按对数频率插值并加入测量响应；USB 实时 PCM 采集尚未接入，因此 USB 模式仍不会开放下一步。
 - 2.1 扫频会同时标记低音炮随左右声道分频联动；普通立体声输出仍不能单独控制或测量低音炮。
 - 5.1 只有在输出设备报告至少六个声道时开放；已实现 30 次采集、逐声道 PEQ/FIR 和 Equalizer APO 通道映射。设备实际声道顺序和 bass management 仍需实机验证。
 - `AcousticResultChart.vue` 提供频率响应和时间衰减双视图；瀑布图由主听音位保存的 0.5 秒脉冲响应计算 16 个时间切片，不使用随机或装饰数据。
@@ -220,6 +224,7 @@ src/views/Measure.vue                布局驱动的 2/6 声道采集编排
 src/services/appUpdater.ts           GitHub Releases 自动更新
 src-tauri/src/auth.rs                桌面账户与离线许可证
 src-tauri/src/audio_output.rs        CPAL 输出
+src-tauri/src/microphone.rs          CPAL 输入枚举与麦克风校准文件解析
 src-tauri/src/calibration.rs         环境噪声、10/30 次测量和逐声道校正
 src-tauri/src/system_eq.rs           平台 EQ 接口与 APO
 crates/dsp-core/src/measurement.rs   ESS 与反卷积
@@ -261,6 +266,8 @@ Float32 LE[sampleCount]
 ```text
 get_server_info
 get_output_devices
+get_input_devices
+import_microphone_calibration(fileName, contents)
 play_level_calibration_signal(deviceId)
 get_auth_status
 login
@@ -268,7 +275,7 @@ register
 logout
 create_payment_order
 check_payment_order
-create_measurement_session
+create_measurement_session(channelLayout, microphoneCalibration)
 submit_ambient_recording(sampleRate, samples)
 play_measurement_sweep(channel, deviceId)
 submit_measurement_recording(point, sampleRate, samples)
@@ -296,7 +303,7 @@ open_apo_device_selector
 ```text
 Python DSP              5 passed
 Rust dsp-core           6 passed
-Tauri backend macOS     10 passed
+Tauri backend macOS     13 passed
 Windows-only APO        2 tests (not run on Mac)
 Vue typecheck/build     passed, Vite 8.1.5
 Auth Worker check       passed
@@ -357,7 +364,7 @@ Windows SDK NuGet 内容位于忽略目录 `.tooling/windows-sdk`。不要再放
 - Equalizer APO 安装器未捆绑。
 - 专业版当前只保存 APO 活跃配置，没有多命名 profile 数据库、历史测量和设备自动绑定。
 - 未实现验证测量和 true peak。
-- USB 麦克风、`.cal`、2.1 独立低音炮和采样率漂移估计未完成。
+- USB 输入设备枚举和校准文件导入已完成；CPAL 实时输入流、USB 波形/采集编排、2.1 独立低音炮和采样率漂移估计未完成。
 - 5.1 六声道录音编排、各声道 FIR/PEQ 和 APO 映射已实现，但真实 HDMI/USB 输出的声道顺序、LFE bass management 和 30 次流程尚未验收。
 - Updater 客户端和 draft release 工作流已实现；尚未配置 GitHub Actions 的 Developer ID、公证、授权服务和 Updater 私钥 Secrets。
 - WebRTC 只有 STUN，没有 TURN；设计目标仍是同一局域网。

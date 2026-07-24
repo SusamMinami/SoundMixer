@@ -8,113 +8,121 @@
     @back="back"
   >
     <div class="device-select">
-      <div class="device-grid">
-        <button
-          v-for="device in deviceTypes" 
-          :key="device.id"
-          type="button"
-          class="device-card card"
-          :class="{ active: selectedType === device.id, unavailable: !device.measurable }"
-          @click="selectDevice(device)"
-        >
-          <div class="device-name">{{ device.name }}</div>
-          <div class="device-desc">{{ device.desc }}</div>
-          <small v-if="!device.measurable || device.id === '5.1'">
-            {{ device.unavailableReason }}
-          </small>
-        </button>
-      </div>
+      <div class="selection-overview">
+        <div class="device-grid" aria-label="音响类型">
+          <button
+            v-for="device in deviceTypes"
+            :key="device.id"
+            type="button"
+            class="device-card"
+            :class="{ active: selectedType === device.id, unavailable: !device.measurable }"
+            :title="[device.desc, device.unavailableReason].filter(Boolean).join(' · ')"
+            @click="selectDevice(device)"
+          >
+            <div class="device-name">{{ device.name }}</div>
+            <div class="device-desc">{{ device.desc }}</div>
+            <small v-if="!device.measurable || device.id === '5.1'">
+              {{ device.unavailableReason }}
+            </small>
+          </button>
+        </div>
 
-      <div v-if="selectedType" class="capabilities card">
         <SpeakerLayout3D
           class="layout-preview"
           :layout="selectedLayout"
           show-angles
           compact
         />
+      </div>
 
-        <div v-if="selectedType !== 'bluetooth-phone'" class="output-device">
-          <label for="outputDevice">扫频输出设备</label>
-          <select id="outputDevice" v-model="config.outputDeviceId">
-            <option v-for="device in outputDevices" :key="device.id" :value="device.id">
-              {{ device.name }}{{ device.is_default ? '（系统默认）' : '' }} · {{ formatSampleRate(device.sample_rate) }}
-            </option>
-          </select>
-          <div
-            v-if="selectedOutputDevice"
-            class="device-status"
-            :class="{
-              ready: selectedOutputDevice.apo_enabled === true,
-              warning: selectedOutputDevice.apo_enabled === false,
-            }"
-          >
-            <strong>
-              {{ selectedOutputDevice.channels }} 声道 · {{ formatSampleRate(selectedOutputDevice.sample_rate) }}
-            </strong>
-            <span v-if="selectedOutputDevice.apo_enabled === true">
-              Equalizer APO 已为此设备启用
-            </span>
-            <span v-else-if="selectedOutputDevice.apo_enabled === false">
-              可完成测量与预览；应用到系统前需在 Equalizer APO Device Selector 中启用此设备并重启电脑
-            </span>
-            <span v-else>
-              暂时无法确认此设备的 Equalizer APO 状态
-            </span>
-            <button
-              v-if="selectedOutputDevice.apo_enabled === false"
-              type="button"
-              :disabled="openingSelector"
-              @click="openDeviceSelector"
+      <div v-if="selectedType" class="capabilities card">
+        <div class="settings-grid">
+          <div class="output-settings">
+            <div v-if="selectedType !== 'bluetooth-phone'" class="output-device">
+              <label for="outputDevice">扫频输出设备</label>
+              <select id="outputDevice" v-model="config.outputDeviceId">
+                <option v-for="device in outputDevices" :key="device.id" :value="device.id">
+                  {{ device.name }}{{ device.is_default ? '（系统默认）' : '' }} · {{ formatSampleRate(device.sample_rate) }}
+                </option>
+              </select>
+              <div
+                v-if="selectedOutputDevice"
+                class="device-status"
+                :class="{
+                  ready: selectedOutputDevice.apo_enabled === true,
+                  warning: selectedOutputDevice.apo_enabled === false,
+                }"
+              >
+                <strong>
+                  {{ selectedOutputDevice.channels }} 声道 · {{ formatSampleRate(selectedOutputDevice.sample_rate) }}
+                </strong>
+                <span v-if="selectedOutputDevice.apo_enabled === true">
+                  Equalizer APO 已为此设备启用
+                </span>
+                <span v-else-if="selectedOutputDevice.apo_enabled === false">
+                  测量可用；应用前需在 Equalizer APO Device Selector 中启用此设备
+                </span>
+                <span v-else>
+                  暂时无法确认此设备的 Equalizer APO 状态
+                </span>
+                <button
+                  v-if="selectedOutputDevice.apo_enabled === false"
+                  type="button"
+                  :disabled="openingSelector"
+                  @click="openDeviceSelector"
+                >
+                  {{ openingSelector ? '正在打开…' : '打开 Device Selector' }}
+                </button>
+              </div>
+              <p v-if="deviceError" class="error">{{ deviceError }}</p>
+            </div>
+            <p v-else class="error">
+              手机直连蓝牙音响还缺少手机端扫频播放与时钟同步，当前不会进入测量。
+            </p>
+            <p
+              v-if="selectedType === '5.1'"
+              class="model-note"
+              :class="{ warning: (selectedOutputDevice?.channels ?? 0) < 6 }"
             >
-              {{ openingSelector ? '正在打开…' : '打开 Device Selector' }}
-            </button>
+              {{
+                (selectedOutputDevice?.channels ?? 0) >= 6
+                  ? '将按六个离散声道执行五点测量，共 30 次扫频。'
+                  : '所选输出设备不足 6 个离散声道，请选择 HDMI 或多声道 USB 声卡。'
+              }}
+            </p>
           </div>
-          <p v-if="deviceError" class="error">{{ deviceError }}</p>
-        </div>
-        <p v-else class="error">
-          手机直连蓝牙音响还缺少手机端扫频播放与时钟同步，当前不会进入测量。
-        </p>
-        <p
-          v-if="selectedType === '5.1'"
-          class="model-note"
-          :class="{ warning: (selectedOutputDevice?.channels ?? 0) < 6 }"
-        >
-          {{
-            (selectedOutputDevice?.channels ?? 0) >= 6
-              ? '将按 L / R / C / LFE / SL / SR 六个离散声道执行五点测量，共 30 次扫频。'
-              : '所选输出设备不足 6 个离散声道，请选择 HDMI、多声道 USB 声卡或聚合设备。'
-          }}
-        </p>
 
-        <h3>请选择音响具备的功能</h3>
-        
-        <div class="checkbox-item">
-          <input 
-            type="checkbox" 
-            id="hasKnobs" 
-            v-model="config.hasKnobs"
-          />
-          <label for="hasKnobs">音响本体带有高低音调节旋钮</label>
-        </div>
+          <div class="feature-settings">
+            <h3>音响附加功能</h3>
+            <div class="checkbox-item">
+              <input
+                id="hasKnobs"
+                v-model="config.hasKnobs"
+                type="checkbox"
+              />
+              <label for="hasKnobs">本体带高低音旋钮</label>
+            </div>
 
-        <div class="checkbox-item">
-          <input 
-            type="checkbox" 
-            id="hasApp" 
-            v-model="config.hasOfficialApp"
-          />
-          <label for="hasApp">有官方调音App（可通过蓝牙调节EQ）</label>
-        </div>
+            <div class="checkbox-item">
+              <input
+                id="hasApp"
+                v-model="config.hasOfficialApp"
+                type="checkbox"
+              />
+              <label for="hasApp">有官方调音 App</label>
+            </div>
 
-        <div v-if="config.hasOfficialApp" class="eq-bands">
-          <label>App支持几段EQ调节：</label>
-          <select v-model.number="config.eqBands">
-            <option :value="3">3段（高/中/低）</option>
-            <option :value="5">5段</option>
-            <option :value="7">7段</option>
-            <option :value="10">10段</option>
-            <option :value="31">自定义/更多</option>
-          </select>
+            <div v-if="config.hasOfficialApp" class="eq-bands">
+              <label for="eqBands">App EQ 段数</label>
+              <select id="eqBands" v-model.number="config.eqBands">
+                <option :value="3">3 段（高/中/低）</option>
+                <option :value="5">5 段</option>
+                <option :value="7">7 段</option>
+                <option :value="10">10 段</option>
+                <option :value="31">自定义/更多</option>
+              </select>
+            </div>
+          </div>
         </div>
       </div>
     </div>
@@ -250,26 +258,32 @@ const back = () => {
 
 <style scoped>
 .device-select {
-  width: 700px;
+  width: 760px;
   max-width: 100%;
+}
+
+.selection-overview {
+  display: grid;
+  grid-template-columns: minmax(228px, .72fr) minmax(0, 1.28fr);
+  gap: 14px;
+  align-items: stretch;
 }
 
 .device-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 16px;
-  margin-bottom: 24px;
+  gap: 7px;
 }
 
 .device-card {
   width: 100%;
   border: 1px solid #e5e5e7;
+  border-radius: 11px;
   background: #fff;
   color: #1d1d1f;
   cursor: pointer;
   text-align: left;
-  transition: all 0.2s ease;
-  padding: 24px;
+  transition: border-color .2s ease, background-color .2s ease;
+  padding: 9px 11px;
 }
 
 .device-card:hover {
@@ -281,33 +295,47 @@ const back = () => {
   background: #f2f8ff;
 }
 .device-card.unavailable { opacity: .58; }
-.device-card small { display: block; margin-top: 10px; color: #b45309; }
+.device-card small { display: block; overflow: hidden; margin-top: 3px; color: #9a6700; font-size: 10px; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap; }
 .device-card:focus-visible { outline: 2px solid #0066cc; outline-offset: 2px; }
 
 .device-name {
-  font-size: 18px;
+  font-size: 14px;
   font-weight: 600;
-  margin-bottom: 8px;
+  margin-bottom: 2px;
 }
 
 .device-desc {
-  font-size: 13px;
+  overflow: hidden;
+  font-size: 11px;
   color: #6e6e73;
-  line-height: 1.5;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .capabilities {
-  margin-bottom: 16px;
+  margin-top: 14px;
+  margin-bottom: 8px;
+  padding: 16px;
 }
-.layout-preview { margin-bottom: 20px; }
+.layout-preview { min-width: 0; height: 100%; }
+.settings-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(210px, .55fr);
+  gap: 18px;
+}
+.feature-settings {
+  padding-left: 18px;
+  border-left: 1px solid #ececf0;
+}
 
 .capabilities h3 {
-  font-size: 16px;
-  margin-bottom: 16px;
-  font-weight: 500;
+  margin: 0 0 12px;
+  font-size: 14px;
+  font-weight: 600;
   color: #1d1d1f;
 }
-.output-device { display: grid; gap: 8px; margin-bottom: 20px; padding-bottom: 20px; border-bottom: 1px solid #ececf0; }
+.output-device { display: grid; gap: 7px; }
 .output-device label { color: #1d1d1f; font-size: 14px; font-weight: 600; }
 .output-device select { width: 100%; padding: 9px 10px; border: 1px solid #d2d2d7; border-radius: 8px; background: #fff; color: #1d1d1f; }
 .device-status { display: grid; gap: 4px; padding: 10px 12px; border-radius: 9px; background: #f5f5f7; color: #6e6e73; font-size: 12px; line-height: 1.45; }
@@ -317,25 +345,40 @@ const back = () => {
 .device-status button { justify-self: start; margin-top: 4px; padding: 6px 9px; border: 1px solid #d6b45f; border-radius: 7px; background: #fff; color: #7a5200; cursor: pointer; }
 .device-status button:disabled { cursor: default; opacity: .6; }
 .error { margin: 0; color: #b42318; font-size: 13px; line-height: 1.5; }
-.model-note { margin: 0 0 20px; padding: 10px 12px; border-radius: 9px; background: #eef8fc; color: #31596b; font-size: 12px; line-height: 1.5; }
+.model-note { margin: 8px 0 0; padding: 9px 11px; border-radius: 9px; background: #eef8fc; color: #31596b; font-size: 11px; line-height: 1.45; }
 .model-note.warning { background: #fff7e8; color: #7a5200; }
 
 .checkbox-item {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
   cursor: pointer;
-  font-size: 15px;
+  font-size: 13px;
   color: #1d1d1f;
 }
 
 .eq-bands {
-  margin-top: 16px;
-  padding-left: 28px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 14px;
+  display: grid;
+  gap: 5px;
+  margin-top: 10px;
+  font-size: 12px;
+}
+.eq-bands select { width: 100%; }
+
+@media (max-width: 720px) {
+  .selection-overview,
+  .settings-grid {
+    grid-template-columns: 1fr;
+  }
+  .device-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .feature-settings {
+    padding-top: 16px;
+    padding-left: 0;
+    border-top: 1px solid #ececf0;
+    border-left: 0;
+  }
 }
 </style>

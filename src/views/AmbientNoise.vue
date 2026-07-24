@@ -95,6 +95,7 @@ import {
   config,
   measurementResults,
   measurementSession,
+  usbMicrophoneCalibration,
 } from '../stores/tuning'
 
 interface SignalLevel {
@@ -163,6 +164,7 @@ async function recordAmbient() {
     if (!measurementSession.value) {
       measurementSession.value = await createMeasurementSession(
         channelLayoutForDeviceType(config.deviceType),
+        config.connectionMode === 'usb' ? usbMicrophoneCalibration.value : null,
       )
       measurementResults.value = []
       calibrationResult.value = null

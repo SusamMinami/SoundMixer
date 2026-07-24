@@ -13,6 +13,7 @@
         <button
           v-for="method in methods"
           :key="method.id"
+          type="button"
           class="method"
           :class="{ active: config.connectionMode === method.id }"
           @click="selectMethod(method.id)"
@@ -22,40 +23,139 @@
         </button>
       </div>
 
-      <section v-if="config.connectionMode === 'web'" class="panel">
-        <div class="qr-shell">
-          <canvas ref="qrcodeCanvas" width="240" height="240"></canvas>
-        </div>
-        <div class="pairing-copy">
-          <span class="eyebrow">HTTPS + WebRTC</span>
-          <h3>用手机浏览器扫描</h3>
-          <p>页面通过 HTTPS 获取麦克风权限；音频建立连接后点对点传输，不经过云端。</p>
-          <div class="status" :class="{ connected: phoneConnected, failed: errorMessage }">
-            <span class="status-dot"></span>
-            <span>{{ statusText }}</span>
+      <template v-if="config.connectionMode === 'web'">
+        <section class="panel">
+          <div class="qr-shell">
+            <canvas ref="qrcodeCanvas" width="240" height="240"></canvas>
           </div>
-          <code v-if="serverUrl">{{ serverUrl }}</code>
-          <button class="btn btn-secondary compact" @click="createPairing">
-            重新生成配对码
-          </button>
-          <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
+          <div class="pairing-copy">
+            <span class="eyebrow">HTTPS + WebRTC</span>
+            <h3>用手机浏览器扫描</h3>
+            <p>页面通过 HTTPS 获取麦克风权限；音频建立连接后点对点传输，不经过云端。</p>
+            <div class="status" :class="{ connected: phoneConnected, failed: errorMessage }">
+              <span class="status-dot"></span>
+              <span>{{ statusText }}</span>
+            </div>
+            <code v-if="serverUrl">{{ serverUrl }}</code>
+            <button type="button" class="btn btn-secondary compact" @click="createPairing">
+              重新生成配对码
+            </button>
+            <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
+          </div>
+        </section>
+
+        <AudioWaveform
+          v-if="microphoneReady"
+          class="waveform-debug"
+          title="手机到 Mac 的实时音频"
+        />
+      </template>
+
+      <section v-else-if="config.connectionMode === 'usb'" class="panel usb-panel">
+        <div class="usb-heading">
+          <div>
+            <span class="eyebrow">USB INPUT + CALIBRATION</span>
+            <h3>准备 USB 测量麦克风</h3>
+            <p>选择系统输入设备，并导入麦克风随附的频响校准文件。</p>
+          </div>
+          <span class="engineering-status">采集接口准备中</span>
         </div>
+
+        <div class="usb-controls">
+          <div class="field">
+            <label for="usbInputDevice">音频输入设备</label>
+            <div class="input-row">
+              <select
+                id="usbInputDevice"
+                v-model="config.usbInputDeviceId"
+                :disabled="loadingInputDevices || !inputDevices.length"
+              >
+                <option v-if="!inputDevices.length" :value="null">
+                  {{ loadingInputDevices ? '正在扫描输入设备…' : '没有检测到输入设备' }}
+                </option>
+                <option v-for="device in inputDevices" :key="device.id" :value="device.id">
+                  {{ device.name }}{{ device.is_default ? '（系统默认）' : '' }}
+                </option>
+              </select>
+              <button
+                type="button"
+                class="btn btn-secondary refresh-button"
+                :disabled="loadingInputDevices"
+                @click="loadInputDevices"
+              >
+                刷新
+              </button>
+            </div>
+            <small v-if="selectedInputDevice">
+              {{ selectedInputDevice.channels }} 声道 · {{ formatSampleRate(selectedInputDevice.sample_rate) }}
+            </small>
+          </div>
+
+          <div class="field">
+            <label for="calibrationFile">麦克风校准文件</label>
+            <input
+              id="calibrationFile"
+              ref="calibrationFileInput"
+              class="visually-hidden"
+              type="file"
+              accept=".cal,.txt,.csv,text/plain,text/csv"
+              @change="importCalibrationFile"
+            />
+            <label
+              for="calibrationFile"
+              class="file-picker"
+              :class="{ disabled: importingCalibration }"
+            >
+              <strong>{{ importingCalibration ? '正在解析…' : '选择校准文件' }}</strong>
+              <span>支持 .cal、.txt、.csv，最大 2 MB</span>
+            </label>
+          </div>
+        </div>
+
+        <div v-if="usbMicrophoneCalibration" class="calibration-summary">
+          <div>
+            <span>校准文件已导入</span>
+            <strong>{{ usbMicrophoneCalibration.file_name }}</strong>
+          </div>
+          <dl>
+            <div>
+              <dt>频率范围</dt>
+              <dd>
+                {{ formatFrequency(usbMicrophoneCalibration.min_frequency_hz) }}
+                –
+                {{ formatFrequency(usbMicrophoneCalibration.max_frequency_hz) }}
+              </dd>
+            </div>
+            <div>
+              <dt>校准点</dt>
+              <dd>{{ usbMicrophoneCalibration.points.length }}</dd>
+            </div>
+            <div>
+              <dt>修正范围</dt>
+              <dd>
+                {{ formatSignedDb(usbMicrophoneCalibration.min_gain_db) }}
+                –
+                {{ formatSignedDb(usbMicrophoneCalibration.max_gain_db) }}
+              </dd>
+            </div>
+          </dl>
+          <button type="button" class="remove-calibration" @click="removeCalibration">
+            移除
+          </button>
+        </div>
+
+        <p v-if="inputDeviceError || calibrationError" class="error" role="alert">
+          {{ calibrationError || inputDeviceError }}
+        </p>
+        <p class="usb-boundary">
+          设备枚举、文件校验和频响修正接口已可用；实时 CPAL 采集接入前不会开放下一步。
+        </p>
       </section>
 
-      <AudioWaveform
-        v-if="config.connectionMode === 'web' && microphoneReady"
-        class="waveform-debug"
-        title="手机到 Mac 的实时音频"
-      />
-
-      <section v-if="config.connectionMode !== 'web'" class="panel unavailable">
+      <section v-else class="panel unavailable">
         <span class="eyebrow">{{ selectedMethod?.name }}</span>
         <h3>该连接方式正在工程化</h3>
-        <p>
-          {{ config.connectionMode === 'app'
-            ? '原生 App 将复用同一 WebRTC 协议，用于网页受限或硬件连接场景。'
-            : 'USB 麦克风需要接入 CPAL 输入与校准文件解析，当前不会模拟成功。' }}
-        </p>
+        <p>原生 App 将复用同一 WebRTC 协议，用于网页受限或硬件连接场景。</p>
       </section>
     </div>
   </WizardLayout>
@@ -67,13 +167,19 @@ import { useRouter } from 'vue-router'
 import QRCode from 'qrcode'
 import AudioWaveform from '../components/AudioWaveform.vue'
 import WizardLayout from '../components/WizardLayout.vue'
-import { getServerInfo } from '../services/backend'
+import {
+  getInputDevices,
+  getServerInfo,
+  importMicrophoneCalibration,
+  type AudioInputDevice,
+} from '../services/backend'
 import { measurementPeer } from '../services/webrtc'
 import {
   config,
   phoneConnected,
   serverUrl,
   type ConnectionMode,
+  usbMicrophoneCalibration,
 } from '../stores/tuning'
 
 const router = useRouter()
@@ -83,6 +189,12 @@ const errorMessage = ref('')
 const signalingBase = ref('')
 const mobilePageBase = ref('')
 const microphoneReady = ref(false)
+const inputDevices = ref<AudioInputDevice[]>([])
+const inputDeviceError = ref('')
+const calibrationError = ref('')
+const loadingInputDevices = ref(false)
+const importingCalibration = ref(false)
+const calibrationFileInput = ref<HTMLInputElement | null>(null)
 let disposeStatus: (() => void) | null = null
 let monitorActive = false
 
@@ -93,6 +205,9 @@ const methods: Array<{ id: ConnectionMode; name: string; desc: string }> = [
 ]
 
 const selectedMethod = computed(() => methods.find((method) => method.id === config.connectionMode))
+const selectedInputDevice = computed(
+  () => inputDevices.value.find((device) => device.id === config.usbInputDeviceId) ?? null,
+)
 const canProceed = computed(
   () => config.connectionMode === 'web' && phoneConnected.value && microphoneReady.value,
 )
@@ -129,8 +244,67 @@ async function createPairing() {
   }
 }
 
-function selectMethod(method: ConnectionMode) {
+async function selectMethod(method: ConnectionMode) {
+  if (config.connectionMode === method) return
+  if (config.connectionMode === 'web' && method !== 'web') {
+    if (monitorActive) {
+      try { measurementPeer.send({ type: 'stop-monitor' }) } catch {}
+    }
+    monitorActive = false
+    measurementPeer.close()
+  }
   config.connectionMode = method
+  if (method === 'web') {
+    await nextTick()
+    await createPairing()
+  } else if (method === 'usb' && !inputDevices.value.length) {
+    await loadInputDevices()
+  }
+}
+
+async function loadInputDevices() {
+  loadingInputDevices.value = true
+  inputDeviceError.value = ''
+  try {
+    inputDevices.value = await getInputDevices()
+    if (!inputDevices.value.length) throw new Error('没有检测到可用的音频输入设备')
+    if (!inputDevices.value.some((device) => device.id === config.usbInputDeviceId)) {
+      config.usbInputDeviceId = (
+        inputDevices.value.find((device) => device.is_default)
+        ?? inputDevices.value[0]
+      ).id
+    }
+  } catch (error) {
+    inputDeviceError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    loadingInputDevices.value = false
+  }
+}
+
+async function importCalibrationFile(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  calibrationError.value = ''
+  importingCalibration.value = true
+  try {
+    if (file.size > 2 * 1024 * 1024) throw new Error('校准文件不能超过 2 MB')
+    usbMicrophoneCalibration.value = await importMicrophoneCalibration(
+      file.name,
+      await file.text(),
+    )
+  } catch (error) {
+    calibrationError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    importingCalibration.value = false
+    input.value = ''
+  }
+}
+
+function removeCalibration() {
+  usbMicrophoneCalibration.value = null
+  calibrationError.value = ''
+  if (calibrationFileInput.value) calibrationFileInput.value.value = ''
 }
 
 onMounted(async () => {
@@ -153,7 +327,10 @@ onMounted(async () => {
         ? '已连接，请在手机上允许麦克风'
         : '等待手机连接'
   })
-  await createPairing()
+  await Promise.all([
+    config.connectionMode === 'web' ? createPairing() : Promise.resolve(),
+    loadInputDevices(),
+  ])
 })
 
 onUnmounted(() => {
@@ -165,10 +342,21 @@ onUnmounted(() => {
 
 const next = () => router.push('/ambient')
 const back = () => router.push('/device')
+const formatSampleRate = (sampleRate: number) => (
+  sampleRate % 1000 === 0
+    ? `${sampleRate / 1000} kHz`
+    : `${(sampleRate / 1000).toFixed(1)} kHz`
+)
+const formatFrequency = (frequency: number) => (
+  frequency >= 1000
+    ? `${Number((frequency / 1000).toFixed(1))} kHz`
+    : `${Number(frequency.toFixed(1))} Hz`
+)
+const formatSignedDb = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(1)} dB`
 </script>
 
 <style scoped>
-.connect-page { width: 680px; max-width: 100%; }
+.connect-page { width: 680px; max-width: 100%; overflow-x: clip; }
 .method-switch {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -199,6 +387,7 @@ const back = () => router.push('/device')
   border-radius: 18px;
   background: #fff;
 }
+.panel > * { min-width: 0; }
 .qr-shell {
   display: grid;
   place-items: center;
@@ -206,21 +395,56 @@ const back = () => router.push('/device')
   border: 1px solid #ececf0;
   border-radius: 14px;
 }
-.pairing-copy { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; }
+.qr-shell canvas { width: min(240px, 100%); height: auto; }
+.pairing-copy { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; }
 .eyebrow { color: #0066cc; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .7px; }
 h3 { margin: 8px 0; color: #1d1d1f; font-size: 22px; }
-p { color: #6e6e73; line-height: 1.55; }
+p { max-width: 100%; color: #6e6e73; line-height: 1.55; overflow-wrap: anywhere; }
 .status { display: flex; gap: 8px; align-items: center; margin: 18px 0 12px; color: #6e6e73; font-size: 14px; }
 .status-dot { width: 9px; height: 9px; border-radius: 50%; background: #ff9f0a; }
 .status.connected { color: #187a31; }
 .status.connected .status-dot { background: #34c759; }
 .status.failed, .error { color: #b42318; }
-code { width: 100%; overflow: hidden; padding: 9px 10px; border-radius: 8px; background: #f5f5f7; color: #6e6e73; font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+code { display: block; width: 100%; padding: 9px 10px; border-radius: 8px; background: #f5f5f7; color: #6e6e73; font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; word-break: break-word; white-space: normal; }
 .compact { margin-top: 12px; padding: 8px 14px; font-size: 13px; }
 .waveform-debug { margin-top: 14px; }
 .unavailable { display: block; min-height: 230px; }
+.usb-panel { display: block; padding: 24px; }
+.usb-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
+.usb-heading h3 { margin-bottom: 4px; }
+.usb-heading p { margin: 0; }
+.engineering-status { flex: 0 0 auto; padding: 6px 9px; border-radius: 999px; background: #fff3d8; color: #8a5200; font-size: 11px; font-weight: 600; }
+.usb-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 22px; }
+.field { min-width: 0; }
+.field > label:first-child { display: block; margin-bottom: 7px; color: #1d1d1f; font-size: 13px; font-weight: 600; }
+.field small { display: block; margin-top: 6px; color: #6e6e73; font-size: 11px; }
+.input-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px; }
+.input-row select { width: 100%; min-width: 0; }
+.refresh-button { min-height: 38px; padding: 7px 12px; border-radius: 9px; font-size: 12px; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
+.visually-hidden:focus-visible + .file-picker { outline: 2px solid #0071e3; outline-offset: 2px; }
+.file-picker { display: grid; gap: 3px; min-height: 38px; padding: 8px 11px; border: 1px dashed #a7a7ab; border-radius: 9px; background: #fafafa; cursor: pointer; transition: border-color .2s ease, background-color .2s ease; }
+.file-picker:hover { border-color: #0066cc; background: #f2f8ff; }
+.file-picker.disabled { cursor: wait; opacity: .58; pointer-events: none; }
+.file-picker strong { color: #0066cc; font-size: 12px; }
+.file-picker span { color: #6e6e73; font-size: 10px; }
+.calibration-summary { position: relative; margin-top: 14px; padding: 13px 44px 13px 14px; border: 1px solid #b8dfc1; border-radius: 11px; background: #f3fbf5; }
+.calibration-summary > div > span, .calibration-summary > div > strong { display: block; }
+.calibration-summary > div > span { color: #187a31; font-size: 10px; font-weight: 700; }
+.calibration-summary > div > strong { margin-top: 2px; color: #1d1d1f; font-size: 13px; overflow-wrap: anywhere; }
+.calibration-summary dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 11px 0 0; }
+.calibration-summary dl div { min-width: 0; }
+.calibration-summary dt { color: #6e6e73; font-size: 9px; }
+.calibration-summary dd { margin: 3px 0 0; color: #1d1d1f; font-size: 11px; font-variant-numeric: tabular-nums; }
+.remove-calibration { position: absolute; top: 10px; right: 10px; padding: 4px; border: 0; background: transparent; color: #6e6e73; cursor: pointer; font-size: 11px; }
+.remove-calibration:hover { color: #b42318; }
+.usb-panel > .error { margin: 12px 0 0; font-size: 12px; }
+.usb-boundary { margin: 14px 0 0; padding-top: 12px; border-top: 1px solid #ececf0; font-size: 11px; }
 @media (max-width: 640px) {
   .panel { grid-template-columns: 1fr; }
   .method-switch { grid-template-columns: 1fr; }
+  .usb-controls, .calibration-summary dl { grid-template-columns: 1fr; }
+  .usb-heading { display: block; }
+  .engineering-status { display: inline-block; margin-top: 10px; }
 }
 </style>

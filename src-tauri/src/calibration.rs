@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+use crate::microphone::MicrophoneCalibrationProfile;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CalibrationRequest {
     pub target_curve: TargetCurve,
@@ -73,6 +75,7 @@ pub struct CalibrationSession {
     pub measurements: BTreeMap<u32, MeasurementResult>,
     ambient_noise: Option<Vec<f32>>,
     noise_profile: Option<NoiseProfileSummary>,
+    microphone_calibration: Option<MicrophoneCalibrationProfile>,
 }
 
 impl CalibrationSession {
@@ -87,9 +90,17 @@ impl CalibrationSession {
                 measurements: BTreeMap::new(),
                 ambient_noise: None,
                 noise_profile: None,
+                microphone_calibration: None,
             },
             samples,
         ))
+    }
+
+    pub fn set_microphone_calibration(
+        &mut self,
+        microphone_calibration: Option<MicrophoneCalibrationProfile>,
+    ) {
+        self.microphone_calibration = microphone_calibration;
     }
 
     pub fn set_ambient_recording(
@@ -137,12 +148,13 @@ impl CalibrationSession {
         } else {
             resample_linear(&samples, sample_rate, self.sweep.sample_rate)
         };
-        let measurement = if let Some(ambient_noise) = self.ambient_noise.as_deref() {
+        let mut measurement = if let Some(ambient_noise) = self.ambient_noise.as_deref() {
             analyze_recording_with_noise(&normalized, ambient_noise, self.sweep)
         } else {
             analyze_recording(&normalized, self.sweep)
         }
         .map_err(|error| error.to_string())?;
+        apply_microphone_calibration(&mut measurement, self.microphone_calibration.as_ref());
         self.measurements.insert(point, measurement.clone());
         Ok(measurement)
     }
@@ -340,6 +352,22 @@ struct DesignedChannel {
     fir: Option<MixedPhaseFir>,
 }
 
+fn apply_microphone_calibration(
+    measurement: &mut MeasurementResult,
+    calibration: Option<&MicrophoneCalibrationProfile>,
+) {
+    let Some(calibration) = calibration else {
+        return;
+    };
+    for (frequency, magnitude) in measurement
+        .frequencies_hz
+        .iter()
+        .zip(&mut measurement.magnitude_db)
+    {
+        *magnitude += calibration.correction_db(*frequency);
+    }
+}
+
 fn channels_for_layout(layout: ChannelLayout) -> Vec<MeasurementChannel> {
     let channel =
         |id: &str, label: &str, output_channel: usize, apo_channel: &str, is_lfe: bool| {
@@ -513,6 +541,7 @@ mod tests {
             measurements,
             ambient_noise: None,
             noise_profile: None,
+            microphone_calibration: None,
         }
     }
 
@@ -628,5 +657,25 @@ mod tests {
         assert_eq!(summary.duration_seconds, 2.0);
         assert!(summary.rms_dbfs < -30.0);
         assert!((summary.peak_dbfs + 20.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn microphone_calibration_is_added_to_measured_response_bits_ut() {
+        let calibration = crate::microphone::parse_calibration_file(
+            "constant.cal".to_string(),
+            "20 2.0\n20000 2.0".to_string(),
+        )
+        .unwrap();
+        let mut measurement = MeasurementResult {
+            sample_rate: 48_000,
+            sweep_offset_samples: 0,
+            impulse_response: vec![1.0],
+            frequencies_hz: vec![20.0, 1_000.0, 20_000.0],
+            magnitude_db: vec![-4.0, 0.0, 3.0],
+        };
+
+        apply_microphone_calibration(&mut measurement, Some(&calibration));
+
+        assert_eq!(measurement.magnitude_db, vec![-2.0, 2.0, 5.0]);
     }
 }

@@ -108,6 +108,7 @@ import {
   config,
   measurementResults,
   measurementSession,
+  usbMicrophoneCalibration,
 } from '../stores/tuning'
 
 interface PlacementResult {
@@ -192,6 +193,7 @@ async function runPlacementTest() {
     if (!measurementSession.value) {
       measurementSession.value = await createMeasurementSession(
         channelLayoutForDeviceType(config.deviceType),
+        config.connectionMode === 'usb' ? usbMicrophoneCalibration.value : null,
       )
     }
     measurementResults.value = []

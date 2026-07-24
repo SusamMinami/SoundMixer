@@ -3,6 +3,7 @@
 mod audio_output;
 mod auth;
 mod calibration;
+mod microphone;
 mod system_eq;
 
 use audio_output::{
@@ -12,6 +13,9 @@ use auth::{AccountPlan, AuthService, AuthStatus, PaymentOrder, PaymentProvider};
 use calibration::{
     CalibrationRequest, CalibrationResult, CalibrationSession, ChannelLayout, MeasurementChannel,
     NoiseProfileSummary,
+};
+use microphone::{
+    list_input_devices, parse_calibration_file, AudioInputDevice, MicrophoneCalibrationProfile,
 };
 use serde::Serialize;
 use std::path::PathBuf;
@@ -85,6 +89,19 @@ fn get_output_devices() -> Result<Vec<AudioOutputDevice>, String> {
 }
 
 #[tauri::command]
+fn get_input_devices() -> Result<Vec<AudioInputDevice>, String> {
+    list_input_devices()
+}
+
+#[tauri::command]
+fn import_microphone_calibration(
+    file_name: String,
+    contents: String,
+) -> Result<MicrophoneCalibrationProfile, String> {
+    parse_calibration_file(file_name, contents)
+}
+
+#[tauri::command]
 async fn play_level_calibration_signal(
     state: State<'_, Arc<AppState>>,
     device_id: Option<String>,
@@ -147,9 +164,11 @@ async fn check_payment_order(
 async fn create_measurement_session(
     state: State<'_, Arc<AppState>>,
     channel_layout: ChannelLayout,
+    microphone_calibration: Option<MicrophoneCalibrationProfile>,
 ) -> Result<MeasurementSessionInfo, String> {
     state.auth.require_authenticated().await?;
-    let (session, sweep_samples) = CalibrationSession::new(channel_layout)?;
+    let (mut session, sweep_samples) = CalibrationSession::new(channel_layout)?;
+    session.set_microphone_calibration(microphone_calibration);
     let info = MeasurementSessionInfo {
         id: session.id.clone(),
         sample_rate: session.sweep.sample_rate,
@@ -384,6 +403,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_server_info,
             get_output_devices,
+            get_input_devices,
+            import_microphone_calibration,
             play_level_calibration_signal,
             get_auth_status,
             login,

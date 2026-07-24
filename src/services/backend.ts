@@ -66,6 +66,30 @@ export interface AudioOutputDevice {
   apo_enabled: boolean | null
 }
 
+export interface AudioInputDevice {
+  id: string
+  name: string
+  is_default: boolean
+  sample_rate: number
+  channels: number
+}
+
+export interface MicrophoneCalibrationPoint {
+  frequency_hz: number
+  gain_db: number
+  phase_deg: number | null
+}
+
+export interface MicrophoneCalibrationProfile {
+  file_name: string
+  points: MicrophoneCalibrationPoint[]
+  sensitivity_db: number | null
+  min_frequency_hz: number
+  max_frequency_hz: number
+  min_gain_db: number
+  max_gain_db: number
+}
+
 export interface MeasurementResult {
   sample_rate: number
   sweep_offset_samples: number
@@ -181,9 +205,11 @@ export function checkPaymentOrder(orderId: string): Promise<PaymentOrder> {
 
 export function createMeasurementSession(
   channelLayout: ChannelLayout,
+  microphoneCalibration: MicrophoneCalibrationProfile | null = null,
 ): Promise<MeasurementSessionInfo> {
   return requireTauri<MeasurementSessionInfo>('create_measurement_session', {
     channelLayout,
+    microphoneCalibration,
   })
 }
 
@@ -199,6 +225,20 @@ export function submitAmbientRecording(
 
 export function getOutputDevices(): Promise<AudioOutputDevice[]> {
   return requireTauri<AudioOutputDevice[]>('get_output_devices')
+}
+
+export function getInputDevices(): Promise<AudioInputDevice[]> {
+  return requireTauri<AudioInputDevice[]>('get_input_devices')
+}
+
+export function importMicrophoneCalibration(
+  fileName: string,
+  contents: string,
+): Promise<MicrophoneCalibrationProfile> {
+  return requireTauri<MicrophoneCalibrationProfile>('import_microphone_calibration', {
+    fileName,
+    contents,
+  })
 }
 
 export function playLevelCalibrationSignal(deviceId: string | null): Promise<void> {

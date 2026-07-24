@@ -107,6 +107,7 @@ import {
   config,
   measurementResults,
   measurementSession,
+  usbMicrophoneCalibration,
 } from '../stores/tuning'
 
 const router = useRouter()
@@ -146,6 +147,7 @@ async function measurePoint() {
     if (!measurementSession.value) {
       measurementSession.value = await createMeasurementSession(
         channelLayoutForDeviceType(config.deviceType),
+        config.connectionMode === 'usb' ? usbMicrophoneCalibration.value : null,
       )
     }
     measurementPeer.send({

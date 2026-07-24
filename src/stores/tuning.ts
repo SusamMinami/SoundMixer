@@ -3,6 +3,7 @@ import type {
   CalibrationResult,
   MeasurementResult,
   MeasurementSessionInfo,
+  MicrophoneCalibrationProfile,
   NoiseProfileSummary,
 } from '../services/backend'
 
@@ -13,6 +14,7 @@ export type TargetCurve = 'harman' | 'bk' | 'flat'
 export interface TuningConfig {
   deviceType: DeviceType | null
   outputDeviceId: string | null
+  usbInputDeviceId: string | null
   connectionMode: ConnectionMode
   hasKnobs: boolean
   hasOfficialApp: boolean
@@ -28,6 +30,7 @@ export interface TuningConfig {
 export const config = reactive<TuningConfig>({
   deviceType: null,
   outputDeviceId: null,
+  usbInputDeviceId: null,
   connectionMode: 'web',
   hasKnobs: false,
   hasOfficialApp: false,
@@ -42,6 +45,7 @@ export const config = reactive<TuningConfig>({
 
 export const phoneConnected = ref(false)
 export const serverUrl = ref('')
+export const usbMicrophoneCalibration = ref<MicrophoneCalibrationProfile | null>(null)
 export const measurementSession = ref<MeasurementSessionInfo | null>(null)
 export const ambientNoiseProfile = ref<NoiseProfileSummary | null>(null)
 export const measurementResults = ref<MeasurementResult[]>([])

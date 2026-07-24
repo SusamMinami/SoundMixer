@@ -186,7 +186,7 @@ npm run build:macos:local-test -- 192.168.1.10
 - 配置数据库、稳定设备 UID 绑定、历史测量及自动切换。
 - 5.1 六声道编排、逐声道校正和 APO 映射已实现，但仍需真实 HDMI/多声道 USB 设备验证声道顺序、bass management 和 30 次测量。
 - GitHub 自动更新客户端和发布工作流已接入；正式可升级 release 仍需配置 Developer ID、公证及 Actions Secrets 后发布 `latest.json`。
-- USB 测量麦和 `.cal` 文件。
+- USB 输入设备枚举和 `.cal/.txt/.csv` 校准文件导入已接入；实时 CPAL 输入采集、波形与测量编排尚未完成。
 - 手机直连蓝牙音响的手机端扫频与时钟同步。
 - Flutter Android/iOS 平台目录和实机构建。
 - macOS Process Tap、Aggregate Device、AUHAL 输出和异常恢复。
