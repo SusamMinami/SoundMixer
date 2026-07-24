@@ -1,8 +1,8 @@
 <template>
   <WizardLayout
     title="音箱距离与到达时间"
-    :current-step="6"
-    :total-steps="9"
+    :current-step="distanceStep(config.deviceType)"
+    :total-steps="wizardTotalSteps(config.deviceType, config.listeningMode)"
     :can-proceed="!!distanceCompensation && !testing"
     :next-text="distanceCompensation ? '继续正式测量' : '完成测试后继续'"
     :show-skip="!distanceCompensation"
@@ -84,6 +84,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AudioWaveform from '../components/AudioWaveform.vue'
 import WizardLayout from '../components/WizardLayout.vue'
+import { distanceStep, wizardTotalSteps } from '../models/workflow'
 import {
   playDistanceTestSignal,
   prepareDistanceTest,

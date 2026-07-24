@@ -97,6 +97,7 @@ import {
   distanceCompensation,
   loadedProfileId,
   loadedProfileName,
+  subwooferIntegration,
 } from '../stores/tuning'
 
 const router = useRouter()
@@ -120,6 +121,7 @@ async function refreshProfiles() {
 function restoreProfileState(profile: SavedProfile, activated: boolean) {
   calibrationResult.value = profile.correction
   distanceCompensation.value = profile.correction.distance_compensation ?? null
+  subwooferIntegration.value = null
   config.outputDeviceId = profile.output_device_id
   config.listeningMode = profile.listening_mode
   config.useMixedPhase = profile.correction.fir_channels.length > 0

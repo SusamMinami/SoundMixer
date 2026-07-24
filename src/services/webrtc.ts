@@ -29,7 +29,7 @@ export interface MobileWorkflowAction {
 }
 
 export interface MobileWorkflowState {
-  stage: 'ambient' | 'level' | 'placement' | 'distance' | 'measurement' | 'complete'
+  stage: 'ambient' | 'level' | 'subwoofer' | 'placement' | 'distance' | 'measurement' | 'complete'
   eyebrow: string
   title: string
   instruction: string

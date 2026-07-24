@@ -57,7 +57,9 @@
 - 手机连接页的长配对 URL 改为多行换行，桌面卡片和手机网页均限制横向溢出，不再依赖底部滚动条。
 - USB 测量麦准备界面已接入 CPAL 输入设备枚举，以及 `.cal`、`.txt`、`.csv` 文件导入；Rust 解析器限制 2 MB/20000 点、校验频率与增益，并支持 REW 风格 `Sens Factor`。
 - 麦克风校准增益会按对数频率插值并加入测量响应；USB 实时 PCM 采集尚未接入，因此 USB 模式仍不会开放下一步。
-- 2.1 扫频会同时标记低音炮随左右声道分频联动；普通立体声输出仍不能单独控制或测量低音炮。
+- 模拟 2.1 仍不能把低音炮作为独立输出声道寻址，但已增加专用整合步骤：先关闭低音炮测量左右音箱下潜，再以相同双声道 ESS 比较相位 0°/180°，按分频区平均与平滑度给出分频、相位和低音炮音量建议。
+- 2.1 三次辅助录音复用环境噪声抑制和麦克风校准，但不写入正式五点测量记录；桌面与手机端均可开始、跳过、返回和重测。固定听音位流程为“音量 → 低音炮 → 摆位 → 距离 → 五点测量”，全屋流程为“音量 → 低音炮 → 全屋扫描”。
+- 所有向导页面的总步骤、当前步骤和返回路由已集中到 `src/models/workflow.ts`，2.0/4.0/5.1 保持原流程，2.1 自动增加一个步骤。
 - 4.0/5.1 只在输出设备当前混音格式精确报告四/六个声道时开放；已实现 20/30 次采集、逐声道 PEQ/FIR 和 Equalizer APO 通道映射。APO 使用数字通道 `1–4`/`1–6`，避免驱动将后置/侧环绕名称解释不一致时错绑；应用时后端再次检查方案与端点声道数一致，设备实际声道顺序和 bass management 仍需实机验证。
 - Windows 外观按 Metro 原则使用 Segoe UI、排版优先、平面信息块、Windows 蓝和快速动效；平台选择器保证 macOS 保留现有外观。
 - `AcousticResultChart.vue` 提供频率响应和时间衰减双视图；瀑布图由主听音位保存的 0.5 秒脉冲响应计算 16 个时间切片，不使用随机或装饰数据。
@@ -253,8 +255,10 @@ src/components/AudioWaveform.vue     PCM 波形与电平诊断
 src/components/SpeakerLayout3D.vue   2.0/2.1/4.0/5.1 程序化 3D 布局与声道高亮
 src/components/AcousticResultChart.vue 频响对比与脉冲响应衰减瀑布图
 src/models/speakerLayouts.ts          布局、角度和输出声道元数据
+src/models/workflow.ts                固定/全屋与 2.1 动态步骤、前进和返回路由
 src/views/AmbientNoise.vue           环境声录制与噪声摘要
 src/views/LevelCalibration.vue       主听音位录音余量校准
+src/views/SubwooferCalibration.vue   模拟 2.1 分频、相位和音量三次实测
 src/views/PlacementGuide.vue         左右声道自动摆位检查
 src/views/Measure.vue                布局驱动的 2/6 声道采集编排
 src/services/appUpdater.ts           GitHub Releases 自动更新
@@ -310,6 +314,10 @@ get_output_devices
 get_input_devices
 import_microphone_calibration(fileName, contents)
 play_level_calibration_signal(deviceId)
+play_subwoofer_test_signal(deviceId)
+submit_auxiliary_measurement_recording(sampleRate, samples)
+estimate_subwoofer_crossover_hz(baseline)
+analyze_subwoofer_integration(baseline, phaseZero, phaseInverted)
 get_auth_status
 login
 register
@@ -357,7 +365,7 @@ Python DSP              5 passed
 Rust dsp-core           13 passed
 Rust VST2 host smoke    passed (4x4/6x6 center, ambience, native bypass)
 Tauri backend macOS     13 passed
-Tauri backend Windows   25 passed
+Tauri backend Windows   27 passed
 Windows-only APO        5 tests
 Vue typecheck/build     passed, Vite 8.1.5
 Auth Worker check       passed
@@ -419,7 +427,7 @@ Windows SDK NuGet 内容位于忽略目录 `.tooling/windows-sdk`。不要再放
 - 命名方案库已保存校正结果和设备绑定，但尚未保存完整原始 PCM、算法版本迁移历史，也没有监听 endpoint 插拔后自动切换方案。
 - 4 入 4 出与 6 入 6 出 VST2、原生多声道自动旁路和固定延迟队列已实现；仍需真实 HDMI/USB 4.0/5.1 验收 Spotify、浏览器、格式切换、CPU 占用和驱动异常恢复。
 - 未实现验证测量和 true peak。
-- USB 输入设备枚举和校准文件导入已完成；CPAL 实时输入流、USB 波形/采集编排、2.1 独立低音炮和正式 ESS 反卷积的采样率漂移校正未完成。
+- USB 输入设备枚举和校准文件导入已完成；CPAL 实时输入流、USB 波形/采集编排、可独立寻址的 USB/多声道 2.1 低音炮校正和正式 ESS 反卷积的采样率漂移校正未完成。普通模拟 2.1 已通过手动切换电源/相位的三次整合测量覆盖。
 - 4.0/5.1 录音编排、各声道 FIR/PEQ 和 APO 映射已实现，但真实 HDMI/USB 输出的声道顺序、5.1 LFE bass management 和 20/30 次流程尚未验收。
 - 距离补偿已通过合成时钟漂移和反射测试，但仍需真实手机/房间验证直接声峰识别、三轮重复性阈值和 APO 延迟听感。
 - Updater 客户端和 draft release 工作流已实现；尚未配置 GitHub Actions 的 Developer ID、公证、授权服务和 Updater 私钥 Secrets。

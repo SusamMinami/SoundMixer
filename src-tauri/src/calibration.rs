@@ -84,6 +84,15 @@ pub struct DistanceCompensationResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SubwooferIntegrationResult {
+    pub recommended_crossover_hz: f32,
+    pub recommended_phase_deg: u16,
+    pub phase_advantage_db: f32,
+    pub level_adjustment_db: f32,
+    pub crossover_integration_db: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CalibrationResult {
     pub session_id: String,
     pub listening_mode: ListeningMode,
@@ -252,6 +261,16 @@ impl CalibrationSession {
         sample_rate: u32,
         samples: Vec<f32>,
     ) -> Result<MeasurementResult, String> {
+        let measurement = self.analyze_auxiliary_recording(sample_rate, samples)?;
+        self.measurements.insert(point, measurement.clone());
+        Ok(measurement)
+    }
+
+    pub fn analyze_auxiliary_recording(
+        &self,
+        sample_rate: u32,
+        samples: Vec<f32>,
+    ) -> Result<MeasurementResult, String> {
         validate_recording(sample_rate, &samples, 15)?;
         let normalized = if sample_rate == self.sweep.sample_rate {
             samples
@@ -265,7 +284,6 @@ impl CalibrationSession {
         }
         .map_err(|error| error.to_string())?;
         apply_microphone_calibration(&mut measurement, self.microphone_calibration.as_ref());
-        self.measurements.insert(point, measurement.clone());
         Ok(measurement)
     }
 
@@ -536,6 +554,172 @@ fn apply_microphone_calibration(
     {
         *magnitude += calibration.correction_db(*frequency);
     }
+}
+
+pub fn estimate_subwoofer_crossover(baseline: &MeasurementResult) -> Result<f32, String> {
+    let normalized = normalized_measurement(baseline)?;
+    let candidates: Vec<(f32, f32)> = baseline
+        .frequencies_hz
+        .iter()
+        .copied()
+        .zip(normalized)
+        .filter(|(frequency, _)| (40.0..=180.0).contains(frequency))
+        .collect();
+    let (frequency, _) = candidates
+        .into_iter()
+        .min_by(|left, right| {
+            (left.1 + 6.0)
+                .abs()
+                .partial_cmp(&(right.1 + 6.0).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .ok_or_else(|| "主音箱测量缺少 40–180 Hz 的有效频点".to_string())?;
+    Ok(((frequency / 5.0).round() * 5.0).clamp(50.0, 150.0))
+}
+
+pub fn analyze_subwoofer_integration(
+    baseline: &MeasurementResult,
+    phase_zero: &MeasurementResult,
+    phase_inverted: &MeasurementResult,
+) -> Result<SubwooferIntegrationResult, String> {
+    validate_matching_measurements(baseline, phase_zero)?;
+    validate_matching_measurements(baseline, phase_inverted)?;
+
+    let crossover = estimate_subwoofer_crossover(baseline)?;
+    let baseline_curve = normalized_measurement(baseline)?;
+    let phase_zero_curve = normalized_measurement(phase_zero)?;
+    let phase_inverted_curve = normalized_measurement(phase_inverted)?;
+    let band_min = (crossover / 1.45).max(35.0);
+    let band_max = (crossover * 1.45).min(200.0);
+    let zero_score = integration_score(
+        &baseline.frequencies_hz,
+        &phase_zero_curve,
+        band_min,
+        band_max,
+    )?;
+    let inverted_score = integration_score(
+        &baseline.frequencies_hz,
+        &phase_inverted_curve,
+        band_min,
+        band_max,
+    )?;
+    let (recommended_phase_deg, selected_curve, selected_score) = if zero_score >= inverted_score {
+        (0, &phase_zero_curve, zero_score)
+    } else {
+        (180, &phase_inverted_curve, inverted_score)
+    };
+    let baseline_score = band_average(
+        &baseline.frequencies_hz,
+        &baseline_curve,
+        band_min,
+        band_max,
+    )?;
+    let low_band_max = (crossover * 0.75).clamp(50.0, 110.0);
+    let low_level = band_average(&baseline.frequencies_hz, selected_curve, 30.0, low_band_max)?;
+    let raw_level_adjustment = 3.0 - low_level;
+    let level_adjustment_db = if raw_level_adjustment.abs() < 1.0 {
+        0.0
+    } else {
+        raw_level_adjustment.clamp(-6.0, 6.0)
+    };
+
+    Ok(SubwooferIntegrationResult {
+        recommended_crossover_hz: crossover,
+        recommended_phase_deg,
+        phase_advantage_db: (zero_score - inverted_score).abs(),
+        level_adjustment_db,
+        crossover_integration_db: selected_score - baseline_score,
+    })
+}
+
+fn normalized_measurement(measurement: &MeasurementResult) -> Result<Vec<f32>, String> {
+    if measurement.frequencies_hz.len() != measurement.magnitude_db.len()
+        || measurement.frequencies_hz.len() < 16
+        || measurement
+            .frequencies_hz
+            .iter()
+            .any(|value| !value.is_finite() || *value <= 0.0)
+        || measurement
+            .magnitude_db
+            .iter()
+            .any(|value| !value.is_finite())
+    {
+        return Err("低音炮测试频响数据无效".to_string());
+    }
+    let reference = band_average(
+        &measurement.frequencies_hz,
+        &measurement.magnitude_db,
+        250.0,
+        1_000.0,
+    )?;
+    Ok(measurement
+        .magnitude_db
+        .iter()
+        .map(|value| value - reference)
+        .collect())
+}
+
+fn validate_matching_measurements(
+    reference: &MeasurementResult,
+    candidate: &MeasurementResult,
+) -> Result<(), String> {
+    if reference.frequencies_hz.len() != candidate.frequencies_hz.len()
+        || reference
+            .frequencies_hz
+            .iter()
+            .zip(&candidate.frequencies_hz)
+            .any(|(left, right)| (left - right).abs() > left.max(*right) * 0.001)
+    {
+        return Err("三次低音炮测试的频率网格不一致，请重新测试".to_string());
+    }
+    Ok(())
+}
+
+fn integration_score(
+    frequencies: &[f32],
+    magnitudes: &[f32],
+    minimum_hz: f32,
+    maximum_hz: f32,
+) -> Result<f32, String> {
+    let values: Vec<f32> = frequencies
+        .iter()
+        .zip(magnitudes)
+        .filter(|(frequency, _)| **frequency >= minimum_hz && **frequency <= maximum_hz)
+        .map(|(_, magnitude)| *magnitude)
+        .collect();
+    if values.len() < 4 {
+        return Err("低音炮分频附近的有效频点不足".to_string());
+    }
+    let average = values.iter().sum::<f32>() / values.len() as f32;
+    let deviation = (values
+        .iter()
+        .map(|value| (value - average).powi(2))
+        .sum::<f32>()
+        / values.len() as f32)
+        .sqrt();
+    Ok(average - deviation * 0.35)
+}
+
+fn band_average(
+    frequencies: &[f32],
+    magnitudes: &[f32],
+    minimum_hz: f32,
+    maximum_hz: f32,
+) -> Result<f32, String> {
+    let values: Vec<f32> = frequencies
+        .iter()
+        .zip(magnitudes)
+        .filter(|(frequency, magnitude)| {
+            **frequency >= minimum_hz && **frequency <= maximum_hz && magnitude.is_finite()
+        })
+        .map(|(_, magnitude)| *magnitude)
+        .collect();
+    if values.len() < 4 {
+        return Err(format!(
+            "测量缺少 {minimum_hz:.0}–{maximum_hz:.0} Hz 的有效频点"
+        ));
+    }
+    Ok(values.iter().sum::<f32>() / values.len() as f32)
 }
 
 fn channels_for_layout(layout: ChannelLayout) -> Vec<MeasurementChannel> {
@@ -889,6 +1073,59 @@ mod tests {
             .add_recording(1, 8_000, vec![f32::NAN; 4_000])
             .unwrap_err();
         assert!(invalid_sample_error.contains("无效采样值"));
+    }
+
+    #[test]
+    fn subwoofer_integration_recommends_crossover_phase_and_level_bits_ut() {
+        let frequencies = vec![
+            20.0, 30.0, 40.0, 45.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 120.0, 150.0, 180.0,
+            250.0, 350.0, 500.0, 700.0, 1_000.0, 1_500.0, 2_000.0, 5_000.0,
+        ];
+        let measurement = |magnitude_db: Vec<f32>| MeasurementResult {
+            sample_rate: 48_000,
+            sweep_offset_samples: 0,
+            impulse_response: Vec::new(),
+            frequencies_hz: frequencies.clone(),
+            magnitude_db,
+        };
+        let baseline = measurement(vec![
+            -14.0, -12.0, -10.0, -9.5, -9.0, -8.0, -6.0, -4.0, -3.0, -2.0, -1.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ]);
+        let phase_zero = measurement(vec![
+            -3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 2.5, 2.5, 2.0, 1.5, 1.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0,
+        ]);
+        let phase_inverted = measurement(vec![
+            -4.0, 2.0, 1.0, 0.0, -1.0, -5.0, -9.0, -7.0, -4.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0, 0.0,
+        ]);
+
+        let result =
+            analyze_subwoofer_integration(&baseline, &phase_zero, &phase_inverted).unwrap();
+
+        assert_eq!(result.recommended_crossover_hz, 70.0);
+        assert_eq!(result.recommended_phase_deg, 0);
+        assert!(result.phase_advantage_db > 3.0);
+        assert_eq!(result.level_adjustment_db, 0.0);
+        assert!(result.crossover_integration_db > 4.0);
+    }
+
+    #[test]
+    fn auxiliary_recording_does_not_replace_formal_measurements_bits_ut() {
+        let session = test_session();
+        let original_measurements = session.measurements.len();
+        let sweep = generate_log_sweep(session.sweep).unwrap();
+        let mut recording = vec![0.0; 800];
+        recording.extend(sweep);
+        recording.extend(vec![0.0; 4_800]);
+
+        let result = session
+            .analyze_auxiliary_recording(session.sweep.sample_rate, recording)
+            .unwrap();
+
+        assert_eq!(session.measurements.len(), original_measurements);
+        assert_eq!(result.frequencies_hz.len(), 384);
     }
 
     #[test]

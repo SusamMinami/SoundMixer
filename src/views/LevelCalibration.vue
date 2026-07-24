@@ -2,9 +2,9 @@
   <WizardLayout
     title="校准测量音量"
     :current-step="4"
-    :total-steps="config.listeningMode === 'whole-room' ? 7 : 9"
+    :total-steps="wizardTotalSteps(config.deviceType, config.listeningMode)"
     :can-proceed="resultStatus === 'passed'"
-    :next-text="config.listeningMode === 'whole-room' ? '继续：全屋覆盖扫描' : '继续：自动摆位检查'"
+    :next-text="nextLabel"
     @next="next"
     @back="back"
   >
@@ -88,6 +88,11 @@ import {
   layoutForDeviceType,
   type SpeakerChannelId,
 } from '../models/speakerLayouts'
+import {
+  routeAfterLevel,
+  usesSubwooferSetup,
+  wizardTotalSteps,
+} from '../models/workflow'
 import { playLevelCalibrationSignal } from '../services/backend'
 import { measurementPeer } from '../services/webrtc'
 import { config } from '../stores/tuning'
@@ -125,6 +130,12 @@ const signalAvailable = computed(() => (
   !!latestLevel.value && Date.now() - latestLevel.value.receivedAt < 2000
 ))
 const layoutId = computed(() => layoutForDeviceType(config.deviceType))
+const nextLabel = computed(() => {
+  if (usesSubwooferSetup(config.deviceType)) return '继续：调节低音炮'
+  return config.listeningMode === 'whole-room'
+    ? '继续：全屋覆盖扫描'
+    : '继续：自动摆位检查'
+})
 const calibrationActiveChannels = computed<SpeakerChannelId[]>(() => {
   if (!testing.value) return []
   const channels: SpeakerChannelId[] = ['front-left', 'front-right']
@@ -244,7 +255,7 @@ function publishMobileWorkflow() {
       },
       {
         id: 'next',
-        label: config.listeningMode === 'whole-room' ? '继续全屋扫描' : '继续摆位检查',
+        label: nextLabel.value.replace('继续：', '继续'),
         enabled: resultStatus.value === 'passed' && !testing.value,
       },
       {
@@ -285,7 +296,7 @@ onUnmounted(() => {
 })
 
 const formatDb = (value: number) => `${value.toFixed(1)} dBFS`
-const next = () => router.push(config.listeningMode === 'whole-room' ? '/measure' : '/placement')
+const next = () => router.push(routeAfterLevel(config.deviceType, config.listeningMode))
 const back = () => router.push('/ambient')
 </script>
 

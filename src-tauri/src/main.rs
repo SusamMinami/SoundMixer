@@ -9,12 +9,14 @@ mod system_eq;
 
 use audio_output::{
     list_output_devices, play_calibration_noise, play_distance_test as play_distance_probe,
-    play_mono_sweep, play_room_scan_noise, AudioOutputDevice,
+    play_mono_sweep, play_room_scan_noise, play_stereo_sweep, AudioOutputDevice,
 };
 use auth::{AccountPlan, AuthService, AuthStatus, PaymentOrder, PaymentProvider};
 use calibration::{
+    analyze_subwoofer_integration as analyze_subwoofer_response, estimate_subwoofer_crossover,
     CalibrationRequest, CalibrationResult, CalibrationSession, ChannelLayout,
     DistanceCompensationResult, ListeningMode, MeasurementChannel, NoiseProfileSummary,
+    SubwooferIntegrationResult,
 };
 use microphone::{
     list_input_devices, parse_calibration_file, AudioInputDevice, MicrophoneCalibrationProfile,
@@ -130,6 +132,60 @@ async fn play_level_calibration_signal(
     tokio::task::spawn_blocking(move || play_calibration_noise(device_id.as_deref()))
         .await
         .map_err(|error| format!("音量校准播放任务失败: {error}"))?
+}
+
+#[tauri::command]
+async fn play_subwoofer_test_signal(
+    state: State<'_, Arc<AppState>>,
+    device_id: Option<String>,
+) -> Result<(), String> {
+    state.auth.require_authenticated().await?;
+    let guard = state.calibration.lock().await;
+    let session = guard
+        .as_ref()
+        .ok_or_else(|| "请先创建测量会话".to_string())?;
+    let sweep = dsp_core::generate_log_sweep(session.sweep).map_err(|error| error.to_string())?;
+    let sample_rate = session.sweep.sample_rate;
+    drop(guard);
+    tokio::task::spawn_blocking(move || play_stereo_sweep(sweep, sample_rate, device_id.as_deref()))
+        .await
+        .map_err(|error| format!("低音炮测试播放任务失败: {error}"))?
+}
+
+#[tauri::command]
+async fn submit_auxiliary_measurement_recording(
+    state: State<'_, Arc<AppState>>,
+    sample_rate: u32,
+    samples: Vec<f32>,
+) -> Result<dsp_core::MeasurementResult, String> {
+    state.auth.require_authenticated().await?;
+    state
+        .calibration
+        .lock()
+        .await
+        .as_ref()
+        .ok_or_else(|| "测量会话不存在".to_string())?
+        .analyze_auxiliary_recording(sample_rate, samples)
+}
+
+#[tauri::command]
+async fn estimate_subwoofer_crossover_hz(
+    state: State<'_, Arc<AppState>>,
+    baseline: dsp_core::MeasurementResult,
+) -> Result<f32, String> {
+    state.auth.require_authenticated().await?;
+    estimate_subwoofer_crossover(&baseline)
+}
+
+#[tauri::command]
+async fn analyze_subwoofer_integration(
+    state: State<'_, Arc<AppState>>,
+    baseline: dsp_core::MeasurementResult,
+    phase_zero: dsp_core::MeasurementResult,
+    phase_inverted: dsp_core::MeasurementResult,
+) -> Result<SubwooferIntegrationResult, String> {
+    state.auth.require_authenticated().await?;
+    analyze_subwoofer_response(&baseline, &phase_zero, &phase_inverted)
 }
 
 #[tauri::command]
@@ -664,6 +720,10 @@ fn main() {
             get_input_devices,
             import_microphone_calibration,
             play_level_calibration_signal,
+            play_subwoofer_test_signal,
+            submit_auxiliary_measurement_recording,
+            estimate_subwoofer_crossover_hz,
+            analyze_subwoofer_integration,
             get_auth_status,
             login,
             register,

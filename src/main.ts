@@ -16,6 +16,7 @@ const routes = [
   { path: '/connect', component: () => import('./views/ConnectPhone.vue') },
   { path: '/ambient', component: () => import('./views/AmbientNoise.vue') },
   { path: '/level', component: () => import('./views/LevelCalibration.vue') },
+  { path: '/subwoofer', component: () => import('./views/SubwooferCalibration.vue') },
   { path: '/placement', component: () => import('./views/PlacementGuide.vue') },
   { path: '/distance', component: () => import('./views/DistanceCalibration.vue') },
   { path: '/measure', component: () => import('./views/Measure.vue') },

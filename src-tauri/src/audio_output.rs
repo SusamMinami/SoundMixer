@@ -139,6 +139,19 @@ pub fn play_mono_sweep(
     )
 }
 
+pub fn play_stereo_sweep(
+    samples: Vec<f32>,
+    source_sample_rate: u32,
+    device_id: Option<&str>,
+) -> Result<(), String> {
+    play_signal(
+        samples,
+        source_sample_rate,
+        OutputRouting::StereoPair,
+        device_id,
+    )
+}
+
 pub fn play_calibration_noise(device_id: Option<&str>) -> Result<(), String> {
     const SAMPLE_RATE: u32 = 48_000;
     play_signal(

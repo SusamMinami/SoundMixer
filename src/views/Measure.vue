@@ -1,8 +1,8 @@
 <template>
   <WizardLayout
     title="声学测量"
-    :current-step="wholeRoom ? 5 : 7"
-    :total-steps="wholeRoom ? 7 : 9"
+    :current-step="measurementStep(config.deviceType, config.listeningMode)"
+    :total-steps="wizardTotalSteps(config.deviceType, config.listeningMode)"
     :can-proceed="allComplete"
     next-text="选择目标曲线"
     @next="next"
@@ -151,6 +151,12 @@ import {
   layoutForDeviceType,
   type SpeakerChannelId,
 } from '../models/speakerLayouts'
+import {
+  measurementStep,
+  routeBeforeMeasurement,
+  usesSubwooferSetup,
+  wizardTotalSteps,
+} from '../models/workflow'
 import {
   createMeasurementSession,
   playMeasurementSweep,
@@ -563,7 +569,11 @@ function publishMobileWorkflow() {
       },
       {
         id: 'back',
-        label: wholeRoom.value ? '返回音量测试' : '返回距离补偿',
+        label: wholeRoom.value && usesSubwooferSetup(config.deviceType)
+          ? '返回低音炮调节'
+          : wholeRoom.value
+            ? '返回音量测试'
+            : '返回距离补偿',
         enabled: !measuring.value,
         kind: 'secondary',
       },
@@ -598,7 +608,10 @@ onUnmounted(() => {
 
 const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
 const next = () => router.push('/curve')
-const back = () => router.push(wholeRoom.value ? '/level' : '/distance')
+const back = () => router.push(routeBeforeMeasurement(
+  config.deviceType,
+  config.listeningMode,
+))
 </script>
 
 <style scoped>

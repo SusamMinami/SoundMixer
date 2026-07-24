@@ -1,8 +1,8 @@
 <template>
   <WizardLayout
     title="目标曲线"
-    :current-step="wholeRoom ? 6 : 8"
-    :total-steps="wholeRoom ? 7 : 9"
+    :current-step="curveStep(config.deviceType, config.listeningMode)"
+    :total-steps="wizardTotalSteps(config.deviceType, config.listeningMode)"
     :can-proceed="!generating"
     :next-text="generating ? '正在生成…' : isPro ? '生成校正' : '生成结果预览'"
     @next="next"
@@ -24,7 +24,7 @@
       <section class="panel">
         <canvas ref="curveCanvas" width="760" height="300"></canvas>
         <div class="legend">
-          <span><i class="measured"></i>五点平均</span>
+          <span><i class="measured"></i>{{ wholeRoom ? '全屋空间平均' : '五点平均' }}</span>
           <span><i class="target"></i>目标曲线</span>
         </div>
 
@@ -65,6 +65,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import WizardLayout from '../components/WizardLayout.vue'
+import { curveStep, wizardTotalSteps } from '../models/workflow'
 import { generateCorrection } from '../services/backend'
 import { isPro } from '../stores/account'
 import {

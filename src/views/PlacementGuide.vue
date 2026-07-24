@@ -1,8 +1,8 @@
 <template>
   <WizardLayout
     title="自动检查音响摆位"
-    :current-step="5"
-    :total-steps="9"
+    :current-step="placementStep(config.deviceType)"
+    :total-steps="wizardTotalSteps(config.deviceType, config.listeningMode)"
     :can-proceed="canProceed"
     next-text="继续距离补偿"
     @next="next"
@@ -97,6 +97,12 @@ import {
   type SpeakerChannelId,
 } from '../models/speakerLayouts'
 import {
+  placementStep,
+  routeBeforePlacement,
+  usesSubwooferSetup,
+  wizardTotalSteps,
+} from '../models/workflow'
+import {
   createMeasurementSession,
   playMeasurementSweep,
   submitMeasurementRecording,
@@ -136,7 +142,7 @@ let disposeAudio: (() => void) | null = null
 let disposeStatus: (() => void) | null = null
 let disposeRemoteAction: (() => void) | null = null
 
-const manualChecks = [
+const manualChecks = computed(() => [
   {
     title: '高音单元接近耳朵高度',
     detail: '单点手机录音不能可靠判断垂直角度，请确认左右高度一致。',
@@ -146,10 +152,12 @@ const manualChecks = [
     detail: '显示器、桌面物品或家具会造成自动测试看到的左右频响差。',
   },
   {
-    title: '低音炮与分频设置保持不变',
-    detail: '普通立体声输出无法独立识别模拟 2.1 系统中的低音炮位置。',
+    title: usesSubwooferSetup(config.deviceType) ? '保持低音炮旋钮不变' : '保持音响设置不变',
+    detail: usesSubwooferSetup(config.deviceType)
+      ? '继续使用上一步实测得到的分频、相位和音量设置。'
+      : '摆位检查与正式测量期间不要调整音量或音调旋钮。',
   },
-]
+])
 
 const canProceed = computed(() => (
   testStatus.value === 'passed'
@@ -300,7 +308,7 @@ const average = (values: number[]) => values.reduce((sum, value) => sum + value,
 const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
 const formatSignedDb = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(1)} dB`
 const next = () => router.push('/distance')
-const back = () => router.push('/level')
+const back = () => router.push(routeBeforePlacement(config.deviceType))
 
 function setPhase(value: string) {
   phaseText.value = value
@@ -332,7 +340,7 @@ function publishMobileWorkflow() {
       },
       {
         id: 'back',
-        label: '返回音量测试',
+        label: usesSubwooferSetup(config.deviceType) ? '返回低音炮调节' : '返回音量测试',
         enabled: !testing.value,
         kind: 'secondary',
       },

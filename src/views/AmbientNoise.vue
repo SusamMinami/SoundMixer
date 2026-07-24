@@ -2,7 +2,7 @@
   <WizardLayout
     title="记录环境噪声"
     :current-step="3"
-    :total-steps="config.listeningMode === 'whole-room' ? 7 : 9"
+    :total-steps="wizardTotalSteps(config.deviceType, config.listeningMode)"
     :can-proceed="canProceed"
     next-text="继续：校准测量音量"
     @next="next"
@@ -84,6 +84,7 @@ import { useRouter } from 'vue-router'
 import AudioWaveform from '../components/AudioWaveform.vue'
 import WizardLayout from '../components/WizardLayout.vue'
 import { channelLayoutForDeviceType } from '../models/speakerLayouts'
+import { wizardTotalSteps } from '../models/workflow'
 import {
   createMeasurementSession,
   submitAmbientRecording,

@@ -7,6 +7,7 @@ import type {
   ListeningMode,
   MicrophoneCalibrationProfile,
   NoiseProfileSummary,
+  SubwooferIntegrationResult,
   UpmixConfig,
   UpmixMode,
 } from '../services/backend'
@@ -66,6 +67,7 @@ export const serverUrl = ref('')
 export const usbMicrophoneCalibration = ref<MicrophoneCalibrationProfile | null>(null)
 export const measurementSession = ref<MeasurementSessionInfo | null>(null)
 export const ambientNoiseProfile = ref<NoiseProfileSummary | null>(null)
+export const subwooferIntegration = ref<SubwooferIntegrationResult | null>(null)
 export const distanceCompensation = ref<DistanceCompensationResult | null>(null)
 export const measurementResults = ref<MeasurementResult[]>([])
 export const roomScanResults = ref<MeasurementResult[]>([])

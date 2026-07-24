@@ -140,6 +140,14 @@ export interface MeasurementResult {
   magnitude_db: number[]
 }
 
+export interface SubwooferIntegrationResult {
+  recommended_crossover_hz: number
+  recommended_phase_deg: 0 | 180
+  phase_advantage_db: number
+  level_adjustment_db: number
+  crossover_integration_db: number
+}
+
 export interface BiquadFilter {
   filter_type: 'peak' | 'low-shelf' | 'high-shelf'
   frequency_hz: number
@@ -377,6 +385,38 @@ export function importMicrophoneCalibration(
 
 export function playLevelCalibrationSignal(deviceId: string | null): Promise<void> {
   return requireTauri<void>('play_level_calibration_signal', { deviceId })
+}
+
+export function playSubwooferTestSignal(deviceId: string | null): Promise<void> {
+  return requireTauri<void>('play_subwoofer_test_signal', { deviceId })
+}
+
+export function submitAuxiliaryMeasurementRecording(
+  sampleRate: number,
+  samples: number[],
+): Promise<MeasurementResult> {
+  return requireTauri<MeasurementResult>('submit_auxiliary_measurement_recording', {
+    sampleRate,
+    samples,
+  })
+}
+
+export function estimateSubwooferCrossover(
+  baseline: MeasurementResult,
+): Promise<number> {
+  return requireTauri<number>('estimate_subwoofer_crossover_hz', { baseline })
+}
+
+export function analyzeSubwooferIntegration(
+  baseline: MeasurementResult,
+  phaseZero: MeasurementResult,
+  phaseInverted: MeasurementResult,
+): Promise<SubwooferIntegrationResult> {
+  return requireTauri<SubwooferIntegrationResult>('analyze_subwoofer_integration', {
+    baseline,
+    phaseZero,
+    phaseInverted,
+  })
 }
 
 export function playMeasurementSweep(

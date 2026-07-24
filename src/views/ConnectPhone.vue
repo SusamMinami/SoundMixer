@@ -2,7 +2,7 @@
   <WizardLayout
     title="连接测量麦克风"
     :current-step="2"
-    :total-steps="config.listeningMode === 'whole-room' ? 7 : 9"
+    :total-steps="wizardTotalSteps(config.deviceType, config.listeningMode)"
     :can-proceed="canProceed"
     next-text="继续：记录环境噪声"
     @next="next"
@@ -167,6 +167,7 @@ import { useRouter } from 'vue-router'
 import QRCode from 'qrcode'
 import AudioWaveform from '../components/AudioWaveform.vue'
 import WizardLayout from '../components/WizardLayout.vue'
+import { wizardTotalSteps } from '../models/workflow'
 import {
   getInputDevices,
   getServerInfo,

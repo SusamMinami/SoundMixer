@@ -2,7 +2,7 @@
   <WizardLayout
     title="选择你的音响类型"
     :current-step="1"
-    :total-steps="config.listeningMode === 'whole-room' ? 7 : 9"
+    :total-steps="wizardTotalSteps(selectedType, config.listeningMode)"
     :can-proceed="canProceed"
     @next="next"
     @back="back"
@@ -129,6 +129,10 @@
               声道数来自 Windows/驱动协商，不代表软件已经识别到每只实体音箱；正式测量前必须逐声道试听。
               电脑经电视再到功放时，优先使用 eARC 直通，或将电脑直接接入功放的 HDMI 输入。
             </p>
+            <p v-if="selectedType === '2.1'" class="model-note">
+              模拟 2.1 仍是两声道输出。音量测试后会增加三次低音炮整合测量，由你切换电源和相位，
+              软件给出分频、相位与音量旋钮建议。
+            </p>
           </div>
 
           <div class="feature-settings">
@@ -174,6 +178,7 @@ import { useRouter } from 'vue-router'
 import SpeakerLayout3D from '../components/SpeakerLayout3D.vue'
 import WizardLayout from '../components/WizardLayout.vue'
 import { layoutForDeviceType, type SpeakerLayoutId } from '../models/speakerLayouts'
+import { wizardTotalSteps } from '../models/workflow'
 import {
   getOutputDevices,
   openApoDeviceSelector,
@@ -189,6 +194,7 @@ import {
   loadedProfileId,
   loadedProfileName,
   roomScanResults,
+  subwooferIntegration,
   type DeviceType,
 } from '../stores/tuning'
 
@@ -313,6 +319,7 @@ const next = () => {
   distanceCompensation.value = null
   measurementResults.value = []
   roomScanResults.value = []
+  subwooferIntegration.value = null
   calibrationResult.value = null
   router.push('/connect')
 }
