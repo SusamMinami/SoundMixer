@@ -196,12 +196,13 @@ function rebuildLayout() {
   updateVisualStates()
 
   if (camera && controls) {
+    const surroundLayout = props.layout === '4.0' || props.layout === '5.1'
     camera.position.set(
-      props.layout === '5.1' ? 7.6 : 6.8,
-      props.layout === '5.1' ? 7.1 : 6.4,
-      props.layout === '5.1' ? 8.7 : 7.8,
+      surroundLayout ? 7.6 : 6.8,
+      surroundLayout ? 7.1 : 6.4,
+      surroundLayout ? 8.7 : 7.8,
     )
-    controls.target.set(0, 0.45, props.layout === '5.1' ? 0 : -0.2)
+    controls.target.set(0, 0.45, surroundLayout ? 0 : -0.2)
     controls.update()
   }
 }

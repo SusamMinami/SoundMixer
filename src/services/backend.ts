@@ -37,9 +37,26 @@ export interface MeasurementSessionInfo {
   sweep_duration_seconds: number
   sweep_samples: number[]
   channels: MeasurementChannel[]
+  listening_mode: ListeningMode
 }
 
-export type ChannelLayout = 'stereo' | 'surround-5.1'
+export type ChannelLayout = 'stereo' | 'surround-4.0' | 'surround-5.1'
+export type ListeningMode = 'fixed-position' | 'whole-room'
+export type UpmixMode = 'music' | 'cinema' | 'ambient'
+
+export interface UpmixConfig {
+  sample_rate: number
+  fft_size: number
+  mode: UpmixMode
+  center_gain_db: number
+  surround_gain_db: number
+  center_focus: number
+  ambience: number
+  lfe_enabled: boolean
+  lfe_gain_db: number
+  lfe_cutoff_hz: number
+  output_gain_db: number
+}
 
 export interface MeasurementChannel {
   id: string
@@ -56,6 +73,28 @@ export interface NoiseProfileSummary {
   peak_dbfs: number
 }
 
+export interface DistanceTestInfo {
+  duration_seconds: number
+  channel_count: number
+  repeats: number
+}
+
+export interface DistanceChannelCompensation {
+  id: string
+  label: string
+  output_channel: number
+  arrival_offset_ms: number
+  relative_distance_m: number
+  compensation_delay_ms: number
+  repeatability_ms: number
+}
+
+export interface DistanceCompensationResult {
+  clock_drift_ppm: number
+  reference_channel: number
+  channels: DistanceChannelCompensation[]
+}
+
 export interface AudioOutputDevice {
   id: string
   name: string
@@ -64,6 +103,9 @@ export interface AudioOutputDevice {
   channels: number
   endpoint_id: string | null
   apo_enabled: boolean | null
+  is_hdmi: boolean
+  speaker_mask: number | null
+  speaker_positions: string[]
 }
 
 export interface AudioInputDevice {
@@ -107,6 +149,7 @@ export interface BiquadFilter {
 
 export interface CalibrationResult {
   session_id: string
+  listening_mode: ListeningMode
   frequencies_hz: number[]
   measured_magnitude_db: number[]
   target_magnitude_db: number[]
@@ -128,6 +171,8 @@ export interface CalibrationResult {
     pre_delay_ms: number
   }>
   noise_profile: NoiseProfileSummary | null
+  delay_channels_ms: number[]
+  distance_compensation: DistanceCompensationResult | null
 }
 
 export interface CalibrationRequest {
@@ -148,6 +193,51 @@ export interface EqBackendStatus {
   device_apo_enabled: boolean | null
   root_include_registered: boolean
   message: string
+}
+
+export interface SavedProfileSummary {
+  id: string
+  name: string
+  created_at: number
+  updated_at: number
+  output_device_id: string
+  output_device_name: string
+  device_type: string
+  listening_mode: ListeningMode
+  upmix_config: UpmixConfig | null
+  channel_count: number
+  active: boolean
+}
+
+export interface SavedProfile {
+  schema_version: number
+  id: string
+  name: string
+  created_at: number
+  updated_at: number
+  output_device_id: string
+  output_device_name: string
+  device_type: string
+  listening_mode: ListeningMode
+  upmix_config: UpmixConfig | null
+  channel_names: string[]
+  correction: CalibrationResult
+}
+
+export interface SaveProfileRequest {
+  name: string
+  output_device_id: string
+  output_device_name: string
+  device_type: string
+  upmix_config: UpmixConfig | null
+  mark_active: boolean
+}
+
+export interface UpmixPreview {
+  output_frames: number
+  latency_samples: number
+  channel_rms_db: number[]
+  downmix_error_db: number
 }
 
 const defaultServerInfo: ServerInfo = {
@@ -205,11 +295,37 @@ export function checkPaymentOrder(orderId: string): Promise<PaymentOrder> {
 
 export function createMeasurementSession(
   channelLayout: ChannelLayout,
+  listeningMode: ListeningMode,
   microphoneCalibration: MicrophoneCalibrationProfile | null = null,
 ): Promise<MeasurementSessionInfo> {
   return requireTauri<MeasurementSessionInfo>('create_measurement_session', {
     channelLayout,
+    listeningMode,
     microphoneCalibration,
+  })
+}
+
+export function playRoomScanSignal(
+  channel: number,
+  durationSeconds: number,
+  deviceId: string | null,
+): Promise<void> {
+  return requireTauri<void>('play_room_scan_signal', {
+    channel,
+    durationSeconds,
+    deviceId,
+  })
+}
+
+export function submitRoomScanRecording(
+  channelIndex: number,
+  sampleRate: number,
+  samples: number[],
+): Promise<MeasurementResult> {
+  return requireTauri<MeasurementResult>('submit_room_scan_recording', {
+    channelIndex,
+    sampleRate,
+    samples,
   })
 }
 
@@ -218,6 +334,24 @@ export function submitAmbientRecording(
   samples: number[],
 ): Promise<NoiseProfileSummary> {
   return requireTauri<NoiseProfileSummary>('submit_ambient_recording', {
+    sampleRate,
+    samples,
+  })
+}
+
+export function prepareDistanceTest(): Promise<DistanceTestInfo> {
+  return requireTauri<DistanceTestInfo>('prepare_distance_test')
+}
+
+export function playDistanceTestSignal(deviceId: string | null): Promise<void> {
+  return requireTauri<void>('play_distance_test_signal', { deviceId })
+}
+
+export function submitDistanceRecording(
+  sampleRate: number,
+  samples: number[],
+): Promise<DistanceCompensationResult> {
+  return requireTauri<DistanceCompensationResult>('submit_distance_recording', {
     sampleRate,
     samples,
   })
@@ -279,8 +413,13 @@ export function getEqStatus(
 export function applyCorrection(
   profileName: string,
   outputDeviceId: string | null,
+  upmixConfig: UpmixConfig | null = null,
 ): Promise<void> {
-  return requireTauri<void>('apply_correction', { profileName, outputDeviceId })
+  return requireTauri<void>('apply_correction', {
+    profileName,
+    outputDeviceId,
+    upmixConfig,
+  })
 }
 
 export function setCorrectionEnabled(enabled: boolean): Promise<void> {
@@ -289,6 +428,33 @@ export function setCorrectionEnabled(enabled: boolean): Promise<void> {
 
 export function openApoDeviceSelector(): Promise<void> {
   return requireTauri<void>('open_apo_device_selector')
+}
+
+export function listSavedProfiles(): Promise<SavedProfileSummary[]> {
+  return requireTauri<SavedProfileSummary[]>('list_saved_profiles')
+}
+
+export function saveCurrentProfile(request: SaveProfileRequest): Promise<SavedProfile> {
+  return requireTauri<SavedProfile>('save_current_profile', { request })
+}
+
+export function loadSavedProfile(profileId: string): Promise<SavedProfile> {
+  return requireTauri<SavedProfile>('load_saved_profile', { profileId })
+}
+
+export function applySavedProfile(profileId: string): Promise<void> {
+  return requireTauri<void>('apply_saved_profile', { profileId })
+}
+
+export function deleteSavedProfile(profileId: string): Promise<void> {
+  return requireTauri<void>('delete_saved_profile', { profileId })
+}
+
+export function previewUpmix(
+  config: UpmixConfig,
+  stereoSamples: number[],
+): Promise<UpmixPreview> {
+  return requireTauri<UpmixPreview>('preview_upmix', { config, stereoSamples })
 }
 
 function requireTauri<T>(

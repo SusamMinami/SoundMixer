@@ -1,8 +1,8 @@
 <template>
   <WizardLayout
     title="目标曲线"
-    :current-step="7"
-    :total-steps="8"
+    :current-step="wholeRoom ? 6 : 8"
+    :total-steps="wholeRoom ? 7 : 9"
     :can-proceed="!generating"
     :next-text="generating ? '正在生成…' : isPro ? '生成校正' : '生成结果预览'"
     @next="next"
@@ -41,19 +41,19 @@
 
         <div class="mode-row">
           <button
-            :class="{ active: config.useMixedPhase, locked: !isPro }"
+            :class="{ active: config.useMixedPhase, locked: !isPro || wholeRoom }"
             @click="selectMixedPhase"
           >
             <strong>混合相位 FIR</strong>
-            <span>{{ isPro ? '幅度与群延迟校正，约 15 ms 预延迟' : '专业版功能' }}</span>
+            <span>{{ wholeRoom ? '全屋移动测量没有固定相位参考' : isPro ? '幅度与群延迟校正，约 15 ms 预延迟' : '专业版功能' }}</span>
           </button>
           <button :class="{ active: !config.useMixedPhase }" @click="config.useMixedPhase = false">
             <strong>低延迟 PEQ</strong>
             <span>只校正幅度，适合游戏与实时监听</span>
           </button>
         </div>
-        <p v-if="!isPro" class="plan-note">
-          免费版使用低延迟 PEQ 生成结果预览，不保存或应用配置。
+        <p v-if="!isPro || wholeRoom" class="plan-note">
+          {{ wholeRoom ? '全屋背景音乐模式只使用空间平均 PEQ，避免对随位置变化的相位进行过度校正。' : '免费版使用低延迟 PEQ 生成结果预览，不保存或应用配置。' }}
         </p>
         <p v-if="errorMessage" class="error">{{ errorMessage }}</p>
       </section>
@@ -62,7 +62,7 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import WizardLayout from '../components/WizardLayout.vue'
 import { generateCorrection } from '../services/backend'
@@ -78,6 +78,7 @@ const router = useRouter()
 const curveCanvas = ref<HTMLCanvasElement | null>(null)
 const generating = ref(false)
 const errorMessage = ref('')
+const wholeRoom = computed(() => config.listeningMode === 'whole-room')
 
 const presets: Array<{ id: TargetCurve; name: string; desc: string }> = [
   { id: 'harman', name: '室内自然', desc: '温和低频架与高频滚降' },
@@ -86,7 +87,7 @@ const presets: Array<{ id: TargetCurve; name: string; desc: string }> = [
 ]
 
 function selectMixedPhase() {
-  if (!isPro.value) {
+  if (!isPro.value || wholeRoom.value) {
     config.useMixedPhase = false
     return
   }
@@ -210,7 +211,7 @@ watch(
 )
 onMounted(drawCurve)
 onMounted(() => {
-  if (!isPro.value) config.useMixedPhase = false
+  if (!isPro.value || wholeRoom.value) config.useMixedPhase = false
 })
 </script>
 

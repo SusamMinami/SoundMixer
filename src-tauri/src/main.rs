@@ -4,19 +4,22 @@ mod audio_output;
 mod auth;
 mod calibration;
 mod microphone;
+mod profile_store;
 mod system_eq;
 
 use audio_output::{
-    list_output_devices, play_calibration_noise, play_mono_sweep, AudioOutputDevice,
+    list_output_devices, play_calibration_noise, play_distance_test as play_distance_probe,
+    play_mono_sweep, play_room_scan_noise, AudioOutputDevice,
 };
 use auth::{AccountPlan, AuthService, AuthStatus, PaymentOrder, PaymentProvider};
 use calibration::{
-    CalibrationRequest, CalibrationResult, CalibrationSession, ChannelLayout, MeasurementChannel,
-    NoiseProfileSummary,
+    CalibrationRequest, CalibrationResult, CalibrationSession, ChannelLayout,
+    DistanceCompensationResult, ListeningMode, MeasurementChannel, NoiseProfileSummary,
 };
 use microphone::{
     list_input_devices, parse_calibration_file, AudioInputDevice, MicrophoneCalibrationProfile,
 };
+use profile_store::{ProfileStore, SaveProfileRequest, SavedProfile, SavedProfileSummary};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -34,6 +37,7 @@ struct AppState {
     calibration: Mutex<Option<CalibrationSession>>,
     correction: Mutex<Option<CalibrationResult>>,
     eq_backend: Box<dyn SystemEqBackend>,
+    profiles: ProfileStore,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -43,6 +47,22 @@ struct MeasurementSessionInfo {
     sweep_duration_seconds: f32,
     sweep_samples: Vec<f32>,
     channels: Vec<MeasurementChannel>,
+    listening_mode: ListeningMode,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct UpmixPreview {
+    output_frames: usize,
+    latency_samples: usize,
+    channel_rms_db: Vec<f32>,
+    downmix_error_db: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct DistanceTestInfo {
+    duration_seconds: f32,
+    channel_count: usize,
+    repeats: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -164,10 +184,11 @@ async fn check_payment_order(
 async fn create_measurement_session(
     state: State<'_, Arc<AppState>>,
     channel_layout: ChannelLayout,
+    listening_mode: ListeningMode,
     microphone_calibration: Option<MicrophoneCalibrationProfile>,
 ) -> Result<MeasurementSessionInfo, String> {
     state.auth.require_authenticated().await?;
-    let (mut session, sweep_samples) = CalibrationSession::new(channel_layout)?;
+    let (mut session, sweep_samples) = CalibrationSession::new(channel_layout, listening_mode)?;
     session.set_microphone_calibration(microphone_calibration);
     let info = MeasurementSessionInfo {
         id: session.id.clone(),
@@ -175,10 +196,43 @@ async fn create_measurement_session(
         sweep_duration_seconds: session.sweep.duration_seconds,
         sweep_samples,
         channels: session.channels.clone(),
+        listening_mode,
     };
     *state.calibration.lock().await = Some(session);
     *state.correction.lock().await = None;
     Ok(info)
+}
+
+#[tauri::command]
+async fn play_room_scan_signal(
+    state: State<'_, Arc<AppState>>,
+    channel: usize,
+    duration_seconds: f32,
+    device_id: Option<String>,
+) -> Result<(), String> {
+    state.auth.require_authenticated().await?;
+    tokio::task::spawn_blocking(move || {
+        play_room_scan_noise(duration_seconds, channel, device_id.as_deref())
+    })
+    .await
+    .map_err(|error| format!("全屋扫描播放任务失败: {error}"))?
+}
+
+#[tauri::command]
+async fn submit_room_scan_recording(
+    state: State<'_, Arc<AppState>>,
+    channel_index: usize,
+    sample_rate: u32,
+    samples: Vec<f32>,
+) -> Result<dsp_core::MeasurementResult, String> {
+    state.auth.require_authenticated().await?;
+    state
+        .calibration
+        .lock()
+        .await
+        .as_mut()
+        .ok_or_else(|| "测量会话不存在".to_string())?
+        .add_room_scan_recording(channel_index, sample_rate, samples)
 }
 
 #[tauri::command]
@@ -193,6 +247,59 @@ async fn submit_ambient_recording(
         .as_mut()
         .ok_or_else(|| "请先创建测量会话".to_string())?
         .set_ambient_recording(sample_rate, samples)
+}
+
+#[tauri::command]
+async fn prepare_distance_test(
+    state: State<'_, Arc<AppState>>,
+) -> Result<DistanceTestInfo, String> {
+    state.auth.require_authenticated().await?;
+    let plan = state
+        .calibration
+        .lock()
+        .await
+        .as_mut()
+        .ok_or_else(|| "请先创建测量会话".to_string())?
+        .prepare_distance_test()?;
+    Ok(DistanceTestInfo {
+        duration_seconds: plan.duration_seconds(),
+        channel_count: plan.measured_channels.len(),
+        repeats: plan.repeats,
+    })
+}
+
+#[tauri::command]
+async fn play_distance_test_signal(
+    state: State<'_, Arc<AppState>>,
+    device_id: Option<String>,
+) -> Result<(), String> {
+    state.auth.require_authenticated().await?;
+    let plan = state
+        .calibration
+        .lock()
+        .await
+        .as_ref()
+        .ok_or_else(|| "测量会话不存在".to_string())?
+        .distance_test_plan()?;
+    tokio::task::spawn_blocking(move || play_distance_probe(&plan, device_id.as_deref()))
+        .await
+        .map_err(|error| format!("距离测试播放任务失败: {error}"))?
+}
+
+#[tauri::command]
+async fn submit_distance_recording(
+    state: State<'_, Arc<AppState>>,
+    sample_rate: u32,
+    samples: Vec<f32>,
+) -> Result<DistanceCompensationResult, String> {
+    state.auth.require_authenticated().await?;
+    state
+        .calibration
+        .lock()
+        .await
+        .as_mut()
+        .ok_or_else(|| "测量会话不存在".to_string())?
+        .add_distance_recording(sample_rate, samples)
 }
 
 #[tauri::command]
@@ -269,6 +376,7 @@ async fn apply_correction(
     state: State<'_, Arc<AppState>>,
     profile_name: String,
     output_device_id: Option<String>,
+    upmix_config: Option<dsp_core::UpmixConfig>,
 ) -> Result<(), String> {
     state.auth.require_pro().await?;
     let output_device_id =
@@ -301,8 +409,143 @@ async fn apply_correction(
             peq_channels: correction.peq_channels.clone(),
             fir_channels: correction.fir_channels.clone(),
             channel_names,
+            delay_channels_ms: correction.delay_channels_ms.clone(),
+            upmix_config,
         })
         .await
+}
+
+#[tauri::command]
+async fn list_saved_profiles(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<SavedProfileSummary>, String> {
+    state.auth.require_authenticated().await?;
+    state.profiles.list()
+}
+
+#[tauri::command]
+async fn save_current_profile(
+    state: State<'_, Arc<AppState>>,
+    request: SaveProfileRequest,
+) -> Result<SavedProfile, String> {
+    state.auth.require_pro().await?;
+    let correction = state
+        .correction
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| "请先生成校正结果".to_string())?;
+    let channel_names = state
+        .calibration
+        .lock()
+        .await
+        .as_ref()
+        .map(|session| {
+            session
+                .channels
+                .iter()
+                .map(|channel| channel.apo_channel.clone())
+                .collect()
+        })
+        .unwrap_or_else(|| default_channel_names(correction.channel_results.len()));
+    let mark_active = request.mark_active;
+    let profile = state.profiles.save(request, correction, channel_names)?;
+    if mark_active {
+        state.profiles.set_active(&profile.id)?;
+    }
+    Ok(profile)
+}
+
+#[tauri::command]
+async fn load_saved_profile(
+    state: State<'_, Arc<AppState>>,
+    profile_id: String,
+) -> Result<SavedProfile, String> {
+    state.auth.require_pro().await?;
+    let profile = state.profiles.load(&profile_id)?;
+    *state.correction.lock().await = Some(profile.correction.clone());
+    Ok(profile)
+}
+
+#[tauri::command]
+async fn apply_saved_profile(
+    state: State<'_, Arc<AppState>>,
+    profile_id: String,
+) -> Result<(), String> {
+    state.auth.require_pro().await?;
+    let profile = state.profiles.load(&profile_id)?;
+    state
+        .eq_backend
+        .apply(&EqProfile {
+            name: profile.name.clone(),
+            output_device_id: Some(profile.output_device_id.clone()),
+            preamp_db: profile.correction.preamp_db,
+            peq_channels: profile.correction.peq_channels.clone(),
+            fir_channels: profile.correction.fir_channels.clone(),
+            channel_names: profile.channel_names.clone(),
+            delay_channels_ms: profile.correction.delay_channels_ms.clone(),
+            upmix_config: profile.upmix_config,
+        })
+        .await?;
+    *state.correction.lock().await = Some(profile.correction);
+    state.profiles.set_active(&profile_id)
+}
+
+#[tauri::command]
+async fn delete_saved_profile(
+    state: State<'_, Arc<AppState>>,
+    profile_id: String,
+) -> Result<(), String> {
+    state.auth.require_authenticated().await?;
+    state.profiles.delete(&profile_id)
+}
+
+#[tauri::command]
+async fn preview_upmix(
+    state: State<'_, Arc<AppState>>,
+    config: dsp_core::UpmixConfig,
+    stereo_samples: Vec<f32>,
+) -> Result<UpmixPreview, String> {
+    state.auth.require_authenticated().await?;
+    if stereo_samples.len() > config.sample_rate as usize * 2 * 10 {
+        return Err("上混预览最多处理 10 秒立体声".to_string());
+    }
+    let output =
+        dsp_core::upmix_stereo(&stereo_samples, config).map_err(|error| error.to_string())?;
+    let output_frames = output.len() / 6;
+    let mut channel_rms_db = Vec::with_capacity(6);
+    for channel in 0..6 {
+        let power = output
+            .chunks_exact(6)
+            .map(|frame| frame[channel] * frame[channel])
+            .sum::<f32>()
+            / output_frames.max(1) as f32;
+        channel_rms_db.push(amplitude_to_db(power.sqrt()));
+    }
+    let gain = 10.0_f32.powf(config.output_gain_db / 20.0);
+    let mut error_power = 0.0_f64;
+    let mut reference_power = 0.0_f64;
+    for (index, frame) in output.chunks_exact(6).enumerate().skip(config.fft_size) {
+        let Some(input) = stereo_samples.get(index * 2..index * 2 + 2) else {
+            break;
+        };
+        let reconstructed = [
+            frame[0] + (frame[2] + frame[4]) * std::f32::consts::FRAC_1_SQRT_2,
+            frame[1] + (frame[2] + frame[5]) * std::f32::consts::FRAC_1_SQRT_2,
+        ];
+        for channel in 0..2 {
+            let reference = input[channel] * gain;
+            error_power += (reconstructed[channel] - reference).powi(2) as f64;
+            reference_power += reference.powi(2) as f64;
+        }
+    }
+    let relative_error = (error_power / reference_power.max(1e-18)).sqrt();
+    Ok(UpmixPreview {
+        output_frames,
+        latency_samples: config.fft_size / 2,
+        channel_rms_db,
+        downmix_error_db: 20.0 * (relative_error.max(1e-12) as f32).log10(),
+    })
 }
 
 #[tauri::command]
@@ -378,18 +621,33 @@ fn app_data_dir(app: &tauri::App) -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("."))
 }
 
+fn default_channel_names(channel_count: usize) -> Vec<String> {
+    if channel_count == 2 {
+        vec!["L".to_string(), "R".to_string()]
+    } else {
+        (1..=channel_count).map(|index| index.to_string()).collect()
+    }
+}
+
+fn amplitude_to_db(value: f32) -> f32 {
+    20.0 * value.max(1e-8).log10()
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let app_data = app_data_dir(app);
+            let resource_dir = app.path().resource_dir().ok();
             std::fs::create_dir_all(&app_data)?;
+            let profiles = ProfileStore::new(&app_data);
             let state = Arc::new(AppState {
                 auth: AuthService::new(app_data.join("auth")),
                 calibration: Mutex::new(None),
                 correction: Mutex::new(None),
-                eq_backend: create_system_eq_backend(app_data),
+                eq_backend: create_system_eq_backend(app_data, resource_dir),
+                profiles,
             });
             app.manage(state.clone());
             tauri::async_runtime::spawn(async move {
@@ -413,12 +671,23 @@ fn main() {
             create_payment_order,
             check_payment_order,
             create_measurement_session,
+            play_room_scan_signal,
+            submit_room_scan_recording,
             submit_ambient_recording,
+            prepare_distance_test,
+            play_distance_test_signal,
+            submit_distance_recording,
             play_measurement_sweep,
             submit_measurement_recording,
             generate_correction,
             get_eq_status,
             apply_correction,
+            list_saved_profiles,
+            save_current_profile,
+            load_saved_profile,
+            apply_saved_profile,
+            delete_saved_profile,
+            preview_upmix,
             set_correction_enabled,
             open_apo_device_selector,
         ])

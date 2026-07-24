@@ -40,7 +40,7 @@
         <strong>免费版</strong>
         <span>摆位引导、完整测量和结果预览，不保存或应用配置。</span>
         <strong>专业版</strong>
-        <span>一次性购买，解锁系统 EQ、混合相位、A/B 和当前校正保存。</span>
+        <span>一次性购买，解锁系统 EQ、混合相位、A/B 和命名方案恢复。</span>
       </div>
     </section>
   </div>

@@ -1,6 +1,6 @@
 import type { ChannelLayout } from '../services/backend'
 
-export type SpeakerLayoutId = '2.0' | '2.1' | '5.1'
+export type SpeakerLayoutId = '2.0' | '2.1' | '4.0' | '5.1'
 
 export type SpeakerChannelId =
   | 'front-left'
@@ -104,6 +104,20 @@ const surroundRight: SpeakerPlacement = {
   outputChannel: 5,
 }
 
+const quadSurroundLeft: SpeakerPlacement = {
+  ...surroundLeft,
+  label: '左后环绕音箱',
+  shortLabel: 'RL',
+  outputChannel: 2,
+}
+
+const quadSurroundRight: SpeakerPlacement = {
+  ...surroundRight,
+  label: '右后环绕音箱',
+  shortLabel: 'RR',
+  outputChannel: 3,
+}
+
 export const speakerLayouts: Record<SpeakerLayoutId, SpeakerLayout> = {
   '2.0': {
     id: '2.0',
@@ -118,6 +132,13 @@ export const speakerLayouts: Record<SpeakerLayoutId, SpeakerLayout> = {
     description: '左右音箱负责定位，低音炮由系统分频联动',
     listenerPosition: [0, 0, 1.72],
     speakers: [frontLeft, frontRight, subwoofer],
+  },
+  '4.0': {
+    id: '4.0',
+    label: '4.0 四声道',
+    description: '左右前置与约 110° 左右后环绕组成的无中置、无低音炮布局',
+    listenerPosition: [0, 0, 0.92],
+    speakers: [frontLeft, frontRight, quadSurroundLeft, quadSurroundRight],
   },
   '5.1': {
     id: '5.1',
@@ -139,6 +160,7 @@ export function layoutForDeviceType(
   deviceType: string | null | undefined,
 ): SpeakerLayoutId {
   if (deviceType === '2.1') return '2.1'
+  if (deviceType === '4.0') return '4.0'
   if (deviceType === '5.1') return '5.1'
   return '2.0'
 }
@@ -146,6 +168,7 @@ export function layoutForDeviceType(
 export function channelLayoutForDeviceType(
   deviceType: string | null | undefined,
 ): ChannelLayout {
+  if (deviceType === '4.0') return 'surround-4.0'
   return deviceType === '5.1' ? 'surround-5.1' : 'stereo'
 }
 

@@ -21,6 +21,9 @@ pub struct AudioOutputDevice {
     pub channels: u16,
     pub endpoint_id: Option<String>,
     pub apo_enabled: Option<bool>,
+    pub is_hdmi: bool,
+    pub speaker_mask: Option<u32>,
+    pub speaker_positions: Vec<String>,
 }
 
 #[cfg(target_os = "windows")]
@@ -29,6 +32,8 @@ struct WindowsOutputEndpoint {
     id: String,
     cpal_name: String,
     apo_enabled: bool,
+    is_hdmi: bool,
+    speaker_mask: Option<u32>,
 }
 
 pub fn list_output_devices() -> Result<Vec<AudioOutputDevice>, String> {
@@ -67,6 +72,21 @@ pub fn list_output_devices() -> Result<Vec<AudioOutputDevice>, String> {
                 apo_enabled: endpoint.map(|endpoint| endpoint.apo_enabled),
                 #[cfg(not(target_os = "windows"))]
                 apo_enabled: None,
+                #[cfg(target_os = "windows")]
+                is_hdmi: endpoint.map(|endpoint| endpoint.is_hdmi).unwrap_or(false),
+                #[cfg(not(target_os = "windows"))]
+                is_hdmi: false,
+                #[cfg(target_os = "windows")]
+                speaker_mask: endpoint.and_then(|endpoint| endpoint.speaker_mask),
+                #[cfg(not(target_os = "windows"))]
+                speaker_mask: None,
+                #[cfg(target_os = "windows")]
+                speaker_positions: endpoint
+                    .and_then(|endpoint| endpoint.speaker_mask)
+                    .map(speaker_positions)
+                    .unwrap_or_default(),
+                #[cfg(not(target_os = "windows"))]
+                speaker_positions: Vec::new(),
             })
         })
         .collect();
@@ -86,6 +106,15 @@ pub fn output_device_name(device_id: &str) -> Option<String> {
         let _ = device_id;
         None
     }
+}
+
+#[cfg(target_os = "windows")]
+pub fn output_device_channel_count(device_id: &str) -> Option<usize> {
+    list_output_devices()
+        .ok()?
+        .into_iter()
+        .find(|device| device.id.eq_ignore_ascii_case(device_id))
+        .map(|device| device.channels as usize)
 }
 
 #[cfg(target_os = "windows")]
@@ -113,9 +142,39 @@ pub fn play_mono_sweep(
 pub fn play_calibration_noise(device_id: Option<&str>) -> Result<(), String> {
     const SAMPLE_RATE: u32 = 48_000;
     play_signal(
-        generate_pink_noise(SAMPLE_RATE, 3.0),
+        dsp_core::generate_pink_noise(SAMPLE_RATE, 3.0).map_err(|error| error.to_string())?,
         SAMPLE_RATE,
         OutputRouting::StereoPair,
+        device_id,
+    )
+}
+
+pub fn play_room_scan_noise(
+    duration_seconds: f32,
+    channel: usize,
+    device_id: Option<&str>,
+) -> Result<(), String> {
+    const SAMPLE_RATE: u32 = 48_000;
+    if !(8.0..=30.0).contains(&duration_seconds) {
+        return Err("全屋扫描噪声时长必须在 8 至 30 秒之间".to_string());
+    }
+    play_signal(
+        dsp_core::generate_pink_noise(SAMPLE_RATE, duration_seconds)
+            .map_err(|error| error.to_string())?,
+        SAMPLE_RATE,
+        OutputRouting::Channel(channel),
+        device_id,
+    )
+}
+
+pub fn play_distance_test(
+    plan: &dsp_core::DistanceTestPlan,
+    device_id: Option<&str>,
+) -> Result<(), String> {
+    play_signal(
+        dsp_core::render_distance_test(plan).map_err(|error| error.to_string())?,
+        plan.sample_rate,
+        OutputRouting::Interleaved(plan.channel_count),
         device_id,
     )
 }
@@ -124,6 +183,16 @@ pub fn play_calibration_noise(device_id: Option<&str>) -> Result<(), String> {
 enum OutputRouting {
     Channel(usize),
     StereoPair,
+    Interleaved(usize),
+}
+
+impl OutputRouting {
+    fn source_channels(self) -> usize {
+        match self {
+            Self::Channel(_) | Self::StereoPair => 1,
+            Self::Interleaved(channels) => channels,
+        }
+    }
 }
 
 fn play_signal(
@@ -152,13 +221,30 @@ fn play_signal(
         .default_output_config()
         .map_err(|error| format!("无法读取输出格式: {error}"))?;
     let output_sample_rate = supported.sample_rate().0;
+    let stream_config = supported.config();
+    let channels = stream_config.channels as usize;
+    let source_channels = routing.source_channels();
+    if source_channels == 0 || !samples.len().is_multiple_of(source_channels) {
+        return Err("测试信号的声道数据无效".to_string());
+    }
+    if matches!(routing, OutputRouting::Interleaved(_)) && source_channels != channels {
+        return Err(format!(
+            "距离测试需要 {source_channels} 声道输出，但设备当前为 {channels} 声道"
+        ));
+    }
     let resampled = if output_sample_rate == source_sample_rate {
         samples
+    } else if source_channels > 1 {
+        resample_interleaved_linear(
+            &samples,
+            source_channels,
+            source_sample_rate,
+            output_sample_rate,
+        )
     } else {
         resample_linear(&samples, source_sample_rate, output_sample_rate)
     };
-    let stream_config = supported.config();
-    let channels = stream_config.channels as usize;
+    let total_frames = resampled.len() / source_channels;
     let progress = Arc::new(AtomicUsize::new(0));
     let samples = Arc::new(resampled);
     let stream_error = Arc::new(Mutex::new(None));
@@ -270,8 +356,8 @@ fn play_signal(
         .play()
         .map_err(|error| format!("无法开始播放测试信号: {error}"))?;
     let started_at = Instant::now();
-    let timeout = Duration::from_secs_f64(samples.len() as f64 / output_sample_rate as f64 + 3.0);
-    while progress.load(Ordering::Acquire) < samples.len() {
+    let timeout = Duration::from_secs_f64(total_frames as f64 / output_sample_rate as f64 + 3.0);
+    while progress.load(Ordering::Acquire) < total_frames {
         if let Some(error) = stream_error
             .lock()
             .ok()
@@ -307,23 +393,27 @@ where
             move |output: &mut [T], _| {
                 for frame in output.chunks_mut(channels) {
                     let index = progress.fetch_add(1, Ordering::AcqRel);
-                    let sample = samples.get(index).copied().unwrap_or(0.0);
+                    let mono_sample = samples.get(index).copied().unwrap_or(0.0);
                     for (channel_index, output_sample) in frame.iter_mut().enumerate() {
                         let value = match routing {
                             OutputRouting::Channel(selected) => {
                                 if channel_index == selected.min(channels.saturating_sub(1)) {
-                                    sample
+                                    mono_sample
                                 } else {
                                     0.0
                                 }
                             }
                             OutputRouting::StereoPair => {
                                 if channel_index < 2 {
-                                    sample
+                                    mono_sample
                                 } else {
                                     0.0
                                 }
                             }
+                            OutputRouting::Interleaved(source_channels) => samples
+                                .get(index * source_channels + channel_index)
+                                .copied()
+                                .unwrap_or(0.0),
                         };
                         *output_sample = T::from_sample(value);
                     }
@@ -347,7 +437,9 @@ fn windows_output_endpoints() -> Vec<WindowsOutputEndpoint> {
     const APO_PATH: &str = r"SOFTWARE\EqualizerAPO\Child APOs";
     const ENDPOINT_NAME: &str = "{a45c254e-df1c-4efd-8020-67d146a850e0},2";
     const INTERFACE_NAME: &str = "{b3f8fa53-0004-438e-9003-51a46e139bfc},6";
+    const FORM_FACTOR: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},0";
     const DEVICE_STATE_ACTIVE: u32 = 1;
+    const DIGITAL_AUDIO_DISPLAY_DEVICE: u32 = 9;
 
     let local_machine = RegKey::predef(HKEY_LOCAL_MACHINE);
     let Ok(render) = local_machine.open_subkey_with_flags(RENDER_PATH, KEY_READ) else {
@@ -376,47 +468,72 @@ fn windows_output_endpoints() -> Vec<WindowsOutputEndpoint> {
                 .as_ref()
                 .and_then(|devices| devices.open_subkey_with_flags(&id, KEY_READ).ok())
                 .is_some();
+            let form_factor: Option<u32> = properties.get_value(FORM_FACTOR).ok();
             Some(WindowsOutputEndpoint {
                 id,
                 cpal_name,
                 apo_enabled,
+                is_hdmi: form_factor == Some(DIGITAL_AUDIO_DISPLAY_DEVICE),
+                speaker_mask: read_speaker_mask(&properties),
             })
         })
         .collect()
 }
 
-fn generate_pink_noise(sample_rate: u32, duration_seconds: f32) -> Vec<f32> {
-    let sample_count = (sample_rate as f32 * duration_seconds).round() as usize;
-    let mut state = 0x7f4a_7c15_u32;
-    let mut filters = [0.0_f32; 7];
-    let mut samples = Vec::with_capacity(sample_count);
-    for _ in 0..sample_count {
-        state ^= state << 13;
-        state ^= state >> 17;
-        state ^= state << 5;
-        let white = state as f32 / u32::MAX as f32 * 2.0 - 1.0;
-        filters[0] = 0.99886 * filters[0] + white * 0.0555179;
-        filters[1] = 0.99332 * filters[1] + white * 0.0750759;
-        filters[2] = 0.96900 * filters[2] + white * 0.153_852;
-        filters[3] = 0.86650 * filters[3] + white * 0.3104856;
-        filters[4] = 0.55000 * filters[4] + white * 0.5329522;
-        filters[5] = -0.7616 * filters[5] - white * 0.0168980;
-        let pink = filters[..6].iter().sum::<f32>() + filters[6] + white * 0.5362;
-        filters[6] = white * 0.115926;
-        samples.push(pink);
-    }
+#[cfg(target_os = "windows")]
+fn read_speaker_mask(properties: &RegKey) -> Option<u32> {
+    const PHYSICAL_SPEAKERS: &str = "{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},3";
+    const DEVICE_FORMAT: &str = "{f19f064d-082c-4e27-bc73-6882a1bb8e4c},0";
 
-    let peak = samples.iter().copied().map(f32::abs).fold(0.0, f32::max);
-    let gain = 0.1 / peak.max(1e-6);
-    let fade_samples = (sample_rate as f32 * 0.05).round() as usize;
-    let last = samples.len().saturating_sub(1);
-    for (index, sample) in samples.iter_mut().enumerate() {
-        let fade_in = index.min(fade_samples) as f32 / fade_samples.max(1) as f32;
-        let fade_out =
-            last.saturating_sub(index).min(fade_samples) as f32 / fade_samples.max(1) as f32;
-        *sample *= gain * fade_in.min(fade_out);
-    }
-    samples
+    properties
+        .get_value(PHYSICAL_SPEAKERS)
+        .ok()
+        .filter(|mask: &u32| *mask != 0)
+        .or_else(|| {
+            let format = properties.get_raw_value(DEVICE_FORMAT).ok()?;
+            wave_format_speaker_mask(&format.bytes)
+        })
+}
+
+#[cfg(target_os = "windows")]
+fn wave_format_speaker_mask(bytes: &[u8]) -> Option<u32> {
+    const WAVE_FORMAT_EXTENSIBLE: [u8; 2] = [0xfe, 0xff];
+    bytes
+        .windows(2)
+        .position(|pair| pair == WAVE_FORMAT_EXTENSIBLE)
+        .and_then(|offset| {
+            let format = bytes.get(offset..)?;
+            if format.len() < 24 {
+                return None;
+            }
+            let extension_size = u16::from_le_bytes([format[16], format[17]]);
+            if extension_size < 22 {
+                return None;
+            }
+            let mask = u32::from_le_bytes([format[20], format[21], format[22], format[23]]);
+            (mask != 0).then_some(mask)
+        })
+}
+
+#[cfg(target_os = "windows")]
+fn speaker_positions(mask: u32) -> Vec<String> {
+    [
+        (0x1, "FL"),
+        (0x2, "FR"),
+        (0x4, "FC"),
+        (0x8, "LFE"),
+        (0x10, "BL"),
+        (0x20, "BR"),
+        (0x40, "FLC"),
+        (0x80, "FRC"),
+        (0x100, "BC"),
+        (0x200, "SL"),
+        (0x400, "SR"),
+    ]
+    .into_iter()
+    .filter(|(bit, _)| mask & bit != 0)
+    .map(|(_, label)| label.to_string())
+    .collect()
 }
 
 fn resample_linear(samples: &[f32], source_rate: u32, target_rate: u32) -> Vec<f32> {
@@ -436,13 +553,43 @@ fn resample_linear(samples: &[f32], source_rate: u32, target_rate: u32) -> Vec<f
         .collect()
 }
 
+fn resample_interleaved_linear(
+    samples: &[f32],
+    channels: usize,
+    source_rate: u32,
+    target_rate: u32,
+) -> Vec<f32> {
+    if samples.is_empty() || channels == 0 || !samples.len().is_multiple_of(channels) {
+        return Vec::new();
+    }
+    if source_rate == target_rate {
+        return samples.to_vec();
+    }
+    let input_frames = samples.len() / channels;
+    let output_frames =
+        (input_frames as f64 * target_rate as f64 / source_rate as f64).round() as usize;
+    let mut output = Vec::with_capacity(output_frames * channels);
+    for output_frame in 0..output_frames {
+        let source_position = output_frame as f64 * source_rate as f64 / target_rate as f64;
+        let lower = (source_position.floor() as usize).min(input_frames - 1);
+        let upper = (lower + 1).min(input_frames - 1);
+        let fraction = (source_position - lower as f64) as f32;
+        for channel in 0..channels {
+            let lower_sample = samples[lower * channels + channel];
+            let upper_sample = samples[upper * channels + channel];
+            output.push(lower_sample * (1.0 - fraction) + upper_sample * fraction);
+        }
+    }
+    output
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn calibration_noise_has_safe_peak_and_fades_bits_ut() {
-        let samples = generate_pink_noise(48_000, 3.0);
+        let samples = dsp_core::generate_pink_noise(48_000, 3.0).unwrap();
         let peak = samples.iter().copied().map(f32::abs).fold(0.0, f32::max);
 
         assert_eq!(samples.len(), 144_000);
@@ -450,5 +597,34 @@ mod tests {
         assert_eq!(*samples.last().unwrap(), 0.0);
         assert!((0.09..=0.101).contains(&peak));
         assert!(samples.iter().all(|sample| sample.is_finite()));
+    }
+
+    #[test]
+    fn interleaved_resampling_preserves_channel_separation_bits_ut() {
+        let samples = vec![1.0, 0.0, 0.0, 1.0];
+        let resampled = resample_interleaved_linear(&samples, 2, 2, 4);
+
+        assert_eq!(resampled.len(), 8);
+        assert_eq!(&resampled[..2], &[1.0, 0.0]);
+        assert_eq!(&resampled[6..], &[0.0, 1.0]);
+        assert!(resampled
+            .chunks_exact(2)
+            .all(|frame| (frame[0] + frame[1] - 1.0).abs() < 1e-6));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn wave_format_mask_preserves_windows_channel_order_bits_ut() {
+        let mut serialized = vec![0x41, 0, 0, 0, 1, 0, 0, 0];
+        serialized.extend_from_slice(&[
+            0xfe, 0xff, 6, 0, 0x80, 0xbb, 0, 0, 0, 0xca, 8, 0, 18, 0, 24, 0, 22, 0, 24, 0, 0x3f, 0,
+            0, 0,
+        ]);
+
+        assert_eq!(wave_format_speaker_mask(&serialized), Some(0x3f));
+        assert_eq!(
+            speaker_positions(0x3f),
+            ["FL", "FR", "FC", "LFE", "BL", "BR"]
+        );
     }
 }

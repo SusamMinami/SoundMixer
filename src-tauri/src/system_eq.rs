@@ -1,7 +1,7 @@
 #[cfg(target_os = "windows")]
-use crate::audio_output::{equalizer_apo_enabled, output_device_name};
+use crate::audio_output::{equalizer_apo_enabled, output_device_channel_count, output_device_name};
 use async_trait::async_trait;
-use dsp_core::{BiquadFilter, MixedPhaseFir};
+use dsp_core::{BiquadFilter, MixedPhaseFir, UpmixConfig, UpmixMode};
 use serde::Serialize;
 #[cfg(target_os = "windows")]
 use std::path::Path;
@@ -22,6 +22,8 @@ pub struct EqProfile {
     pub peq_channels: Vec<Vec<BiquadFilter>>,
     pub fir_channels: Vec<MixedPhaseFir>,
     pub channel_names: Vec<String>,
+    pub delay_channels_ms: Vec<f32>,
+    pub upmix_config: Option<UpmixConfig>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -44,10 +46,13 @@ pub trait SystemEqBackend: Send + Sync {
     async fn set_enabled(&self, enabled: bool) -> Result<(), String>;
 }
 
-pub fn create_system_eq_backend(app_data_dir: PathBuf) -> Box<dyn SystemEqBackend> {
+pub fn create_system_eq_backend(
+    app_data_dir: PathBuf,
+    resource_dir: Option<PathBuf>,
+) -> Box<dyn SystemEqBackend> {
     #[cfg(target_os = "windows")]
     {
-        Box::new(EqualizerApoBackend::new(app_data_dir))
+        Box::new(EqualizerApoBackend::new(app_data_dir, resource_dir))
     }
     #[cfg(target_os = "macos")]
     {
@@ -85,15 +90,24 @@ struct EqualizerApoBackend {
     config_dir: Option<PathBuf>,
     state_dir: PathBuf,
     require_device_binding: bool,
+    upmix_40_plugin_resource: Option<PathBuf>,
+    upmix_51_plugin_resource: Option<PathBuf>,
 }
 
 #[cfg(target_os = "windows")]
 impl EqualizerApoBackend {
-    fn new(state_dir: PathBuf) -> Self {
+    fn new(state_dir: PathBuf, resource_dir: Option<PathBuf>) -> Self {
         Self {
             config_dir: find_equalizer_apo_config_dir(),
             state_dir,
             require_device_binding: true,
+            upmix_40_plugin_resource: resource_dir
+                .as_ref()
+                .map(|directory| directory.join("plugins").join("tuning-expert-upmix-40.dll"))
+                .filter(|path| path.is_file()),
+            upmix_51_plugin_resource: resource_dir
+                .map(|directory| directory.join("plugins").join("tuning-expert-upmix-51.dll"))
+                .filter(|path| path.is_file()),
         }
     }
 
@@ -197,8 +211,47 @@ impl SystemEqBackend for EqualizerApoBackend {
         if let Some(device_id) = profile.output_device_id.as_deref() {
             lines.push(format!("Device: {device_id}"));
         }
-        lines.push(format!("Preamp: {:.1} dB", profile.preamp_db));
-        let channel_count = profile.fir_channels.len().max(profile.peq_channels.len());
+        let channel_count = profile
+            .fir_channels
+            .len()
+            .max(profile.peq_channels.len())
+            .max(profile.delay_channels_ms.len());
+        if profile
+            .delay_channels_ms
+            .iter()
+            .any(|delay| !delay.is_finite() || !(0.0..=100.0).contains(delay))
+        {
+            return Err("逐声道延迟必须在 0 至 100 ms 之间".to_string());
+        }
+        if matches!(channel_count, 4 | 6) {
+            if let Some(device_id) = profile.output_device_id.as_deref() {
+                let endpoint_channels = output_device_channel_count(device_id)
+                    .ok_or_else(|| "无法确认所选输出设备的当前声道数".to_string())?;
+                validate_multichannel_layout(channel_count, endpoint_channels)?;
+            } else if self.require_device_binding {
+                return Err("多声道校正必须绑定输出设备".to_string());
+            }
+        }
+        let effective_preamp_db = profile.preamp_db
+            + profile
+                .upmix_config
+                .map(|config| config.output_gain_db)
+                .unwrap_or(0.0);
+        lines.push(format!("Preamp: {effective_preamp_db:.1} dB"));
+        if let Some(upmix_config) = profile.upmix_config {
+            let resource = match channel_count {
+                4 => self.upmix_40_plugin_resource.as_ref(),
+                6 => self.upmix_51_plugin_resource.as_ref(),
+                _ => return Err("立体声上混只适用于四声道或六声道的校正方案".to_string()),
+            };
+            let source = resource.filter(|path| path.is_file()).ok_or_else(|| {
+                "安装包中缺少对应声道布局的上混插件，请重新安装客户端".to_string()
+            })?;
+            let plugin_path = fir_dir.join("tuning-expert-upmix.dll");
+            std::fs::copy(source, &plugin_path)
+                .map_err(|error| format!("无法安装 Equalizer APO 上混插件: {error}"))?;
+            lines.push(vst_upmix_line(&plugin_path, upmix_config));
+        }
         for index in 0..channel_count {
             let channel_name = profile
                 .channel_names
@@ -206,6 +259,13 @@ impl SystemEqBackend for EqualizerApoBackend {
                 .cloned()
                 .unwrap_or_else(|| default_apo_channel_name(index).to_string());
             lines.push(format!("Channel: {channel_name}"));
+            if let Some(delay_ms) = profile
+                .delay_channels_ms
+                .get(index)
+                .filter(|delay| **delay > 0.001)
+            {
+                lines.push(format!("Delay: {delay_ms:.3} ms"));
+            }
             if let Some(fir) = profile.fir_channels.get(index) {
                 let wav_path = fir_dir.join(format!("correction-ch{}.wav", index + 1));
                 write_float_wav(&wav_path, fir)?;
@@ -271,6 +331,19 @@ impl SystemEqBackend for EqualizerApoBackend {
         }
         Ok(())
     }
+}
+
+#[cfg(target_os = "windows")]
+fn validate_multichannel_layout(
+    profile_channels: usize,
+    endpoint_channels: usize,
+) -> Result<(), String> {
+    if profile_channels != endpoint_channels {
+        return Err(format!(
+            "方案是 {profile_channels} 声道，但所选 Windows 端点当前为 {endpoint_channels} 声道；请在扬声器配置中切换为相同布局"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -360,6 +433,23 @@ fn default_apo_channel_name(index: usize) -> &'static str {
         .get(index)
         .copied()
         .unwrap_or("all")
+}
+
+#[cfg(target_os = "windows")]
+fn vst_upmix_line(path: &Path, config: UpmixConfig) -> String {
+    let mode = match config.mode {
+        UpmixMode::Music => 0.0,
+        UpmixMode::Cinema => 0.5,
+        UpmixMode::Ambient => 1.0,
+    };
+    let center = ((config.center_gain_db + 9.0) / 9.0).clamp(0.0, 1.0);
+    let surround = ((config.surround_gain_db + 12.0) / 11.0).clamp(0.0, 1.0);
+    let ambience = ((config.ambience - 0.2) / 0.8).clamp(0.0, 1.0);
+    let lfe = if config.lfe_enabled { 1.0 } else { 0.0 };
+    let path = path.to_string_lossy().replace('"', "");
+    format!(
+        "VSTPlugin: Library \"{path}\" Mode {mode:.6} Center {center:.6} Surround {surround:.6} Ambience {ambience:.6} LFE {lfe:.1}"
+    )
 }
 
 #[cfg(target_os = "windows")]
@@ -466,6 +556,8 @@ mod tests {
             config_dir: Some(config_dir.clone()),
             state_dir,
             require_device_binding: false,
+            upmix_40_plugin_resource: None,
+            upmix_51_plugin_resource: None,
         };
         let fir = MixedPhaseFir {
             taps: vec![1.0],
@@ -482,6 +574,8 @@ mod tests {
             peq_channels: vec![Vec::new(), Vec::new()],
             fir_channels: vec![fir.clone(), fir],
             channel_names: vec!["L".to_string(), "R".to_string()],
+            delay_channels_ms: vec![1.25, 0.0],
+            upmix_config: None,
         };
 
         backend.apply(&profile).await.unwrap();
@@ -490,6 +584,7 @@ mod tests {
         assert!(managed.contains("# TUNING_EXPERT_ENABLED"));
         assert!(managed.contains("Channel: L"));
         assert!(managed.contains("Channel: R"));
+        assert!(managed.contains("Delay: 1.250 ms"));
         assert!(managed.contains("Convolution: tuning-expert/correction-ch1.wav"));
         assert!(root_config.contains("Include: peace.txt"));
         assert!(root_config.contains("Include: tuning-expert.txt"));
@@ -507,6 +602,84 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    #[tokio::test]
+    async fn equalizer_apo_installs_six_channel_upmix_plugin_bits_ut() {
+        let root = std::env::temp_dir().join(format!("tuning-upmix-{}", uuid::Uuid::new_v4()));
+        let config_dir = root.join("apo-config");
+        let plugin_source = root.join("tuning-expert-upmix.dll");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(config_dir.join("config.txt"), "").unwrap();
+        std::fs::write(&plugin_source, b"test-plugin").unwrap();
+        let backend = EqualizerApoBackend {
+            config_dir: Some(config_dir.clone()),
+            state_dir: root.join("state"),
+            require_device_binding: false,
+            upmix_40_plugin_resource: None,
+            upmix_51_plugin_resource: Some(plugin_source),
+        };
+        let profile = EqProfile {
+            name: "5.1 music".to_string(),
+            output_device_id: None,
+            preamp_db: -3.0,
+            peq_channels: vec![Vec::new(); 6],
+            fir_channels: Vec::new(),
+            channel_names: (1..=6).map(|index| index.to_string()).collect(),
+            delay_channels_ms: vec![0.0; 6],
+            upmix_config: Some(UpmixConfig::default()),
+        };
+
+        backend.apply(&profile).await.unwrap();
+        let managed = std::fs::read_to_string(config_dir.join("tuning-expert.txt")).unwrap();
+
+        assert!(managed.contains("Preamp: -7.0 dB"));
+        assert!(managed.contains("VSTPlugin: Library"));
+        assert!(managed.contains("Mode 0.000000"));
+        assert!(config_dir
+            .join("tuning-expert")
+            .join("tuning-expert-upmix.dll")
+            .is_file());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn equalizer_apo_installs_four_channel_upmix_plugin_bits_ut() {
+        let root = std::env::temp_dir().join(format!("tuning-upmix40-{}", uuid::Uuid::new_v4()));
+        let config_dir = root.join("apo-config");
+        let plugin_source = root.join("tuning-expert-upmix-40.dll");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(config_dir.join("config.txt"), "").unwrap();
+        std::fs::write(&plugin_source, b"test-plugin-40").unwrap();
+        let backend = EqualizerApoBackend {
+            config_dir: Some(config_dir.clone()),
+            state_dir: root.join("state"),
+            require_device_binding: false,
+            upmix_40_plugin_resource: Some(plugin_source),
+            upmix_51_plugin_resource: None,
+        };
+        let profile = EqProfile {
+            name: "4.0 music".to_string(),
+            output_device_id: None,
+            preamp_db: -3.0,
+            peq_channels: vec![Vec::new(); 4],
+            fir_channels: Vec::new(),
+            channel_names: (1..=4).map(|index| index.to_string()).collect(),
+            delay_channels_ms: vec![0.0; 4],
+            upmix_config: Some(UpmixConfig::default()),
+        };
+
+        backend.apply(&profile).await.unwrap();
+        let managed = std::fs::read_to_string(config_dir.join("tuning-expert.txt")).unwrap();
+
+        assert!(managed.contains("Preamp: -7.0 dB"));
+        assert!(managed.contains("VSTPlugin: Library"));
+        assert!(managed.contains("Channel: 4"));
+        assert!(config_dir
+            .join("tuning-expert")
+            .join("tuning-expert-upmix.dll")
+            .is_file());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn managed_config_is_scoped_to_selected_endpoint_bits_ut() {
         let config = "Device: {11111111-1111-1111-1111-111111111111}\r\nPreamp: -3.0 dB\r\n";
@@ -519,5 +692,17 @@ mod tests {
             config,
             Some("{22222222-2222-2222-2222-222222222222}")
         ));
+    }
+
+    #[test]
+    fn multichannel_profile_requires_exact_endpoint_layout_bits_ut() {
+        assert!(validate_multichannel_layout(4, 4).is_ok());
+        assert!(validate_multichannel_layout(6, 6).is_ok());
+        assert!(validate_multichannel_layout(4, 6)
+            .unwrap_err()
+            .contains("方案是 4 声道"));
+        assert!(validate_multichannel_layout(6, 8)
+            .unwrap_err()
+            .contains("当前为 8 声道"));
     }
 }

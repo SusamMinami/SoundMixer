@@ -2,7 +2,7 @@
   <WizardLayout
     title="选择你的音响类型"
     :current-step="1"
-    :total-steps="8"
+    :total-steps="config.listeningMode === 'whole-room' ? 7 : 9"
     :can-proceed="canProceed"
     @next="next"
     @back="back"
@@ -21,7 +21,7 @@
           >
             <div class="device-name">{{ device.name }}</div>
             <div class="device-desc">{{ device.desc }}</div>
-            <small v-if="!device.measurable || device.id === '5.1'">
+            <small v-if="!device.measurable || device.id === '4.0' || device.id === '5.1'">
               {{ device.unavailableReason }}
             </small>
           </button>
@@ -36,6 +36,31 @@
       </div>
 
       <div v-if="selectedType" class="capabilities card">
+        <div class="listening-mode">
+          <div>
+            <span class="section-label">听音用途</span>
+            <p>用途决定测量范围与校正策略。</p>
+          </div>
+          <div class="mode-options">
+            <button
+              type="button"
+              :class="{ active: config.listeningMode === 'fixed-position' }"
+              @click="config.listeningMode = 'fixed-position'"
+            >
+              <strong>固定听音位</strong>
+              <span>沙发、桌面或家庭影院甜点位；五点 ESS，支持相位校正。</span>
+            </button>
+            <button
+              type="button"
+              :class="{ active: config.listeningMode === 'whole-room' }"
+              @click="config.listeningMode = 'whole-room'"
+            >
+              <strong>全屋背景音乐</strong>
+              <span>在常用区域缓慢走动；粉红噪声空间平均，只生成稳定 PEQ。</span>
+            </button>
+          </div>
+        </div>
+
         <div class="settings-grid">
           <div class="output-settings">
             <div v-if="selectedType !== 'bluetooth-phone'" class="output-device">
@@ -54,8 +79,14 @@
                 }"
               >
                 <strong>
-                  {{ selectedOutputDevice.channels }} 声道 · {{ formatSampleRate(selectedOutputDevice.sample_rate) }}
+                  Windows 当前混音：{{ selectedOutputDevice.channels }} 声道 · {{ formatSampleRate(selectedOutputDevice.sample_rate) }}
                 </strong>
+                <span>
+                  {{ selectedOutputDevice.is_hdmi ? 'HDMI / DisplayPort 音频端点' : '本地或 USB 音频端点' }}
+                  <template v-if="selectedOutputDevice.speaker_positions.length">
+                    · {{ selectedOutputDevice.speaker_positions.join(' / ') }}
+                  </template>
+                </span>
                 <span v-if="selectedOutputDevice.apo_enabled === true">
                   Equalizer APO 已为此设备启用
                 </span>
@@ -80,15 +111,23 @@
               手机直连蓝牙音响还缺少手机端扫频播放与时钟同步，当前不会进入测量。
             </p>
             <p
-              v-if="selectedType === '5.1'"
+              v-if="isDiscreteSurround"
               class="model-note"
-              :class="{ warning: (selectedOutputDevice?.channels ?? 0) < 6 }"
+              :class="{ warning: !outputLayoutReady }"
             >
               {{
-                (selectedOutputDevice?.channels ?? 0) >= 6
-                  ? '将按六个离散声道执行五点测量，共 30 次扫频。'
-                  : '所选输出设备不足 6 个离散声道，请选择 HDMI 或多声道 USB 声卡。'
+                outputLayoutReady
+                  ? `Windows 当前为 ${requiredOutputChannels} 声道 PCM 布局。正式测量会逐个播放，请确认声音来自对应音箱。`
+                  : selectedType === '4.0' && (selectedOutputDevice?.channels ?? 0) > 4
+                    ? '4.0 必须把 Windows 扬声器配置切换为四声道；5.1/7.1 的第 3、4 通道通常是中置和 LFE，不能当作后环绕。'
+                  : selectedOutputDevice?.is_hdmi
+                    ? '当前 HDMI 链只向 Windows 回报立体声。电视可能没有把功放的多声道能力通过 EDID 转发回来。'
+                    : `所选输出设备当前不是 ${requiredOutputChannels} 声道，请先在 Windows 扬声器配置中切换为对应布局。`
               }}
+            </p>
+            <p v-if="isDiscreteSurround" class="hdmi-note">
+              声道数来自 Windows/驱动协商，不代表软件已经识别到每只实体音箱；正式测量前必须逐声道试听。
+              电脑经电视再到功放时，优先使用 eARC 直通，或将电脑直接接入功放的 HDMI 输入。
             </p>
           </div>
 
@@ -144,8 +183,12 @@ import {
   ambientNoiseProfile,
   calibrationResult,
   config,
+  distanceCompensation,
   measurementResults,
   measurementSession,
+  loadedProfileId,
+  loadedProfileName,
+  roomScanResults,
   type DeviceType,
 } from '../stores/tuning'
 
@@ -162,6 +205,13 @@ interface DeviceOption {
 const deviceTypes: DeviceOption[] = [
   { id: 'wired', name: '2.0 有线音响', desc: 'AUX、USB、HDMI 或外置声卡连接到电脑', measurable: true },
   { id: '2.1', name: '2.1 音响', desc: '双声道音箱与独立低音炮组成的系统', measurable: true },
+  {
+    id: '4.0',
+    name: '4.0 四声道音响',
+    desc: '左右前置与左右后环绕，无中置和独立 LFE',
+    measurable: true,
+    unavailableReason: '需要输出设备提供至少 4 个离散声道',
+  },
   {
     id: '5.1',
     name: '5.1 环绕音响',
@@ -189,6 +239,16 @@ const selectedOutputDevice = computed(
 const selectedOption = computed(
   () => deviceTypes.find((device) => device.id === selectedType.value) ?? null,
 )
+const isDiscreteSurround = computed(
+  () => selectedType.value === '4.0' || selectedType.value === '5.1',
+)
+const requiredOutputChannels = computed(
+  () => selectedType.value === '5.1' ? 6 : selectedType.value === '4.0' ? 4 : 2,
+)
+const outputLayoutReady = computed(
+  () => !isDiscreteSurround.value
+    || (selectedOutputDevice.value?.channels ?? 0) === requiredOutputChannels.value,
+)
 const selectedLayout = computed<SpeakerLayoutId>(
   () => layoutForDeviceType(selectedType.value),
 )
@@ -196,10 +256,7 @@ const canProceed = computed(
   () => !!selectedType.value
     && selectedOption.value?.measurable === true
     && !!config.outputDeviceId
-    && (
-      selectedType.value !== '5.1'
-      || (selectedOutputDevice.value?.channels ?? 0) >= 6
-    ),
+    && outputLayoutReady.value,
 )
 
 function selectDevice(device: DeviceOption) {
@@ -244,9 +301,18 @@ onMounted(async () => {
 const next = () => {
   if (!canProceed.value) return
   config.deviceType = selectedType.value
+  if (selectedType.value !== '4.0' && selectedType.value !== '5.1') {
+    config.upmixEnabled = false
+  }
+  if (selectedType.value === '4.0') config.upmixLfeEnabled = false
+  if (config.listeningMode === 'whole-room') config.useMixedPhase = false
+  loadedProfileId.value = null
+  loadedProfileName.value = ''
   measurementSession.value = null
   ambientNoiseProfile.value = null
+  distanceCompensation.value = null
   measurementResults.value = []
+  roomScanResults.value = []
   calibrationResult.value = null
   router.push('/connect')
 }
@@ -318,6 +384,15 @@ const back = () => {
   margin-bottom: 8px;
   padding: 16px;
 }
+.listening-mode { display: grid; grid-template-columns: 150px 1fr; gap: 14px; margin-bottom: 16px; padding-bottom: 16px; border-bottom: 1px solid #ececf0; }
+.section-label { color: #1d1d1f; font-size: 14px; font-weight: 600; }
+.listening-mode p { margin: 4px 0 0; color: #6e6e73; font-size: 10px; }
+.mode-options { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.mode-options button { padding: 10px 11px; border: 1px solid #d2d2d7; border-radius: 9px; background: #fff; color: #1d1d1f; text-align: left; cursor: pointer; }
+.mode-options button.active { border-color: #0066cc; background: #f2f8ff; }
+.mode-options strong, .mode-options span { display: block; }
+.mode-options strong { font-size: 12px; }
+.mode-options span { margin-top: 4px; color: #6e6e73; font-size: 9px; line-height: 1.4; }
 .layout-preview { min-width: 0; height: 100%; }
 .settings-grid {
   display: grid;
@@ -347,6 +422,7 @@ const back = () => {
 .error { margin: 0; color: #b42318; font-size: 13px; line-height: 1.5; }
 .model-note { margin: 8px 0 0; padding: 9px 11px; border-radius: 9px; background: #eef8fc; color: #31596b; font-size: 11px; line-height: 1.45; }
 .model-note.warning { background: #fff7e8; color: #7a5200; }
+.hdmi-note { margin: 7px 0 0; color: #6e6e73; font-size: 10px; line-height: 1.45; }
 
 .checkbox-item {
   display: flex;
@@ -368,9 +444,11 @@ const back = () => {
 
 @media (max-width: 720px) {
   .selection-overview,
-  .settings-grid {
+  .settings-grid,
+  .listening-mode {
     grid-template-columns: 1fr;
   }
+  .mode-options { grid-template-columns: 1fr; }
   .device-grid {
     grid-template-columns: repeat(2, 1fr);
   }

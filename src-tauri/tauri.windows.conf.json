@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "resources": {
+      "../mobile-web": "mobile-web",
+      "../crates/upmix-vst/target/release/tuning_expert_upmix.dll": "plugins/tuning-expert-upmix-51.dll",
+      "../crates/upmix-vst40/target/release/tuning_expert_upmix_40.dll": "plugins/tuning-expert-upmix-40.dll"
+    }
+  }
+}

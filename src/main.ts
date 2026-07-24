@@ -4,6 +4,10 @@ import App from './App.vue'
 import { refreshAuthStatus } from './stores/account'
 import './style.css'
 
+document.documentElement.dataset.platform = navigator.userAgent.includes('Windows')
+  ? 'windows'
+  : 'macos'
+
 const routes = [
   { path: '/login', component: () => import('./views/Login.vue'), meta: { public: true } },
   { path: '/', component: () => import('./views/Welcome.vue') },
@@ -13,6 +17,7 @@ const routes = [
   { path: '/ambient', component: () => import('./views/AmbientNoise.vue') },
   { path: '/level', component: () => import('./views/LevelCalibration.vue') },
   { path: '/placement', component: () => import('./views/PlacementGuide.vue') },
+  { path: '/distance', component: () => import('./views/DistanceCalibration.vue') },
   { path: '/measure', component: () => import('./views/Measure.vue') },
   { path: '/curve', component: () => import('./views/CurveEdit.vue') },
   { path: '/complete', component: () => import('./views/Complete.vue') },

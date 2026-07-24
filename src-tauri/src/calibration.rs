@@ -1,8 +1,9 @@
 use dsp_core::{
+    analyze_distance_recording, analyze_moving_microphone, analyze_moving_microphone_with_noise,
     analyze_recording, analyze_recording_with_noise, calculate_preamp, design_mixed_phase_fir,
     design_parametric_eq_in_band, fir_magnitude_response_db, fir_peak_gain_db, generate_log_sweep,
-    peq_magnitude_response_db, target_curve, BiquadFilter, FirConfig, MeasurementResult,
-    MixedPhaseFir, SweepConfig, TargetCurve,
+    peq_magnitude_response_db, target_curve, BiquadFilter, DistanceError, DistanceTestPlan,
+    FirConfig, MeasurementResult, MixedPhaseFir, SweepConfig, TargetCurve,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -20,10 +21,20 @@ pub struct CalibrationRequest {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 pub enum ChannelLayout {
+    #[serde(rename = "stereo")]
     Stereo,
+    #[serde(rename = "surround-4.0")]
+    Surround40,
+    #[serde(rename = "surround-5.1")]
     Surround51,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ListeningMode {
+    FixedPosition,
+    WholeRoom,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,8 +66,27 @@ pub struct ChannelCalibrationResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DistanceChannelCompensation {
+    pub id: String,
+    pub label: String,
+    pub output_channel: usize,
+    pub arrival_offset_ms: f32,
+    pub relative_distance_m: f32,
+    pub compensation_delay_ms: f32,
+    pub repeatability_ms: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DistanceCompensationResult {
+    pub clock_drift_ppm: f32,
+    pub reference_channel: usize,
+    pub channels: Vec<DistanceChannelCompensation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CalibrationResult {
     pub session_id: String,
+    pub listening_mode: ListeningMode,
     pub frequencies_hz: Vec<f32>,
     pub measured_magnitude_db: Vec<f32>,
     pub target_magnitude_db: Vec<f32>,
@@ -66,20 +96,30 @@ pub struct CalibrationResult {
     pub preamp_db: f32,
     pub fir_channels: Vec<MixedPhaseFir>,
     pub noise_profile: Option<NoiseProfileSummary>,
+    #[serde(default)]
+    pub delay_channels_ms: Vec<f32>,
+    #[serde(default)]
+    pub distance_compensation: Option<DistanceCompensationResult>,
 }
 
 pub struct CalibrationSession {
     pub id: String,
     pub sweep: SweepConfig,
     pub channels: Vec<MeasurementChannel>,
+    pub listening_mode: ListeningMode,
     pub measurements: BTreeMap<u32, MeasurementResult>,
     ambient_noise: Option<Vec<f32>>,
     noise_profile: Option<NoiseProfileSummary>,
     microphone_calibration: Option<MicrophoneCalibrationProfile>,
+    distance_plan: Option<DistanceTestPlan>,
+    distance_compensation: Option<DistanceCompensationResult>,
 }
 
 impl CalibrationSession {
-    pub fn new(layout: ChannelLayout) -> Result<(Self, Vec<f32>), String> {
+    pub fn new(
+        layout: ChannelLayout,
+        listening_mode: ListeningMode,
+    ) -> Result<(Self, Vec<f32>), String> {
         let sweep = SweepConfig::default();
         let samples = generate_log_sweep(sweep).map_err(|error| error.to_string())?;
         Ok((
@@ -87,10 +127,13 @@ impl CalibrationSession {
                 id: Uuid::new_v4().to_string(),
                 sweep,
                 channels: channels_for_layout(layout),
+                listening_mode,
                 measurements: BTreeMap::new(),
                 ambient_noise: None,
                 noise_profile: None,
                 microphone_calibration: None,
+                distance_plan: None,
+                distance_compensation: None,
             },
             samples,
         ))
@@ -101,6 +144,73 @@ impl CalibrationSession {
         microphone_calibration: Option<MicrophoneCalibrationProfile>,
     ) {
         self.microphone_calibration = microphone_calibration;
+    }
+
+    pub fn prepare_distance_test(&mut self) -> Result<DistanceTestPlan, String> {
+        if self.listening_mode != ListeningMode::FixedPosition {
+            return Err("全屋背景音乐模式不使用单点距离补偿".to_string());
+        }
+        let measured_channels = self
+            .channels
+            .iter()
+            .enumerate()
+            .filter(|(_, channel)| !channel.is_lfe)
+            .map(|(index, _)| index)
+            .collect();
+        let plan = DistanceTestPlan::new_for_channels(
+            self.sweep.sample_rate,
+            self.channels.len(),
+            measured_channels,
+        )
+        .map_err(distance_error_message)?;
+        self.distance_plan = Some(plan.clone());
+        Ok(plan)
+    }
+
+    pub fn distance_test_plan(&self) -> Result<DistanceTestPlan, String> {
+        self.distance_plan
+            .clone()
+            .ok_or_else(|| "请先准备距离测试".to_string())
+    }
+
+    pub fn add_distance_recording(
+        &mut self,
+        sample_rate: u32,
+        samples: Vec<f32>,
+    ) -> Result<DistanceCompensationResult, String> {
+        if self.listening_mode != ListeningMode::FixedPosition {
+            return Err("全屋背景音乐模式不使用单点距离补偿".to_string());
+        }
+        validate_recording(sample_rate, &samples, 20)?;
+        let plan = self.distance_test_plan()?;
+        let analysis = analyze_distance_recording(&samples, sample_rate, &plan)
+            .map_err(distance_error_message)?;
+        let channels = analysis
+            .channels
+            .into_iter()
+            .map(|result| {
+                let channel = self
+                    .channels
+                    .get(result.channel_index)
+                    .ok_or_else(|| "距离测试声道索引无效".to_string())?;
+                Ok(DistanceChannelCompensation {
+                    id: channel.id.clone(),
+                    label: channel.label.clone(),
+                    output_channel: channel.output_channel,
+                    arrival_offset_ms: result.arrival_offset_ms,
+                    relative_distance_m: result.relative_distance_m,
+                    compensation_delay_ms: result.compensation_delay_ms,
+                    repeatability_ms: result.repeatability_ms,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let result = DistanceCompensationResult {
+            clock_drift_ppm: analysis.clock_drift_ppm,
+            reference_channel: analysis.reference_channel,
+            channels,
+        };
+        self.distance_compensation = Some(result.clone());
+        Ok(result)
     }
 
     pub fn set_ambient_recording(
@@ -159,24 +269,70 @@ impl CalibrationSession {
         Ok(measurement)
     }
 
+    pub fn add_room_scan_recording(
+        &mut self,
+        channel_index: usize,
+        sample_rate: u32,
+        samples: Vec<f32>,
+    ) -> Result<MeasurementResult, String> {
+        if self.listening_mode != ListeningMode::WholeRoom {
+            return Err("当前会话不是全屋覆盖测量".to_string());
+        }
+        if channel_index >= self.channels.len() {
+            return Err("全屋扫描声道索引无效".to_string());
+        }
+        validate_recording(sample_rate, &samples, 35)?;
+        if samples.len() < sample_rate as usize * 8 {
+            return Err("全屋扫描至少需要连续录制 8 秒".to_string());
+        }
+        let normalized = if sample_rate == self.sweep.sample_rate {
+            samples
+        } else {
+            resample_linear(&samples, sample_rate, self.sweep.sample_rate)
+        };
+        let mut measurement = if let Some(ambient_noise) = self.ambient_noise.as_deref() {
+            analyze_moving_microphone_with_noise(&normalized, ambient_noise, self.sweep.sample_rate)
+        } else {
+            analyze_moving_microphone(&normalized, self.sweep.sample_rate)
+        }
+        .map_err(|error| error.to_string())?;
+        apply_microphone_calibration(&mut measurement, self.microphone_calibration.as_ref());
+        self.measurements
+            .insert(channel_index as u32 + 1, measurement.clone());
+        Ok(measurement)
+    }
+
     pub fn generate_correction(
         &self,
         request: CalibrationRequest,
     ) -> Result<CalibrationResult, String> {
+        if self.listening_mode == ListeningMode::WholeRoom && request.use_mixed_phase {
+            return Err("全屋移动测量没有固定相位参考，只支持低延迟 PEQ".to_string());
+        }
         let channel_count = self.channels.len();
-        let required_measurements = 5 * channel_count as u32;
+        let position_count = if self.listening_mode == ListeningMode::FixedPosition {
+            5
+        } else {
+            1
+        };
+        let required_measurements = position_count * channel_count as u32;
         let missing: Vec<u32> = (1..=required_measurements)
             .filter(|key| !self.measurements.contains_key(key))
             .collect();
         if !missing.is_empty() {
             return Err(format!(
-                "请先完成五个位置的全部 {} 声道测量，缺少记录: {missing:?}",
-                channel_count
+                "请先完成{}的全部 {} 声道测量，缺少记录: {missing:?}",
+                if self.listening_mode == ListeningMode::FixedPosition {
+                    "五个位置"
+                } else {
+                    "全屋扫描"
+                },
+                channel_count,
             ));
         }
         let mut designed_channels = Vec::with_capacity(channel_count);
         for (channel_index, channel) in self.channels.iter().enumerate() {
-            let keys: Vec<u32> = (0..5)
+            let keys: Vec<u32> = (0..position_count)
                 .map(|point| point * channel_count as u32 + channel_index as u32 + 1)
                 .collect();
             let primary = self
@@ -330,6 +486,7 @@ impl CalibrationSession {
         .ok_or_else(|| "无法生成汇总预测曲线".to_string())?;
         Ok(CalibrationResult {
             session_id: self.id.clone(),
+            listening_mode: self.listening_mode,
             frequencies_hz: frequencies,
             measured_magnitude_db: measured,
             target_magnitude_db: target,
@@ -342,6 +499,19 @@ impl CalibrationSession {
             preamp_db,
             fir_channels,
             noise_profile: self.noise_profile.clone(),
+            delay_channels_ms: self.distance_compensation.as_ref().map_or_else(
+                || vec![0.0; channel_count],
+                |result| {
+                    let mut delays = vec![0.0; channel_count];
+                    for channel in &result.channels {
+                        if let Some(delay) = delays.get_mut(channel.output_channel) {
+                            *delay = channel.compensation_delay_ms;
+                        }
+                    }
+                    delays
+                },
+            ),
+            distance_compensation: self.distance_compensation.clone(),
         })
     }
 }
@@ -384,13 +554,19 @@ fn channels_for_layout(layout: ChannelLayout) -> Vec<MeasurementChannel> {
             channel("front-left", "左前置音箱", 0, "L", false),
             channel("front-right", "右前置音箱", 1, "R", false),
         ],
+        ChannelLayout::Surround40 => vec![
+            channel("front-left", "左前置音箱", 0, "1", false),
+            channel("front-right", "右前置音箱", 1, "2", false),
+            channel("surround-left", "左后环绕音箱", 2, "3", false),
+            channel("surround-right", "右后环绕音箱", 3, "4", false),
+        ],
         ChannelLayout::Surround51 => vec![
-            channel("front-left", "左前置音箱", 0, "L", false),
-            channel("front-right", "右前置音箱", 1, "R", false),
-            channel("center", "中置音箱", 2, "C", false),
-            channel("subwoofer", "低频效果声道", 3, "LFE", true),
-            channel("surround-left", "左环绕音箱", 4, "SL", false),
-            channel("surround-right", "右环绕音箱", 5, "SR", false),
+            channel("front-left", "左前置音箱", 0, "1", false),
+            channel("front-right", "右前置音箱", 1, "2", false),
+            channel("center", "中置音箱", 2, "3", false),
+            channel("subwoofer", "低频效果声道", 3, "4", true),
+            channel("surround-left", "左环绕音箱", 4, "5", false),
+            channel("surround-right", "右环绕音箱", 5, "6", false),
         ],
     }
 }
@@ -414,6 +590,22 @@ fn channel_target_curve(
         }
     }
     target
+}
+
+fn distance_error_message(error: DistanceError) -> String {
+    match error {
+        DistanceError::InvalidConfig => "距离测试声道或采样率配置无效".to_string(),
+        DistanceError::RecordingTooShort => "距离测试录音过短，请保持连接后重试".to_string(),
+        DistanceError::ProbeNotDetected => {
+            "无法稳定识别距离探测音，请提高信噪比并保持手机静止".to_string()
+        }
+        DistanceError::ExcessiveClockDrift => {
+            "手机录音时钟漂移超出安全范围，无法可靠换算距离".to_string()
+        }
+        DistanceError::UnstableMeasurement => {
+            "三轮距离结果差异过大，请减少移动和环境噪声后重试".to_string()
+        }
+    }
 }
 
 fn validate_recording(
@@ -538,10 +730,13 @@ mod tests {
                 amplitude: 0.8,
             },
             channels: channels_for_layout(ChannelLayout::Stereo),
+            listening_mode: ListeningMode::FixedPosition,
             measurements,
             ambient_noise: None,
             noise_profile: None,
             microphone_calibration: None,
+            distance_plan: None,
+            distance_compensation: None,
         }
     }
 
@@ -588,6 +783,84 @@ mod tests {
     }
 
     #[test]
+    fn whole_room_mode_uses_one_spatial_average_per_channel_and_rejects_fir_bits_ut() {
+        let mut session = test_session();
+        session.listening_mode = ListeningMode::WholeRoom;
+        session.measurements.retain(|key, _| *key <= 2);
+        for measurement in session.measurements.values_mut() {
+            measurement.impulse_response.clear();
+        }
+        let request = CalibrationRequest {
+            target_curve: TargetCurve::Flat,
+            bass_adjust_db: 0.0,
+            treble_adjust_db: 0.0,
+            use_mixed_phase: false,
+            fir_length_ms: 120.0,
+        };
+        let result = session.generate_correction(request.clone()).unwrap();
+
+        assert_eq!(result.listening_mode, ListeningMode::WholeRoom);
+        assert_eq!(result.peq_channels.len(), 2);
+        assert!(result.fir_channels.is_empty());
+
+        let error = session
+            .generate_correction(CalibrationRequest {
+                use_mixed_phase: true,
+                ..request
+            })
+            .unwrap_err();
+        assert!(error.contains("只支持低延迟 PEQ"));
+    }
+
+    #[test]
+    fn distance_compensation_is_fixed_position_only_and_flows_into_correction_bits_ut() {
+        let mut session = test_session();
+        session.distance_compensation = Some(DistanceCompensationResult {
+            clock_drift_ppm: 120.0,
+            reference_channel: 0,
+            channels: vec![
+                DistanceChannelCompensation {
+                    id: "front-left".to_string(),
+                    label: "左前置".to_string(),
+                    output_channel: 0,
+                    arrival_offset_ms: 0.0,
+                    relative_distance_m: 0.0,
+                    compensation_delay_ms: 1.5,
+                    repeatability_ms: 0.1,
+                },
+                DistanceChannelCompensation {
+                    id: "front-right".to_string(),
+                    label: "右前置".to_string(),
+                    output_channel: 1,
+                    arrival_offset_ms: 1.5,
+                    relative_distance_m: 0.5145,
+                    compensation_delay_ms: 0.0,
+                    repeatability_ms: 0.1,
+                },
+            ],
+        });
+
+        let result = session
+            .generate_correction(CalibrationRequest {
+                target_curve: TargetCurve::Flat,
+                bass_adjust_db: 0.0,
+                treble_adjust_db: 0.0,
+                use_mixed_phase: false,
+                fir_length_ms: 120.0,
+            })
+            .unwrap();
+
+        assert_eq!(result.delay_channels_ms, vec![1.5, 0.0]);
+        assert_eq!(result.distance_compensation.unwrap().clock_drift_ppm, 120.0);
+
+        session.listening_mode = ListeningMode::WholeRoom;
+        assert!(session
+            .prepare_distance_test()
+            .unwrap_err()
+            .contains("全屋"));
+    }
+
+    #[test]
     fn correction_requires_all_five_stereo_measurements_bits_ut() {
         let mut session = test_session();
         session.measurements.remove(&10);
@@ -624,6 +897,24 @@ mod tests {
         session.channels = channels_for_layout(ChannelLayout::Surround51);
         let template = session.measurements.get(&1).unwrap().clone();
         session.measurements = (1..=30).map(|key| (key, template.clone())).collect();
+        let distance_plan = session.prepare_distance_test().unwrap();
+        session.distance_compensation = Some(DistanceCompensationResult {
+            clock_drift_ppm: 80.0,
+            reference_channel: 0,
+            channels: [0_usize, 1, 2, 4, 5]
+                .into_iter()
+                .enumerate()
+                .map(|(index, output_channel)| DistanceChannelCompensation {
+                    id: session.channels[output_channel].id.clone(),
+                    label: session.channels[output_channel].label.clone(),
+                    output_channel,
+                    arrival_offset_ms: index as f32,
+                    relative_distance_m: index as f32 * 0.343,
+                    compensation_delay_ms: (4 - index) as f32,
+                    repeatability_ms: 0.1,
+                })
+                .collect(),
+        });
 
         let result = session
             .generate_correction(CalibrationRequest {
@@ -638,9 +929,65 @@ mod tests {
         assert_eq!(result.channel_results.len(), 6);
         assert_eq!(result.peq_channels.len(), 6);
         assert_eq!(result.channel_results[3].id, "subwoofer");
+        assert_eq!(distance_plan.measured_channels, vec![0, 1, 2, 4, 5]);
+        assert_eq!(result.delay_channels_ms, vec![4.0, 3.0, 2.0, 0.0, 1.0, 0.0]);
+        assert_eq!(
+            session
+                .channels
+                .iter()
+                .map(|channel| channel.apo_channel.as_str())
+                .collect::<Vec<_>>(),
+            ["1", "2", "3", "4", "5", "6"]
+        );
         assert!(result.peq_channels[3]
             .iter()
             .all(|filter| filter.frequency_hz <= 160.0));
+    }
+
+    #[test]
+    fn quad_layout_generates_four_channel_specific_corrections_bits_ut() {
+        let mut session = test_session();
+        session.channels = channels_for_layout(ChannelLayout::Surround40);
+        let template = session.measurements.get(&1).unwrap().clone();
+        session.measurements = (1..=20).map(|key| (key, template.clone())).collect();
+
+        let result = session
+            .generate_correction(CalibrationRequest {
+                target_curve: TargetCurve::Flat,
+                bass_adjust_db: 0.0,
+                treble_adjust_db: 0.0,
+                use_mixed_phase: false,
+                fir_length_ms: 120.0,
+            })
+            .unwrap();
+
+        assert_eq!(result.channel_results.len(), 4);
+        assert_eq!(result.peq_channels.len(), 4);
+        assert_eq!(result.channel_results[2].id, "surround-left");
+        assert_eq!(
+            session
+                .channels
+                .iter()
+                .map(|channel| channel.apo_channel.as_str())
+                .collect::<Vec<_>>(),
+            ["1", "2", "3", "4"]
+        );
+    }
+
+    #[test]
+    fn channel_layout_json_contract_matches_frontend_values_bits_ut() {
+        assert_eq!(
+            serde_json::from_str::<ChannelLayout>("\"surround-4.0\"").unwrap(),
+            ChannelLayout::Surround40
+        );
+        assert_eq!(
+            serde_json::from_str::<ChannelLayout>("\"surround-5.1\"").unwrap(),
+            ChannelLayout::Surround51
+        );
+        assert_eq!(
+            serde_json::to_string(&ChannelLayout::Surround40).unwrap(),
+            "\"surround-4.0\""
+        );
     }
 
     #[test]

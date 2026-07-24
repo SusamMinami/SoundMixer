@@ -2,9 +2,9 @@
   <WizardLayout
     title="自动检查音响摆位"
     :current-step="5"
-    :total-steps="8"
+    :total-steps="9"
     :can-proceed="canProceed"
-    next-text="开始五点测量"
+    next-text="继续距离补偿"
     @next="next"
     @back="back"
   >
@@ -133,6 +133,8 @@ let capturedSampleRate = 48_000
 let captureSequence = 1000
 let activeCaptureId: number | null = null
 let disposeAudio: (() => void) | null = null
+let disposeStatus: (() => void) | null = null
+let disposeRemoteAction: (() => void) | null = null
 
 const manualChecks = [
   {
@@ -189,10 +191,12 @@ async function runPlacementTest() {
   errorMessage.value = ''
   placementResult.value = null
   continueWithWarning.value = false
+  publishMobileWorkflow()
   try {
     if (!measurementSession.value) {
       measurementSession.value = await createMeasurementSession(
         channelLayoutForDeviceType(config.deviceType),
+        config.listeningMode,
         config.connectionMode === 'usb' ? usbMicrophoneCalibration.value : null,
       )
     }
@@ -218,6 +222,7 @@ async function runPlacementTest() {
   } finally {
     testing.value = false
     activeChannels.value = []
+    publishMobileWorkflow()
   }
 }
 
@@ -231,11 +236,11 @@ async function captureChannel(
   activeCaptureId = captureId
   activeChannels.value = activeChannelsForSweep(layoutId.value, channel)
   measurementPeer.send({ type: 'start-measurement', captureId })
-  phaseText.value = '采集背景噪声'
+  setPhase('采集背景噪声')
   await wait(650)
-  phaseText.value = label
+  setPhase(label)
   await playMeasurementSweep(channel, config.outputDeviceId)
-  phaseText.value = '采集房间尾响'
+  setPhase('采集房间尾响')
   await wait(850)
   await measurementPeer.stopMeasurement(captureId)
   activeCaptureId = null
@@ -294,8 +299,46 @@ function compareChannels(
 const average = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length
 const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
 const formatSignedDb = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(1)} dB`
-const next = () => router.push('/measure')
+const next = () => router.push('/distance')
 const back = () => router.push('/level')
+
+function setPhase(value: string) {
+  phaseText.value = value
+  publishMobileWorkflow()
+}
+
+function publishMobileWorkflow() {
+  const warning = testStatus.value === 'warning'
+  measurementPeer.publishWorkflow({
+    stage: 'placement',
+    eyebrow: '步骤 5 · 音响摆位',
+    title: testing.value ? phaseText.value || statusTitle.value : statusTitle.value,
+    instruction: statusMessage.value,
+    placementHint: warning
+      ? placementResult.value?.messages.join(' ') || '根据桌面端建议调整左右音箱后重新测试。'
+      : '确认高音单元接近耳朵高度、左右距墙和内倾角尽量对称、音箱前方没有遮挡。',
+    levelMode: 'signal',
+    busy: testing.value,
+    actions: [
+      {
+        id: 'primary',
+        label: placementResult.value ? '调整后重新测试' : '开始摆位测试',
+        enabled: !testing.value,
+      },
+      {
+        id: 'next',
+        label: warning ? '保留警告并继续' : '继续距离补偿',
+        enabled: !testing.value && (testStatus.value === 'passed' || warning),
+      },
+      {
+        id: 'back',
+        label: '返回音量测试',
+        enabled: !testing.value,
+        kind: 'secondary',
+      },
+    ],
+  })
+}
 
 onMounted(() => {
   disposeAudio = measurementPeer.onAudio((frame) => {
@@ -303,10 +346,27 @@ onMounted(() => {
     capturedSampleRate = frame.sampleRate
     captured.push(...frame.samples)
   })
+  disposeRemoteAction = measurementPeer.onRemoteAction((action) => {
+    if (action === 'primary' && !testing.value) void runPlacementTest()
+    if (
+      action === 'next'
+      && !testing.value
+      && (testStatus.value === 'passed' || testStatus.value === 'warning')
+    ) {
+      if (testStatus.value === 'warning') continueWithWarning.value = true
+      next()
+    }
+    if (action === 'back' && !testing.value) back()
+  })
+  disposeStatus = measurementPeer.onStatus((status) => {
+    if (status.connected) publishMobileWorkflow()
+  })
 })
 
 onUnmounted(() => {
   disposeAudio?.()
+  disposeStatus?.()
+  disposeRemoteAction?.()
   if (activeCaptureId !== null) {
     void measurementPeer.stopMeasurement(activeCaptureId).catch(() => {})
   }

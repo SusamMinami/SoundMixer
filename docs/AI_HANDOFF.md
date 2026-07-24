@@ -2,15 +2,15 @@
 
 > 最后更新：2026-07-24
 >
-> 当前平台：Windows 闭环已完成；Apple Silicon macOS 构建与测量首测准备中
+> 当前平台：Windows 闭环已同步 macOS 测量功能；Apple Silicon macOS 构建与测量首测准备中
 >
-> 状态：环境噪声画像、2/6 声道校正与签名自动更新已接入；真实手机/5.1 声学验收、正式签名发布和 macOS 原生音频仍待完成
+> 状态：`0.2.0` 已接入手机提示/远程控制、固定听音位/全屋覆盖测量、带时钟锚点的独立距离补偿、2/4/6 声道校正、命名方案库和 Rust 2.0→4.0/5.1 VST2 系统上混；真实手机/HDMI 多声道声学验收、正式签名发布和 macOS 原生音频仍待完成
 
 ## 0. 商业模式与授权
 
 - 桌面端必须登录。
 - 免费版：摆位引导、测量、结果预览；不保存或应用配置。
-- 桌面专业版：一次性购买，解锁混合相位 FIR、系统 EQ、A/B，以及当前系统校正的保存与应用。
+- 桌面专业版：一次性购买，解锁混合相位 FIR、系统 EQ、A/B，以及命名方案的保存与应用。
 - 不采用订阅或大版本升级费。
 - 支付只支持微信支付和支付宝。
 - 手机网页与伴侣 App 免费、不要求登录。
@@ -37,26 +37,34 @@
 - Tauri 2 托盘 API、命令和受限 CSP 已接通。
 - CPAL 枚举 Windows 输出设备，UI 选择结果会传入每次扫频。
 - Windows 输出设备使用 MMDevice endpoint GUID 稳定标识，并显示采样率、声道数和 APO 状态。
-- 桌面生成 5 秒、20 Hz–20 kHz ESS；立体声播放左右声道，5.1 按 `L/R/C/LFE/SL/SR` 播放六个离散声道。
+- Windows 额外读取 endpoint form factor、共享模式扬声器掩码和位置；HDMI/DisplayPort 会明确标记，UI 不把驱动回报的声道数表述为已识别实体音箱。
+- 桌面生成 5 秒、20 Hz–20 kHz ESS；立体声播放左右声道，4.0 按 `FL/FR/RL/RR` 播放四个离散声道，5.1 按 `L/R/C/LFE/SL/SR` 播放六个离散声道。
 - 输出设备断开、流错误或超时会终止扫频，不再无限等待。
-- 五个空间位置；2.0/2.1 每点左右独立测量，共 10 个后端记录；5.1 每点六声道，共 30 个后端记录。
+- 五个空间位置；2.0/2.1 共 10 个后端记录，4.0 共 20 个，5.1 共 30 个。
+- 听音用途分为“固定听音位”和“全屋背景音乐”。全屋模式跳过甜点位摆位检查，每声道播放 12 秒确定性粉红噪声，用户在常用区域从头部到腰部缓慢移动手机。
+- 全屋模式使用 Hann 窗、50% overlap 的 Welch 功率谱平均，并减去同源粉红噪声参考频谱；稳定环境噪声仍先做保相位抑制。该模式没有固定相位参考，后端强制只生成 PEQ。
+- 固定听音位新增独立距离补偿环节：一次连续录音内完成三轮“左前置锚点 → 各被测声道 → 左前置锚点”，避免为每个声道重启音频流所引入的随机启动延迟。
+- 多个左前置锚点拟合 `录音采样位置 = 固定启动偏移 + 时钟比例 × 输出时间`；只使用拟合残差计算各音箱相对到达时间，不把手机与电脑的原始时钟偏移当作绝对距离。
+- 距离结果以三轮中值计算，对较近声道增加 Delay 以对齐最晚到达声道；单声道三轮离散度超过 `0.75 ms` 或拟合漂移异常时拒绝结果。5.1 LFE 不参与几何距离测量，继续交给功放 bass management。
 - 手机 PCM 与桌面命令经有序 WebRTC DataChannel 传输。
 - 配对成功后 Mac 显示实时 PCM 波形、RMS、峰值、采样率和信号状态。
 - 正式测量前新增 3 秒环境声录制步骤；后端保存噪声摘要并以噪声功率谱抑制后续录音中的稳定背景噪声。
 - 新增主听音位录音余量校准：播放 3 秒、峰值约 `-20 dBFS` 的双声道粉红噪声；当前通过阈值为 RMS `-36` 至 `-10 dBFS`、峰值低于 `-1 dBFS`、相对底噪至少 `10 dB`。
 - 音量校准页将 `55–65 dBA` 作为安静住宅的起步参考，不作为通过条件；位置提示与测试结果复用同一区域，按钮位于右侧，3D 模型与紧凑波形并排显示。
 - 摆位检查改为左右独立 ESS 测量；当前通过阈值为 200 Hz–4 kHz 平均电平差不超过 `3 dB`、归一化频响形状差不超过 `5.5 dB`。
-- `SpeakerLayout3D.vue` 使用 Three.js 程序化构建 2.0、2.1、5.1 音响布局；支持拖动视角、方位角/内倾角提示，以及在音量校准、摆位检查和正式扫频时高亮当前发声单元。
+- `SpeakerLayout3D.vue` 使用 Three.js 程序化构建 2.0、2.1、4.0、5.1 音响布局；支持拖动视角、方位角/内倾角提示，以及在音量校准、摆位检查和正式扫频时高亮当前发声单元。
 - 音响选择页改为左侧紧凑类型列表、右侧空间布局模型；输出设备和附加功能在下方并排显示，减少 900×750 窗口中的纵向滚动。
 - 手机连接页的长配对 URL 改为多行换行，桌面卡片和手机网页均限制横向溢出，不再依赖底部滚动条。
 - USB 测量麦准备界面已接入 CPAL 输入设备枚举，以及 `.cal`、`.txt`、`.csv` 文件导入；Rust 解析器限制 2 MB/20000 点、校验频率与增益，并支持 REW 风格 `Sens Factor`。
 - 麦克风校准增益会按对数频率插值并加入测量响应；USB 实时 PCM 采集尚未接入，因此 USB 模式仍不会开放下一步。
 - 2.1 扫频会同时标记低音炮随左右声道分频联动；普通立体声输出仍不能单独控制或测量低音炮。
-- 5.1 只有在输出设备报告至少六个声道时开放；已实现 30 次采集、逐声道 PEQ/FIR 和 Equalizer APO 通道映射。设备实际声道顺序和 bass management 仍需实机验证。
+- 4.0/5.1 只在输出设备当前混音格式精确报告四/六个声道时开放；已实现 20/30 次采集、逐声道 PEQ/FIR 和 Equalizer APO 通道映射。APO 使用数字通道 `1–4`/`1–6`，避免驱动将后置/侧环绕名称解释不一致时错绑；应用时后端再次检查方案与端点声道数一致，设备实际声道顺序和 bass management 仍需实机验证。
+- Windows 外观按 Metro 原则使用 Segoe UI、排版优先、平面信息块、Windows 蓝和快速动效；平台选择器保证 macOS 保留现有外观。
 - `AcousticResultChart.vue` 提供频率响应和时间衰减双视图；瀑布图由主听音位保存的 0.5 秒脉冲响应计算 16 个时间切片，不使用随机或装饰数据。
 - 结果图支持非 LFE 汇总和六个声道独立查看；LFE 使用 40–100 Hz 参考，并限制在 20–160 Hz 校正。
 - 停止录音使用确认握手：手机先刷新 AudioWorklet 尾帧，再发送 `measurement-stopped`，防止左右串音。
 - 反卷积包含扫频后 0.5 秒尾响。
+- 专业版支持最多 50 个命名方案；方案保存 endpoint GUID/名称、听音用途、逐声道距离 Delay、PEQ/FIR、上混参数和时间戳。同名保存更新原方案，首页可查看、启用和删除，完整系数的读取与应用仍由后端要求专业授权。
 
 ### 2.2 HTTPS + WebRTC
 
@@ -67,6 +75,9 @@
   - 10 秒麦克风启动超时。
   - 真实输入电平和测量点位。
   - `start-monitor` / `stop-monitor` 支持非测量阶段的桌面实时波形调试。
+  - 显示环境底噪或测试信号的 dBFS 余量判断，不将未校准手机读数表述为绝对 dBA。
+  - 显示音量、摆位、距离补偿、固定五点和全屋移动提示，可远程开始、继续和返回测试。
+  - 远程动作携带工作流修订号；桌面只接受当前页面声明的受限动作，拒绝旧页面延迟消息。
 - `src/services/webrtc.ts`：
   - 24 字节 base64url 一次性配对码。
   - 非 trickle offer/answer。
@@ -80,6 +91,7 @@
 - 测试部署 `https://tuning-expert-mobile.soundmixer-lab.workers.dev` 已上线：
   - HTTPS 静态页返回 200。
   - Durable Object 配对 PUT/GET 冒烟测试通过。
+  - `0.2.0` 新手机控制台已通过 Worker dry-run，但当前环境缺少 `CLOUDFLARE_API_TOKEN`，线上仍是旧录音页，尚未部署本轮静态资源。
 - 网络无法访问 `workers.dev` 时可使用 `scripts/local-signaling.mjs`：
   - 手机通过本地 CA 访问局域网 HTTPS 页面。
   - 桌面通过 HTTP 回环地址读写同一份内存配对记录。
@@ -106,6 +118,23 @@
   - 64–150 ms FIR，默认 15 ms 预延迟。
   - 单频提升不超过 `+6 dB`。
 - 总预衰减限制为 `-3` 至 `-6 dB`。
+- `upmix.rs` 提供原创 Rust 流式 2.0→4.0/5.1 上混核心：
+  - 2048 点 sqrt-Hann STFT、50% overlap-add。
+  - 按频点估计左右相关度、能量平衡，并对 steering 使用不同 attack/release 平滑。
+  - 同相且居中的信息提取到 C，低相关/反相信息分配到 SL/SR；不添加人工混响或延迟。
+  - FL/FR 扣除 ITU 回落所需的 C/环绕贡献，使 `FL + 0.707C + 0.707SL` 与右声道对应公式能重建带统一安全增益的原立体声。
+  - LFE 默认关闭，可选八阶频率权重的保守低频输出；Music/Cinema/Ambient 三个预设可调。
+  - `crates/upmix-vst-common` 复用实时处理；`upmix-vst`/`upmix-vst40` 分别输出 6×6 与 4×4 VST2，安装包按方案声道数选择资源。
+  - 4.0 将 C 的 ITU 回落贡献重新并入 FL/FR，形成前方虚拟中心；SL/SR 映射到第三、第四声道，不生成中置或 LFE。
+  - 插件为干湿链路提供相同 2048 样本算法延迟；辅助声道检测到能量后保持两秒原生多声道旁路。
+  - Music/Cinema/Ambient 三个预设按中心稳定度与环境分离强度设计，不堆叠大量近似预设。
+  - 独立 Rust VST host 已验证 4×4/6×6 上混和原生辅助声道旁路；尚未在真实 HDMI/USB 多声道 endpoint 验收。
+- `distance.rs` 提供固定听音位距离分析：
+  - 90 ms、500–8000 Hz 短 ESS 按真实输出声道交错渲染，5.1 排除 LFE。
+  - 首尾锚点最小二乘拟合固定偏移和采样时钟斜率，支持在连续录音中消除网络/启动偏移与采样率漂移。
+  - 只报告相对左前置的距离差和实际应用延迟，不声称获得手机到音箱的绝对距离。
+  - 合成测试覆盖固定启动偏移、800 ppm 时钟漂移、不同声学延迟和 7 ms 早期反射。
+- Equalizer APO 配置按数字声道输出 `Delay: x.xxx ms`；延迟数组按真实 output channel 保存，5.1 LFE 固定为零。
 
 关键修复：
 
@@ -135,7 +164,7 @@ Include: tuning-expert.txt
 ```
 
 - 首次修改根配置前保存 `config.tuning-expert.backup.txt`。
-- 逐声道使用 `Channel: L/R/C/LFE/SL/SR`，配置末尾恢复 `Channel: all`。
+- 立体声使用 `Channel: L/R`；4.0/5.1 使用数字 `Channel: 1–4`/`1–6`，配置末尾恢复 `Channel: all`。
 - 每个有效声道的 FIR 均为 32-bit float mono WAV，相对路径位于 `tuning-expert/`。
 - PEQ 使用 APO `PK` 指令。
 - A/B 旁路保留相同 Preamp，减少“更响更好”的偏差。
@@ -151,20 +180,26 @@ Include: tuning-expert.txt
 
 ```text
 src-tauri/target/release/tuning-expert.exe
-src-tauri/target/release/bundle/nsis/调音专家_0.1.0_x64-setup.exe
+src-tauri/target/release/bundle/nsis/调音专家_0.2.0_x64-setup.exe
 ```
 
 当前源码开发构建 SHA-256：
 
 ```text
 tuning-expert.exe
-63DD20247AB8AB4710A80AB00FAF424821DB7FAF885E3E2E9AB2E7AC3F685F47
+CA0E480D4714EB0F59E9F407E71994586BF012CAE6D0AB87156E26F949BECDEB
 
-调音专家_0.1.0_x64-setup.exe
-8E7C5AE36ED98D5E18CC88A9935AD0EF043D5F93DF703BCE5651A2D4E823D13F
+调音专家_0.2.0_x64-setup.exe
+B7D9BF9EF3C59AE7254EB45E160AB9B8A7F46AD8AD415D7585EC5C22E7E1E8DB
+
+tuning_expert_upmix.dll（6×6）
+4FABC846642CCD1FF00D8B0476C4E49B6D9DCDF1364B078D42E629F7C9CC21FA
+
+tuning_expert_upmix_40.dll（4×4）
+6C4A15FBCCFA2039CE7EA2A525BC296B3324E620954743C49362B31937EFF2E8
 ```
 
-该构建未写入生产授权服务地址和许可证公钥，只用于验证当前源码可完成 release/NSIS 打包。生产发布前必须配置授权环境变量后重新构建并重算哈希。
+该构建使用 `--no-sign` 完成本地 release/NSIS 打包，安装包大小为 `6,168,036` 字节，未做 Authenticode 或 Updater 签名。打包暂存内容已确认包含最新 `mobile-web/index.html`、`plugins/tuning-expert-upmix-40.dll` 和 `plugins/tuning-expert-upmix-51.dll`。生产发布前必须配置授权环境变量、代码签名证书和 `TAURI_SIGNING_PRIVATE_KEY` 后重新构建并重算哈希。
 
 ### 2.6 账户与授权
 
@@ -173,7 +208,7 @@ tuning-expert.exe
 - 免费账户可调用测量和低延迟 PEQ 预览。
 - 免费账户只收到频响和预测曲线，不返回或缓存可保存的 PEQ/FIR 系数。
 - 混合相位生成、APO 应用、A/B 和托盘开关由 Rust 后端强制要求专业许可证。
-- 专业版可把当前校正保存并应用为 APO 活跃配置；多命名 profile store 尚未实现。
+- 专业版多命名 profile store 已实现，使用独立 JSON、临时文件替换、UUID 和 active profile 标记；删除本地方案不要求专业授权。
 - 本地许可证使用 Ed25519 验签，篡改或离线过期会被拒绝。
 - 新增微信/支付宝购买页，二维码和金额来自授权服务。
 - 授权 Worker 使用 D1 保存用户、会话和订单。
@@ -215,7 +250,7 @@ Phone HTTPS page / Flutter
 src/services/backend.ts              Tauri 命令类型
 src/services/webrtc.ts               桌面 WebRTC Peer
 src/components/AudioWaveform.vue     PCM 波形与电平诊断
-src/components/SpeakerLayout3D.vue   2.0/2.1/5.1 程序化 3D 布局与声道高亮
+src/components/SpeakerLayout3D.vue   2.0/2.1/4.0/5.1 程序化 3D 布局与声道高亮
 src/components/AcousticResultChart.vue 频响对比与脉冲响应衰减瀑布图
 src/models/speakerLayouts.ts          布局、角度和输出声道元数据
 src/views/AmbientNoise.vue           环境声录制与噪声摘要
@@ -227,11 +262,16 @@ src-tauri/src/auth.rs                桌面账户与离线许可证
 src-tauri/src/audio_output.rs        CPAL 输出
 src-tauri/src/microphone.rs          CPAL 输入枚举与麦克风校准文件解析
 src-tauri/src/calibration.rs         环境噪声、10/30 次测量和逐声道校正
+src-tauri/src/profile_store.rs       命名方案 JSON、active 标记和设备绑定
 src-tauri/src/system_eq.rs           平台 EQ 接口与 APO
 crates/dsp-core/src/measurement.rs   ESS 与反卷积
 crates/dsp-core/src/peq.rs           PEQ
 crates/dsp-core/src/fir.rs           混合相位 FIR
-mobile-web/index.html                手机网页
+crates/dsp-core/src/upmix.rs         流式 2.0→4.0/5.1 中心/环境上混
+crates/upmix-vst-common/             共享 VST2 实时处理适配层
+crates/upmix-vst/                    Equalizer APO 6 入 6 出 VST2 与 host smoke
+crates/upmix-vst40/                  Equalizer APO 4 入 4 出 VST2
+mobile-web/index.html                手机测量、提示与远程控制网页
 cloudflare/signaling/src/index.ts    信令 Worker
 cloudflare/auth/src/index.ts         授权与微信/支付宝订单
 ```
@@ -276,13 +316,21 @@ register
 logout
 create_payment_order
 check_payment_order
-create_measurement_session(channelLayout, microphoneCalibration)
+create_measurement_session(channelLayout, listeningMode, microphoneCalibration)
+play_room_scan_signal(channel, durationSeconds, deviceId)
+submit_room_scan_recording(channelIndex, sampleRate, samples)
 submit_ambient_recording(sampleRate, samples)
 play_measurement_sweep(channel, deviceId)
 submit_measurement_recording(point, sampleRate, samples)
 generate_correction(request)
 get_eq_status(outputDeviceId)
 apply_correction(profileName, outputDeviceId)
+list_saved_profiles
+save_current_profile(request)
+load_saved_profile(profileId)
+apply_saved_profile(profileId)
+delete_saved_profile(profileId)
+preview_upmix(config, stereoSamples)
 set_correction_enabled(enabled)
 open_apo_device_selector
 ```
@@ -295,6 +343,9 @@ open_apo_device_selector
 ...
 立体声位置 5：左 9，右 10
 
+4.0 位置 N：key = (N - 1) * 4 + 声道索引 + 1
+声道索引：0 FL、1 FR、2 RL、3 RR
+
 5.1 位置 N：key = (N - 1) * 6 + 声道索引 + 1
 声道索引：0 L、1 R、2 C、3 LFE、4 SL、5 SR
 ```
@@ -303,12 +354,14 @@ open_apo_device_selector
 
 ```text
 Python DSP              5 passed
-Rust dsp-core           6 passed
+Rust dsp-core           13 passed
+Rust VST2 host smoke    passed (4x4/6x6 center, ambience, native bypass)
 Tauri backend macOS     13 passed
-Windows-only APO        2 tests (not run on Mac)
+Tauri backend Windows   25 passed
+Windows-only APO        5 tests
 Vue typecheck/build     passed, Vite 8.1.5
 Auth Worker check       passed
-Signaling Worker check  passed
+Signaling Worker check  passed (typecheck + deploy dry-run)
 Auth register/signature passed
 Signaling production API passed
 Root npm audit          0 vulnerabilities
@@ -317,7 +370,8 @@ Signaling npm audit     0 vulnerabilities
 Rust format check       passed
 Rust Clippy             passed
 git diff --check        passed
-NSIS build              generated successfully
+Mobile Web syntax       passed
+NSIS 0.2.0 build        generated, mobile page + 4x4/6x6 VST2 included
 Local WebRTC signaling  DataChannel connected
 Browser 3D/result UI     2.1/5.1 + five-point/response/waterfall passed
 ```
@@ -325,9 +379,7 @@ Browser 3D/result UI     2.1/5.1 + five-point/response/waterfall passed
 关键命令：
 
 ```powershell
-$env:PYTHONPATH = (Resolve-Path 'node_modules\.python-test-deps').Path
-$env:PYTHONDONTWRITEBYTECODE = '1'
-python -B -m pytest dsp\test_dsp_baseline.py -q -p no:cacheprovider
+.\.venv\Scripts\python.exe -B -m pytest dsp\test_dsp_baseline.py -q -p no:cacheprovider
 
 scripts\cargo-local.ps1 test --manifest-path crates\dsp-core\Cargo.toml
 scripts\cargo-local.ps1 test --manifest-path src-tauri\Cargo.toml
@@ -342,7 +394,7 @@ $env:XDG_CONFIG_HOME = Join-Path (Resolve-Path 'node_modules').Path '.wrangler-c
 npm run check
 
 cd ..\..
-scripts\tauri-local.ps1 --bundles nsis
+scripts\tauri-local.ps1 --bundles nsis --no-sign
 ```
 
 Windows SDK NuGet 内容位于忽略目录 `.tooling/windows-sdk`。不要再放回 `node_modules`，否则 `npm install` 会清理它。
@@ -353,20 +405,23 @@ Windows SDK NuGet 内容位于忽略目录 `.tooling/windows-sdk`。不要再放
 
 ### P0
 
-1. 手机扫码已可用；需要在真实音响上验收环境声画像、实时波形、音量校准、自动摆位检查和完整 10/30 次测量。
+1. 手机扫码已可用；需要在真实音响上验收环境声画像、远程控制、实时波形、音量校准、自动摆位检查和完整 10/20/30 次测量。
 2. macOS `MacProcessTapBackend` 仍是接口占位，不能应用系统级校正。
 3. 微信/支付宝商户资料尚未配置，授权 Worker 不能生产下单。
 4. 微信/支付宝生产支付需补回调验签、退款、对账与风控。
 5. 需要在真实音响上应用 APO，验证左右 FIR、自动重载、无削波和 A/B 响度差。
 6. Windows 实测机当前活动的 `AB13X USB Audio` 与 `Realtek(R) Audio` endpoint 均未启用 APO；诊断已能识别，仍需启用并重启后验收。
+7. `0.2.0` 手机 Web 源码已完成，但线上 Worker 仍是旧页；需要配置 `CLOUDFLARE_API_TOKEN` 后执行 `cloudflare/signaling` 的 `npm run deploy`。
 
 ### P1
 
 - Equalizer APO 安装器未捆绑。
-- 专业版当前只保存 APO 活跃配置，没有多命名 profile 数据库、历史测量和设备自动绑定。
+- 命名方案库已保存校正结果和设备绑定，但尚未保存完整原始 PCM、算法版本迁移历史，也没有监听 endpoint 插拔后自动切换方案。
+- 4 入 4 出与 6 入 6 出 VST2、原生多声道自动旁路和固定延迟队列已实现；仍需真实 HDMI/USB 4.0/5.1 验收 Spotify、浏览器、格式切换、CPU 占用和驱动异常恢复。
 - 未实现验证测量和 true peak。
-- USB 输入设备枚举和校准文件导入已完成；CPAL 实时输入流、USB 波形/采集编排、2.1 独立低音炮和采样率漂移估计未完成。
-- 5.1 六声道录音编排、各声道 FIR/PEQ 和 APO 映射已实现，但真实 HDMI/USB 输出的声道顺序、LFE bass management 和 30 次流程尚未验收。
+- USB 输入设备枚举和校准文件导入已完成；CPAL 实时输入流、USB 波形/采集编排、2.1 独立低音炮和正式 ESS 反卷积的采样率漂移校正未完成。
+- 4.0/5.1 录音编排、各声道 FIR/PEQ 和 APO 映射已实现，但真实 HDMI/USB 输出的声道顺序、5.1 LFE bass management 和 20/30 次流程尚未验收。
+- 距离补偿已通过合成时钟漂移和反射测试，但仍需真实手机/房间验证直接声峰识别、三轮重复性阈值和 APO 延迟听感。
 - Updater 客户端和 draft release 工作流已实现；尚未配置 GitHub Actions 的 Developer ID、公证、授权服务和 Updater 私钥 Secrets。
 - WebRTC 只有 STUN，没有 TURN；设计目标仍是同一局域网。
 - Workers 当前使用 `soundmixer-lab.workers.dev` 测试域名，正式品牌域名尚未绑定。
@@ -408,13 +463,14 @@ pub trait SystemEqBackend: Send + Sync {
 
 1. 用真实手机完成环境声、音量校准和左右摆位检查，记录阈值是否适合不同手机。
 2. 在 Mac 音响完成一轮五点左右测量，先验证低延迟 PEQ，再验证 FIR。
-3. 以真实 5.1 输出设备确认 CPAL 声道顺序、LFE bass management 和 30 次测量，再把六声道流程标记为实测稳定。
+3. 以真实 4.0/5.1 输出设备确认 CPAL 声道顺序、LFE bass management、独立距离补偿和 20/30 次测量，再把多声道流程标记为实测稳定。
 4. 配置 GitHub Actions 的 Updater、Developer ID、公证和生产服务 Secrets，发布首个带 `latest.json` 的 draft 并做升级测试。
 5. 实现 Mac Process Tap 原生桥和实时 Rust DSP，再做校正前后验证测量。
 6. 配置微信/支付宝沙箱与生产商户资料，补齐支付回调和风控。
 7. 为 Workers 绑定正式品牌域名。
 8. 在临时 APO 配置验证通过后，再允许应用到 Windows 用户真实 endpoint。
-9. 增加 profile store、稳定设备绑定并补齐 Flutter 平台工程。
+9. 在真实 4.0/5.1 endpoint 验证已封装的 VST2：Spotify/浏览器立体声、原生多声道自动旁路、2048 样本延迟、参数重载和 CPU 占用。
+10. 为 profile store 增加算法版本迁移、endpoint 插拔监听和可选原始测量归档，并补齐 Flutter 平台工程。
 
 ## 10. 不要回退的决策
 
@@ -425,3 +481,6 @@ pub trait SystemEqBackend: Send + Sync {
 - 不在混合模式重复应用全量 PEQ 与全量 FIR。
 - 不用更响的旁路做 A/B。
 - 不宣传“Dirac Live 级”。
+- 不用简单声道复制冒充频域上混；VST2 必须在检测到原生多声道内容时自动旁路。
+- 全屋移动测量不生成 FIR 或相位校正。
+- 不把未经锚点拟合的手机录音时间戳换算为绝对音箱距离；全屋模式和 LFE 不应用几何距离补偿。

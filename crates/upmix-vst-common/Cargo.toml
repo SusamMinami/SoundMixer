@@ -1,0 +1,9 @@
+[package]
+name = "tuning-expert-upmix-vst-common"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.80"
+
+[dependencies]
+dsp-core = { path = "../dsp-core" }
+vst = "0.4"

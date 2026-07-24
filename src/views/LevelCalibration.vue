@@ -2,9 +2,9 @@
   <WizardLayout
     title="校准测量音量"
     :current-step="4"
-    :total-steps="8"
+    :total-steps="config.listeningMode === 'whole-room' ? 7 : 9"
     :can-proceed="resultStatus === 'passed'"
-    next-text="继续：自动摆位检查"
+    :next-text="config.listeningMode === 'whole-room' ? '继续：全屋覆盖扫描' : '继续：自动摆位检查'"
     @next="next"
     @back="back"
   >
@@ -118,6 +118,8 @@ let collectedPeak = -96
 let collecting = false
 let monitorActive = false
 let disposeStatus: (() => void) | null = null
+let disposeRemoteAction: (() => void) | null = null
+let mobileSignalReady = false
 
 const signalAvailable = computed(() => (
   !!latestLevel.value && Date.now() - latestLevel.value.receivedAt < 2000
@@ -144,7 +146,7 @@ const resultMessage = computed(() => ({
   idle: '该测试只校准手机录音是否清晰且不削波，不代表绝对声压级。',
   running: '保持手机和音量不动。测试结束后，结果会直接显示在这里。',
   passed: '当前音量已经足够，不需要继续调大。保持系统音量不变即可。',
-  low: '请小幅提高 Mac 系统音量或音响音量，然后重新测试。',
+  low: '请小幅提高系统音量或音响音量，然后重新测试。',
   high: '请降低系统或音响音量，避免正式扫频时手机录音削波。',
   noisy: '优先降低环境噪声；房间已安静时，再小幅提高音量后重测。',
   failed: '请检查实时波形是否持续更新，并重新播放测试噪声。',
@@ -152,6 +154,10 @@ const resultMessage = computed(() => ({
 
 function handleSignalLevel(level: SignalLevel) {
   latestLevel.value = level
+  if (!mobileSignalReady) {
+    mobileSignalReady = true
+    publishMobileWorkflow()
+  }
   if (!collecting) return
   collectedRms.push(level.rmsDb)
   collectedPeak = Math.max(collectedPeak, level.peakDb)
@@ -167,6 +173,7 @@ async function runCalibration() {
   errorMessage.value = ''
   result.value = null
   resultStatus.value = 'running'
+  publishMobileWorkflow()
   collectedRms.length = 0
   collectedPeak = -96
   const ambientRms = latestLevel.value?.rmsDb ?? -96
@@ -201,6 +208,7 @@ async function runCalibration() {
   } finally {
     collecting = false
     testing.value = false
+    publishMobileWorkflow()
   }
 }
 
@@ -214,11 +222,55 @@ function startMonitor() {
   }
 }
 
+function publishMobileWorkflow() {
+  measurementPeer.publishWorkflow({
+    stage: 'level',
+    eyebrow: '步骤 4 · 音量余量',
+    title: resultTitle.value,
+    instruction: resultMessage.value,
+    placementHint: '手机放在主听音位的耳朵高度，麦克风朝上。测试通过后保持系统和音响音量不变。',
+    levelMode: 'signal',
+    busy: testing.value,
+    progress: {
+      current: resultStatus.value === 'passed' ? 1 : 0,
+      total: 1,
+      label: '录音余量检查',
+    },
+    actions: [
+      {
+        id: 'primary',
+        label: resultStatus.value === 'idle' ? '开始音量测试' : '重新测试音量',
+        enabled: mobileSignalReady && !testing.value,
+      },
+      {
+        id: 'next',
+        label: config.listeningMode === 'whole-room' ? '继续全屋扫描' : '继续摆位检查',
+        enabled: resultStatus.value === 'passed' && !testing.value,
+      },
+      {
+        id: 'back',
+        label: '返回环境噪声',
+        enabled: !testing.value,
+        kind: 'secondary',
+      },
+    ],
+  })
+}
+
 onMounted(() => {
+  disposeRemoteAction = measurementPeer.onRemoteAction((action) => {
+    if (action === 'primary' && !testing.value) void runCalibration()
+    if (action === 'next' && resultStatus.value === 'passed' && !testing.value) next()
+    if (action === 'back' && !testing.value) back()
+  })
   disposeStatus = measurementPeer.onStatus((status) => {
-    if (status.microphoneReady) startMonitor()
+    if (status.microphoneReady) {
+      startMonitor()
+      publishMobileWorkflow()
+    }
     if (!status.connected) {
       monitorActive = false
+      mobileSignalReady = false
       errorMessage.value = '手机连接已断开，请返回上一步重新配对'
     }
   })
@@ -229,10 +281,11 @@ onUnmounted(() => {
     try { measurementPeer.send({ type: 'stop-monitor' }) } catch {}
   }
   disposeStatus?.()
+  disposeRemoteAction?.()
 })
 
 const formatDb = (value: number) => `${value.toFixed(1)} dBFS`
-const next = () => router.push('/placement')
+const next = () => router.push(config.listeningMode === 'whole-room' ? '/measure' : '/placement')
 const back = () => router.push('/ambient')
 </script>
 

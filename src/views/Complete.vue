@@ -8,7 +8,7 @@
           <p>{{ isPro ? eqStatus?.message || '正在检查系统音频后端' : '升级专业版后可保存并应用当前校正。' }}</p>
         </div>
         <div class="state-pill" :class="{ on: correctionEnabled }">
-          {{ correctionEnabled ? '校正开启' : '原始声音' }}
+          {{ viewingInactiveProfile ? '其他方案已启用' : correctionEnabled ? '校正开启' : '原始声音' }}
         </div>
       </div>
 
@@ -23,7 +23,115 @@
         <div><strong>{{ totalPeqFilters }}</strong><span>逐声道 PEQ 滤波器</span></div>
         <div><strong>{{ calibrationResult.preamp_db.toFixed(1) }} dB</strong><span>安全预衰减</span></div>
         <div><strong>{{ calibrationResult.channel_results.length }}</strong><span>独立校正声道</span></div>
+        <div v-if="calibrationResult.distance_compensation">
+          <strong>{{ maximumDistanceDelay.toFixed(2) }} ms</strong>
+          <span>距离对齐最大延迟</span>
+        </div>
       </div>
+
+      <section v-if="isUpmixLayout" class="upmix-settings">
+        <div class="section-header">
+          <div>
+            <span class="eyebrow">2.0 → {{ config.deviceType }} Rust 上混</span>
+            <h2>普通立体声的环绕播放策略</h2>
+            <p>频域中心/环境分解，保留 ITU 立体声回落关系；真实多声道内容应自动旁路。</p>
+          </div>
+          <label class="switch-row">
+            <input v-model="config.upmixEnabled" type="checkbox">
+            <span>{{ config.upmixEnabled ? '保存上混参数' : '不保存' }}</span>
+          </label>
+        </div>
+        <template v-if="config.upmixEnabled">
+          <div class="upmix-modes">
+            <button
+              v-for="mode in upmixModes"
+              :key="mode.id"
+              type="button"
+              :class="{ active: config.upmixMode === mode.id }"
+              @click="selectUpmixMode(mode.id)"
+            >
+              <strong>{{ mode.name }}</strong>
+              <span>{{ mode.description }}</span>
+            </button>
+          </div>
+          <details class="upmix-design">
+            <summary>这三种预设是如何设计的？距离延迟如何处理？</summary>
+            <div>
+              <p><strong>音乐：</strong>优先保持原始左右声像，环绕只承载低相关环境信息。</p>
+              <p><strong>电影：</strong>{{ config.deviceType === '5.1' ? '提高同相对白的中置锚定' : '保留前方虚拟中心并适度增强包围感' }}。</p>
+              <p><strong>氛围：</strong>提高环境分离与后方能量，适合非固定听音位，不追求强甜点位。</p>
+              <p>
+                插件的 2048 样本是所有声道一致的算法延迟，不是音箱距离补偿。
+                当前版本尚未写入逐声道距离延迟，因为手机与电脑的独立时钟偏移需要先校正；
+                未经校验直接换算距离会造成错误声像。
+              </p>
+            </div>
+          </details>
+          <div class="upmix-controls">
+            <label v-if="config.deviceType === '5.1'">
+              <span>中置提取 <strong>{{ config.upmixCenterGain.toFixed(1) }} dB</strong></span>
+              <input v-model.number="config.upmixCenterGain" type="range" min="-9" max="0" step="0.5">
+            </label>
+            <label>
+              <span>环绕环境声 <strong>{{ config.upmixSurroundGain.toFixed(1) }} dB</strong></span>
+              <input v-model.number="config.upmixSurroundGain" type="range" min="-12" max="-1" step="0.5">
+            </label>
+            <label>
+              <span>环境分离强度 <strong>{{ Math.round(config.upmixAmbience * 100) }}%</strong></span>
+              <input v-model.number="config.upmixAmbience" type="range" min="0.2" max="1" step="0.05">
+            </label>
+            <label v-if="config.deviceType === '5.1'" class="lfe-option">
+              <input v-model="config.upmixLfeEnabled" type="checkbox">
+              <span>生成保守 LFE（默认由功放 bass management 处理）</span>
+            </label>
+          </div>
+          <div class="upmix-validation">
+            <button class="btn btn-secondary" :disabled="previewingUpmix" @click="validateUpmix">
+              {{ previewingUpmix ? '正在运行 Rust DSP…' : '运行算法自检' }}
+            </button>
+            <button
+              v-if="isPro"
+              class="btn btn-primary"
+              :disabled="savingProfile || busy || eqStatus?.device_apo_enabled !== true"
+              @click="saveProfile(true)"
+            >
+              保存并应用上混
+            </button>
+            <span v-if="upmixPreview">
+              {{ upmixPreview.latency_samples }} 样本延迟 · 下混相对误差
+              {{ upmixPreview.downmix_error_db.toFixed(1) }} dB
+            </span>
+          </div>
+          <p class="engineering-note">
+            {{
+              config.deviceType === '4.0'
+                ? '4.0 使用 4 入 4 出 VST2：中央信息保留在左右前置的虚拟中心，低相关环境信息进入左右后环绕；检测到原生后环绕内容时自动旁路。'
+                : '5.1 使用 6 入 6 出 VST2：后四声道为空时上混 L/R，检测到原生 C / LFE / 环绕内容时自动旁路。'
+            }}
+            当前仍需在真实 HDMI / USB 多声道端点验收听感与切换。
+          </p>
+        </template>
+      </section>
+
+      <section v-if="calibrationResult && isPro" class="profile-save">
+        <div>
+          <span class="eyebrow">保存方案</span>
+          <h2>为这次校准命名</h2>
+          <p>保存设备绑定、听音用途、距离延迟、滤波器和上混参数，下次启动可直接恢复。</p>
+        </div>
+        <div class="save-row">
+          <input
+            v-model.trim="profileName"
+            maxlength="48"
+            placeholder="例如：客厅电视 5.1"
+            aria-label="方案名称"
+          >
+          <button class="btn btn-secondary" :disabled="savingProfile || !profileName" @click="saveProfile()">
+            {{ savingProfile ? '正在保存…' : '保存方案' }}
+          </button>
+        </div>
+        <span v-if="profileMessage" class="profile-message">{{ profileMessage }}</span>
+      </section>
 
       <div
         v-if="
@@ -51,7 +159,9 @@
       </div>
 
       <div class="actions">
-        <button class="btn btn-secondary" @click="back">返回微调</button>
+        <button class="btn btn-secondary" @click="back">
+          {{ loadedProfileId ? '返回首页' : '返回微调' }}
+        </button>
         <button
           v-if="!isPro"
           class="btn btn-primary"
@@ -87,15 +197,26 @@ import { useRouter } from 'vue-router'
 import AcousticResultChart from '../components/AcousticResultChart.vue'
 import {
   applyCorrection,
+  applySavedProfile,
   getEqStatus,
+  getOutputDevices,
   openApoDeviceSelector,
+  previewUpmix,
+  saveCurrentProfile,
   setCorrectionEnabled,
   type EqBackendStatus,
+  type UpmixMode,
+  type UpmixPreview,
 } from '../services/backend'
 import {
+  activeProfileId,
+  activeProfileName,
   calibrationResult,
   config,
   correctionEnabled,
+  currentUpmixConfig,
+  loadedProfileId,
+  loadedProfileName,
   measurementResults,
 } from '../stores/tuning'
 import { isPro } from '../stores/account'
@@ -104,19 +225,60 @@ const router = useRouter()
 const eqStatus = ref<EqBackendStatus | null>(null)
 const applied = ref(false)
 const busy = ref(false)
+const savingProfile = ref(false)
+const previewingUpmix = ref(false)
 const errorMessage = ref('')
+const profileMessage = ref('')
+const profileName = ref('')
+const selectedOutputName = ref('')
+const selectedOutputSampleRate = ref(48_000)
+const upmixPreview = ref<UpmixPreview | null>(null)
+const isUpmixLayout = computed(
+  () => config.deviceType === '4.0' || config.deviceType === '5.1',
+)
+const upmixModes = computed<Array<{ id: UpmixMode; name: string; description: string }>>(() => [
+  { id: 'music', name: '音乐', description: '前声场稳定，环绕只承载自然环境信息' },
+  {
+    id: 'cinema',
+    name: '电影',
+    description: config.deviceType === '5.1'
+      ? '更强中置锚定与对白定位'
+      : '保留虚拟中心，适度增强后方包围',
+  },
+  { id: 'ambient', name: '氛围', description: '弱化甜点位，让房间覆盖更均匀' },
+])
 const totalPeqFilters = computed(() => (
   calibrationResult.value?.peq_channels.reduce(
     (total, filters) => total + filters.length,
     0,
   ) ?? 0
 ))
+const maximumDistanceDelay = computed(() => Math.max(
+  0,
+  ...(calibrationResult.value?.delay_channels_ms ?? []),
+))
+const viewingInactiveProfile = computed(() => (
+  !!loadedProfileId.value
+  && !!activeProfileId.value
+  && loadedProfileId.value !== activeProfileId.value
+  && correctionEnabled.value
+))
 
 async function apply() {
   busy.value = true
   errorMessage.value = ''
   try {
-    await applyCorrection('当前音响', config.outputDeviceId)
+    if (loadedProfileId.value) {
+      await applySavedProfile(loadedProfileId.value)
+      activeProfileId.value = loadedProfileId.value
+      activeProfileName.value = loadedProfileName.value
+    } else {
+      await applyCorrection(
+        profileName.value || '当前音响',
+        config.outputDeviceId,
+        currentUpmixConfig(selectedOutputSampleRate.value),
+      )
+    }
     correctionEnabled.value = true
     applied.value = true
     eqStatus.value = await getEqStatus(config.outputDeviceId)
@@ -124,6 +286,76 @@ async function apply() {
     errorMessage.value = error instanceof Error ? error.message : String(error)
   } finally {
     busy.value = false
+  }
+}
+
+function selectUpmixMode(mode: UpmixMode) {
+  config.upmixMode = mode
+  const defaults = {
+    music: { center: -3, surround: -6, ambience: 0.62 },
+    cinema: { center: 0, surround: -5, ambience: 0.55 },
+    ambient: { center: -6, surround: -3, ambience: 0.82 },
+  }[mode]
+  config.upmixCenterGain = defaults.center
+  config.upmixSurroundGain = defaults.surround
+  config.upmixAmbience = defaults.ambience
+  upmixPreview.value = null
+}
+
+async function validateUpmix() {
+  const upmixConfig = currentUpmixConfig(selectedOutputSampleRate.value)
+  if (!upmixConfig) return
+  previewingUpmix.value = true
+  errorMessage.value = ''
+  try {
+    const frames = upmixConfig.sample_rate * 2
+    const stereo: number[] = []
+    for (let index = 0; index < frames; index++) {
+      const time = index / upmixConfig.sample_rate
+      const center = Math.sin(Math.PI * 2 * 440 * time) * 0.12
+      const left = Math.sin(Math.PI * 2 * 659.25 * time) * 0.06
+      const right = Math.sin(Math.PI * 2 * 783.99 * time) * 0.05
+      stereo.push(center + left, center + right)
+    }
+    upmixPreview.value = await previewUpmix(upmixConfig, stereo)
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    previewingUpmix.value = false
+  }
+}
+
+async function saveProfile(activate = false) {
+  if (!calibrationResult.value || !config.outputDeviceId || !profileName.value) return
+  savingProfile.value = true
+  profileMessage.value = ''
+  errorMessage.value = ''
+  try {
+    const profile = await saveCurrentProfile({
+      name: profileName.value,
+      output_device_id: config.outputDeviceId,
+      output_device_name: selectedOutputName.value || config.outputDeviceId,
+      device_type: config.deviceType || 'unknown',
+      upmix_config: currentUpmixConfig(selectedOutputSampleRate.value),
+      mark_active: activate || (applied.value && !viewingInactiveProfile.value),
+    })
+    loadedProfileId.value = profile.id
+    loadedProfileName.value = profile.name
+    profileMessage.value = `已保存“${profile.name}”`
+    if (activate) {
+      await applySavedProfile(profile.id)
+      correctionEnabled.value = true
+      applied.value = true
+      profileMessage.value = `已保存并启用“${profile.name}”`
+    }
+    if (activate || applied.value) {
+      activeProfileId.value = profile.id
+      activeProfileName.value = profile.name
+    }
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    savingProfile.value = false
   }
 }
 
@@ -136,6 +368,7 @@ async function refreshEqStatus() {
       && eqStatus.value.device_apo_enabled === true
     applied.value = eqStatus.value.configured
       && eqStatus.value.device_apo_enabled === true
+      && (!loadedProfileId.value || loadedProfileId.value === activeProfileId.value)
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : String(error)
   } finally {
@@ -170,6 +403,19 @@ async function toggleAB() {
 }
 
 onMounted(async () => {
+  profileName.value = loadedProfileName.value || (
+    config.listeningMode === 'whole-room' ? '全屋背景音乐' : '主听音位'
+  )
+  try {
+    const devices = await getOutputDevices()
+    const selectedDevice = devices.find(
+      (device) => device.id === config.outputDeviceId,
+    )
+    selectedOutputName.value = selectedDevice?.name ?? ''
+    selectedOutputSampleRate.value = selectedDevice?.sample_rate ?? 48_000
+  } catch {
+    selectedOutputName.value = ''
+  }
   if (!isPro.value) return
   try {
     eqStatus.value = await getEqStatus(config.outputDeviceId)
@@ -177,12 +423,13 @@ onMounted(async () => {
       && eqStatus.value.device_apo_enabled === true
     applied.value = eqStatus.value.configured
       && eqStatus.value.device_apo_enabled === true
+      && (!loadedProfileId.value || loadedProfileId.value === activeProfileId.value)
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : String(error)
   }
 })
 
-const back = () => router.push('/curve')
+const back = () => router.push(loadedProfileId.value ? '/' : '/curve')
 </script>
 
 <style scoped>
@@ -195,7 +442,7 @@ p { color: #6e6e73; }
 .state-pill { padding: 8px 13px; border-radius: 999px; background: #f2f2f7; color: #6e6e73; font-size: 13px; white-space: nowrap; }
 .state-pill.on { background: #dff7e5; color: #187a31; }
 .analysis-chart { margin: 18px 0 20px; }
-.metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
 .metrics div { padding: 16px; border-radius: 12px; background: #f5f5f7; }
 .metrics strong, .metrics span { display: block; }
 .metrics strong { color: #1d1d1f; font-size: 20px; }
@@ -205,6 +452,36 @@ p { color: #6e6e73; }
 .apo-warning strong, .apo-warning span { display: block; }
 .apo-warning span { margin-top: 3px; font-size: 12px; line-height: 1.45; }
 .apo-warning .btn { padding: 8px 11px; white-space: nowrap; }
+.upmix-settings, .profile-save { margin-top: 16px; padding: 17px; border: 1px solid #d8d8dc; border-radius: 12px; background: #fafafc; }
+.section-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
+.section-header h2, .profile-save h2 { margin: 5px 0 3px; font-size: 18px; }
+.section-header p, .profile-save p { margin: 0; font-size: 11px; line-height: 1.45; }
+.switch-row { display: flex; align-items: center; gap: 7px; color: #515154; font-size: 11px; white-space: nowrap; }
+.upmix-modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-top: 14px; }
+.upmix-modes button { padding: 10px; border: 1px solid #d2d2d7; border-radius: 9px; background: #fff; text-align: left; cursor: pointer; }
+.upmix-modes button.active { border-color: #0066cc; background: #f2f8ff; }
+.upmix-modes strong, .upmix-modes span { display: block; }
+.upmix-modes strong { color: #1d1d1f; font-size: 12px; }
+.upmix-modes span { margin-top: 3px; color: #6e6e73; font-size: 9px; line-height: 1.4; }
+.upmix-design { margin-top: 10px; border-top: 1px solid #e5e5e7; border-bottom: 1px solid #e5e5e7; }
+.upmix-design summary { padding: 9px 0; color: #31596b; cursor: pointer; font-size: 10px; font-weight: 600; }
+.upmix-design div { display: grid; gap: 6px; padding: 0 0 10px; }
+.upmix-design p { margin: 0; font-size: 9px; line-height: 1.45; }
+.upmix-design strong { color: #1d1d1f; }
+.upmix-controls { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 14px; }
+.upmix-controls label > span { display: flex; justify-content: space-between; color: #6e6e73; font-size: 10px; }
+.upmix-controls input[type="range"] { width: 100%; margin-top: 8px; }
+.upmix-controls .lfe-option { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; }
+.upmix-validation { display: flex; align-items: center; gap: 12px; margin-top: 12px; color: #187a31; font-size: 10px; }
+.upmix-validation .btn { padding: 7px 10px; min-height: 34px; }
+.engineering-note { margin: 10px 0 0; padding-top: 10px; border-top: 1px solid #e5e5e7; font-size: 10px; line-height: 1.45; }
+.profile-save { display: grid; grid-template-columns: minmax(0, 1fr) minmax(250px, .7fr); gap: 16px; align-items: end; }
+.save-row { display: grid; grid-template-columns: 1fr auto; gap: 7px; }
+.save-row input { min-width: 0; padding: 9px 10px; border: 1px solid #d2d2d7; border-radius: 8px; }
+.profile-message { grid-column: 1 / -1; color: #187a31; font-size: 11px; }
 .actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; }
 .error { margin-top: 14px; color: #b42318; text-align: right; }
+@media (max-width: 720px) {
+  .upmix-modes, .upmix-controls, .profile-save { grid-template-columns: 1fr; }
+}
 </style>

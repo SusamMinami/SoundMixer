@@ -18,6 +18,37 @@ export interface MeasurementCommand {
   captureId?: number
 }
 
+export type RemoteActionId = 'primary' | 'next' | 'back'
+export type MobileLevelMode = 'ambient' | 'signal' | 'inactive'
+
+export interface MobileWorkflowAction {
+  id: RemoteActionId
+  label: string
+  enabled: boolean
+  kind?: 'primary' | 'secondary'
+}
+
+export interface MobileWorkflowState {
+  stage: 'ambient' | 'level' | 'placement' | 'distance' | 'measurement' | 'complete'
+  eyebrow: string
+  title: string
+  instruction: string
+  placementHint?: string
+  levelMode: MobileLevelMode
+  busy: boolean
+  progress?: {
+    current: number
+    total: number
+    label: string
+  }
+  actions: MobileWorkflowAction[]
+}
+
+interface MobileWorkflowCommand extends MobileWorkflowState {
+  type: 'workflow-state'
+  revision: number
+}
+
 export interface AudioFrame {
   samples: Float32Array
   sampleRate: number
@@ -39,6 +70,8 @@ export class DesktopMeasurementPeer {
   private microphoneSampleRate: number | null = null
   private readonly statusListeners = new Set<(status: PeerStatus) => void>()
   private readonly audioListeners = new Set<(frame: AudioFrame) => void>()
+  private readonly remoteActionListeners = new Set<(action: RemoteActionId) => void>()
+  private workflowRevision = 0
   private readonly pendingStops = new Map<number, {
     resolve: () => void
     reject: (error: Error) => void
@@ -79,6 +112,12 @@ export class DesktopMeasurementPeer {
               this.pendingStops.delete(captureId)
               pending.resolve()
             }
+          } else if (
+            message.type === 'remote-action'
+            && Number(message.revision) === this.workflowRevision
+            && isRemoteActionId(message.action)
+          ) {
+            this.remoteActionListeners.forEach((listener) => listener(message.action))
           }
         } catch {
           // Ignore malformed control messages.
@@ -120,9 +159,24 @@ export class DesktopMeasurementPeer {
     return () => this.audioListeners.delete(listener)
   }
 
+  onRemoteAction(listener: (action: RemoteActionId) => void): () => void {
+    this.remoteActionListeners.add(listener)
+    return () => this.remoteActionListeners.delete(listener)
+  }
+
   send(command: MeasurementCommand): void {
     if (this.channel?.readyState !== 'open') {
       throw new Error('手机测量端尚未连接')
+    }
+    this.channel.send(JSON.stringify(command))
+  }
+
+  publishWorkflow(state: MobileWorkflowState): void {
+    if (this.channel?.readyState !== 'open') return
+    const command: MobileWorkflowCommand = {
+      type: 'workflow-state',
+      revision: ++this.workflowRevision,
+      ...state,
     }
     this.channel.send(JSON.stringify(command))
   }
@@ -156,6 +210,7 @@ export class DesktopMeasurementPeer {
     this.connection = null
     this.microphoneReady = false
     this.microphoneSampleRate = null
+    this.workflowRevision = 0
     for (const pending of this.pendingStops.values()) {
       window.clearTimeout(pending.timeout)
       pending.reject(new Error('手机测量连接已关闭'))
@@ -206,6 +261,10 @@ export class DesktopMeasurementPeer {
       state: this.connection?.connectionState ?? 'closed',
     }
   }
+}
+
+function isRemoteActionId(value: unknown): value is RemoteActionId {
+  return value === 'primary' || value === 'next' || value === 'back'
 }
 
 function createPairingCode(): string {

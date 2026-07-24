@@ -119,3 +119,258 @@ input[type="range"] {
     transition-duration: .01ms !important;
   }
 }
+
+/* Windows uses a Metro-derived surface: typography and content carry hierarchy. */
+html[data-platform="windows"] {
+  --metro-accent: #0078d4;
+  --metro-accent-hover: #106ebe;
+  --metro-accent-pressed: #005a9e;
+  --metro-canvas: #f2f2f2;
+  --metro-surface: #ffffff;
+  --metro-subtle: #e9e9e9;
+  --metro-border: #c8c8c8;
+  --metro-text: #1a1a1a;
+  --metro-muted: #5d5d5d;
+  --metro-success: #107c10;
+  --metro-warning: #8a4b08;
+  --metro-error: #c42b1c;
+  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  background: var(--metro-canvas);
+  color: var(--metro-text);
+}
+
+html[data-platform="windows"] body {
+  background:
+    linear-gradient(90deg, var(--metro-accent) 0 6px, transparent 6px),
+    var(--metro-canvas);
+}
+
+html[data-platform="windows"] button,
+html[data-platform="windows"] input,
+html[data-platform="windows"] select {
+  border-radius: 2px;
+}
+
+html[data-platform="windows"] button:focus-visible,
+html[data-platform="windows"] input:focus-visible,
+html[data-platform="windows"] select:focus-visible {
+  outline-color: var(--metro-accent);
+}
+
+html[data-platform="windows"] .btn {
+  min-height: 38px;
+  border-radius: 2px;
+  font-weight: 600;
+  transition:
+    background-color 180ms cubic-bezier(.1, .9, .2, 1),
+    border-color 180ms cubic-bezier(.1, .9, .2, 1),
+    transform 90ms ease;
+}
+
+html[data-platform="windows"] .btn:active:not(:disabled) {
+  transform: scale(.98);
+}
+
+html[data-platform="windows"] .btn-primary {
+  background: var(--metro-accent);
+}
+
+html[data-platform="windows"] .btn-primary:hover:not(:disabled) {
+  background: var(--metro-accent-hover);
+}
+
+html[data-platform="windows"] .btn-primary:active:not(:disabled) {
+  background: var(--metro-accent-pressed);
+}
+
+html[data-platform="windows"] .btn-secondary {
+  border-color: var(--metro-border);
+  background: var(--metro-surface);
+  color: var(--metro-text);
+}
+
+html[data-platform="windows"] .btn-secondary:hover:not(:disabled) {
+  border-color: #8a8a8a;
+  background: #f7f7f7;
+}
+
+html[data-platform="windows"] .card,
+html[data-platform="windows"] [class$="-card"],
+html[data-platform="windows"] [class~="panel"],
+html[data-platform="windows"] [class$="-panel"],
+html[data-platform="windows"] .result-card {
+  border-color: var(--metro-border);
+  border-radius: 2px;
+  box-shadow: none;
+}
+
+html[data-platform="windows"] select,
+html[data-platform="windows"] input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
+  border-color: #8a8a8a;
+  border-radius: 2px;
+  background: var(--metro-surface);
+  color: var(--metro-text);
+}
+
+html[data-platform="windows"] input[type="checkbox"],
+html[data-platform="windows"] input[type="radio"],
+html[data-platform="windows"] input[type="range"] {
+  accent-color: var(--metro-accent);
+}
+
+html[data-platform="windows"] .progress-bar,
+html[data-platform="windows"] .progress-fill,
+html[data-platform="windows"] [class*="progress"] {
+  border-radius: 0;
+}
+
+html[data-platform="windows"] .progress-fill {
+  background: var(--metro-accent);
+}
+
+html[data-platform="windows"] .eyebrow {
+  color: var(--metro-accent);
+  font-weight: 700;
+  letter-spacing: .12em;
+}
+
+html[data-platform="windows"] h1,
+html[data-platform="windows"] h2,
+html[data-platform="windows"] h3 {
+  color: var(--metro-text);
+  font-family: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  font-weight: 350;
+  letter-spacing: -.02em;
+}
+
+html[data-platform="windows"] p {
+  color: var(--metro-muted);
+}
+
+html[data-platform="windows"] .state-pill,
+html[data-platform="windows"] .status-pill,
+html[data-platform="windows"] .plan-badge,
+html[data-platform="windows"] .engineering-status,
+html[data-platform="windows"] .signal-state,
+html[data-platform="windows"] .view-hint,
+html[data-platform="windows"] .hints span {
+  border-radius: 2px;
+}
+
+html[data-platform="windows"] .device-card,
+html[data-platform="windows"] .method,
+html[data-platform="windows"] .provider,
+html[data-platform="windows"] .presets button,
+html[data-platform="windows"] .mode-row button,
+html[data-platform="windows"] .point,
+html[data-platform="windows"] .tabs,
+html[data-platform="windows"] .tabs button,
+html[data-platform="windows"] .file-picker,
+html[data-platform="windows"] code {
+  border-radius: 2px;
+  box-shadow: none;
+}
+
+html[data-platform="windows"] .device-card.active,
+html[data-platform="windows"] .method.active,
+html[data-platform="windows"] .provider.active,
+html[data-platform="windows"] .presets button.active,
+html[data-platform="windows"] .mode-row button.active,
+html[data-platform="windows"] .point.active {
+  border-color: var(--metro-accent);
+  background: #e5f1fb;
+  box-shadow: inset 4px 0 0 var(--metro-accent);
+}
+
+html[data-platform="windows"] .metrics > *,
+html[data-platform="windows"] .entitlements > *,
+html[data-platform="windows"] .manual-grid > *,
+html[data-platform="windows"] .volume-targets > *,
+html[data-platform="windows"] .result-metrics > * {
+  border-radius: 0;
+}
+
+html[data-platform="windows"] .apo-warning,
+html[data-platform="windows"] .model-note,
+html[data-platform="windows"] .notice,
+html[data-platform="windows"] .calibration-summary,
+html[data-platform="windows"] .upmix-settings,
+html[data-platform="windows"] .profile-save,
+html[data-platform="windows"] .saved-profiles,
+html[data-platform="windows"] .profile-item,
+html[data-platform="windows"] .mode-options button,
+html[data-platform="windows"] .scan-guidance span {
+  border-radius: 2px;
+}
+
+html[data-platform="windows"] .complete-page,
+html[data-platform="windows"] .account-page,
+html[data-platform="windows"] .welcome,
+html[data-platform="windows"] .wizard-container {
+  animation: metro-enter 220ms cubic-bezier(.1, .9, .2, 1);
+}
+
+html[data-platform="windows"] .wizard-container {
+  padding: 24px 40px 28px;
+}
+
+html[data-platform="windows"] .wizard-header,
+html[data-platform="windows"] .wizard-footer {
+  width: min(800px, 100%);
+}
+
+html[data-platform="windows"] .wizard-header {
+  margin-bottom: 12px;
+}
+
+html[data-platform="windows"] .wizard-title {
+  margin-bottom: 10px;
+  color: var(--metro-text);
+  font-family: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  font-size: 34px;
+  font-weight: 350;
+  letter-spacing: -.025em;
+}
+
+html[data-platform="windows"] .step-indicator {
+  color: var(--metro-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+html[data-platform="windows"] .wizard-footer {
+  border-top: 1px solid var(--metro-border);
+  padding-top: 14px;
+}
+
+html[data-platform="windows"] .welcome section {
+  width: min(800px, 100%);
+}
+
+html[data-platform="windows"] .welcome h1 {
+  max-width: 680px;
+  margin-top: 12px;
+  font-size: 56px;
+  font-weight: 300;
+  line-height: 1.04;
+  letter-spacing: -.035em;
+}
+
+html[data-platform="windows"] .welcome article {
+  border-top: 4px solid var(--metro-accent);
+}
+
+html[data-platform="windows"] .account-card,
+html[data-platform="windows"] .result-card {
+  border-top: 5px solid var(--metro-accent);
+}
+
+@keyframes metro-enter {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}

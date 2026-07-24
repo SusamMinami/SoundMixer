@@ -41,6 +41,8 @@ pub enum MeasurementError {
     FrequencyAboveNyquist,
     #[error("recording is shorter than the sweep")]
     RecordingTooShort,
+    #[error("moving microphone recording must contain at least eight seconds")]
+    MovingRecordingTooShort,
 }
 
 pub fn generate_log_sweep(config: SweepConfig) -> Result<Vec<f32>, MeasurementError> {
@@ -179,6 +181,135 @@ pub fn analyze_recording_with_noise(
 ) -> Result<MeasurementResult, MeasurementError> {
     let denoised = suppress_stationary_noise(recording, ambient_noise, config.sample_rate);
     analyze_recording(&denoised, config)
+}
+
+pub fn generate_pink_noise(
+    sample_rate: u32,
+    duration_seconds: f32,
+) -> Result<Vec<f32>, MeasurementError> {
+    if sample_rate == 0 || duration_seconds <= 0.0 {
+        return Err(MeasurementError::InvalidConfig);
+    }
+    let sample_count = (sample_rate as f32 * duration_seconds).round() as usize;
+    let mut state = 0x7f4a_7c15_u32;
+    let mut filters = [0.0_f32; 7];
+    let mut samples = Vec::with_capacity(sample_count);
+    for _ in 0..sample_count {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let white = state as f32 / u32::MAX as f32 * 2.0 - 1.0;
+        filters[0] = 0.99886 * filters[0] + white * 0.0555179;
+        filters[1] = 0.99332 * filters[1] + white * 0.0750759;
+        filters[2] = 0.96900 * filters[2] + white * 0.153_852;
+        filters[3] = 0.86650 * filters[3] + white * 0.3104856;
+        filters[4] = 0.55000 * filters[4] + white * 0.5329522;
+        filters[5] = -0.7616 * filters[5] - white * 0.0168980;
+        let pink = filters[..6].iter().sum::<f32>() + filters[6] + white * 0.5362;
+        filters[6] = white * 0.115926;
+        samples.push(pink);
+    }
+    let peak = samples.iter().copied().map(f32::abs).fold(0.0, f32::max);
+    let gain = 0.1 / peak.max(1e-6);
+    let fade_samples = (sample_rate as f32 * 0.05).round() as usize;
+    let last = samples.len().saturating_sub(1);
+    for (index, sample) in samples.iter_mut().enumerate() {
+        let fade_in = index.min(fade_samples) as f32 / fade_samples.max(1) as f32;
+        let fade_out =
+            last.saturating_sub(index).min(fade_samples) as f32 / fade_samples.max(1) as f32;
+        *sample *= gain * fade_in.min(fade_out);
+    }
+    Ok(samples)
+}
+
+pub fn analyze_moving_microphone(
+    recording: &[f32],
+    sample_rate: u32,
+) -> Result<MeasurementResult, MeasurementError> {
+    if sample_rate == 0 {
+        return Err(MeasurementError::InvalidConfig);
+    }
+    if recording.len() < sample_rate as usize * 8 {
+        return Err(MeasurementError::MovingRecordingTooShort);
+    }
+    let reference = generate_pink_noise(sample_rate, recording.len() as f32 / sample_rate as f32)?;
+    let frame_size = (sample_rate as usize / 12)
+        .next_power_of_two()
+        .clamp(2048, 8192);
+    let measured_power = welch_power_spectrum(recording, frame_size);
+    let reference_power = welch_power_spectrum(&reference, frame_size);
+    let maximum_frequency = (sample_rate as f32 / 2.0).min(20_000.0);
+    let point_count = 384;
+    let frequencies_hz: Vec<f32> = (0..point_count)
+        .map(|index| {
+            let ratio = index as f32 / (point_count - 1) as f32;
+            20.0 * (maximum_frequency / 20.0).powf(ratio)
+        })
+        .collect();
+    let magnitude_db = frequencies_hz
+        .iter()
+        .map(|frequency| {
+            let bin = (*frequency as f64 * frame_size as f64 / sample_rate as f64)
+                .clamp(0.0, (frame_size / 2) as f64);
+            let lower = bin.floor() as usize;
+            let upper = (lower + 1).min(frame_size / 2);
+            let fraction = bin - lower as f64;
+            let measured =
+                measured_power[lower] * (1.0 - fraction) + measured_power[upper] * fraction;
+            let expected =
+                reference_power[lower] * (1.0 - fraction) + reference_power[upper] * fraction;
+            (10.0 * (measured.max(1e-18) / expected.max(1e-18)).log10()) as f32
+        })
+        .collect();
+    Ok(MeasurementResult {
+        sample_rate,
+        sweep_offset_samples: 0,
+        impulse_response: Vec::new(),
+        frequencies_hz,
+        magnitude_db,
+    })
+}
+
+pub fn analyze_moving_microphone_with_noise(
+    recording: &[f32],
+    ambient_noise: &[f32],
+    sample_rate: u32,
+) -> Result<MeasurementResult, MeasurementError> {
+    let denoised = suppress_stationary_noise(recording, ambient_noise, sample_rate);
+    analyze_moving_microphone(&denoised, sample_rate)
+}
+
+fn welch_power_spectrum(signal: &[f32], frame_size: usize) -> Vec<f64> {
+    let hop = frame_size / 2;
+    let window: Vec<f64> = (0..frame_size)
+        .map(|index| 0.5 - 0.5 * (std::f64::consts::TAU * index as f64 / frame_size as f64).cos())
+        .collect();
+    let starts: Vec<usize> = if signal.len() >= frame_size {
+        (0..=signal.len() - frame_size).step_by(hop).collect()
+    } else {
+        Vec::new()
+    };
+    let mut power = vec![0.0_f64; frame_size / 2 + 1];
+    if starts.is_empty() {
+        return power;
+    }
+    let mut planner = FftPlanner::new();
+    let forward = planner.plan_fft_forward(frame_size);
+    for start in &starts {
+        let mean = signal[*start..*start + frame_size]
+            .iter()
+            .map(|sample| *sample as f64)
+            .sum::<f64>()
+            / frame_size as f64;
+        let mut frame: Vec<Complex64> = (0..frame_size)
+            .map(|index| Complex64::new((signal[start + index] as f64 - mean) * window[index], 0.0))
+            .collect();
+        forward.process(&mut frame);
+        for (target, value) in power.iter_mut().zip(frame) {
+            *target += value.norm_sqr() / starts.len() as f64;
+        }
+    }
+    power
 }
 
 fn suppress_stationary_noise(signal: &[f32], noise: &[f32], sample_rate: u32) -> Vec<f32> {
@@ -372,6 +503,25 @@ mod tests {
         recording.extend_from_slice(&noise[4_800..5_600]);
         let result = analyze_recording_with_noise(&recording, &noise, config).unwrap();
         assert_eq!(result.frequencies_hz.len(), result.magnitude_db.len());
+        assert!(result.magnitude_db.iter().all(|value| value.is_finite()));
+    }
+
+    #[test]
+    fn moving_microphone_reference_is_flat_and_finite_bits_ut() {
+        let sample_rate = 8_000;
+        let pink = generate_pink_noise(sample_rate, 10.0).unwrap();
+        let result = analyze_moving_microphone(&pink, sample_rate).unwrap();
+        let passband: Vec<f32> = result
+            .frequencies_hz
+            .iter()
+            .zip(&result.magnitude_db)
+            .filter(|(frequency, _)| **frequency >= 40.0 && **frequency <= 3_000.0)
+            .map(|(_, magnitude)| *magnitude)
+            .collect();
+        let maximum = passband.iter().copied().map(f32::abs).fold(0.0, f32::max);
+
+        assert!(maximum < 0.01, "{maximum}");
+        assert!(result.impulse_response.is_empty());
         assert!(result.magnitude_db.iter().all(|value| value.is_finite()));
     }
 

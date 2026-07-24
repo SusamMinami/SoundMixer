@@ -61,6 +61,16 @@ if (Test-Path $sdkCommon) {
 $env:CARGO_HOME = $localCargoHome
 $env:RUSTUP_HOME = $localRustupHome
 $env:PATH = "$(Join-Path $localCargoHome 'bin');$env:PATH"
+$upmixManifests = @(
+    (Join-Path $projectRoot 'crates\upmix-vst\Cargo.toml'),
+    (Join-Path $projectRoot 'crates\upmix-vst40\Cargo.toml')
+)
+foreach ($upmixManifest in $upmixManifests) {
+    & $cargo build --manifest-path $upmixManifest --release
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
+}
 Push-Location $projectRoot
 try {
     & (Join-Path $projectRoot 'node_modules\.bin\tauri.cmd') build @TauriArgs

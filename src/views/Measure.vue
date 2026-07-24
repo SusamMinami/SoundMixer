@@ -1,8 +1,8 @@
 <template>
   <WizardLayout
     title="声学测量"
-    :current-step="6"
-    :total-steps="8"
+    :current-step="wholeRoom ? 5 : 7"
+    :total-steps="wholeRoom ? 7 : 9"
     :can-proceed="allComplete"
     next-text="选择目标曲线"
     @next="next"
@@ -12,9 +12,9 @@
       <section class="panel">
         <div class="progress-row">
           <span class="eyebrow">测量进度</span>
-          <strong>{{ completedCount }} / {{ pointNames.length }}</strong>
+          <strong>{{ completedCount }} / {{ totalMeasurements }}</strong>
         </div>
-        <div class="points">
+        <div v-if="!wholeRoom" class="points">
           <button
             v-for="(name, index) in pointNames"
             :key="name"
@@ -33,15 +33,34 @@
             </div>
           </button>
         </div>
+        <div v-else class="points">
+          <button
+            v-for="(channel, index) in roomChannels"
+            :key="channel.label"
+            class="point"
+            :class="{
+              active: currentRoomChannel === index,
+              done: roomScanResults[index],
+            }"
+            :disabled="measuring"
+            @click="selectRoomChannel(index)"
+          >
+            <span>{{ index + 1 }}</span>
+            <div>
+              <strong>{{ channel.label }}</strong>
+              <small>{{ roomScanResults[index] ? '已完成空间扫描' : '待扫描' }}</small>
+            </div>
+          </button>
+        </div>
       </section>
 
       <section class="panel work-area">
-        <div v-if="!allComplete" class="instruction">
+        <div v-if="!allComplete && !wholeRoom" class="instruction">
           <span class="eyebrow">{{ currentPointName }}</span>
           <h3>{{ measuring ? phaseText : '把手机移动到该位置' }}</h3>
           <p>
             手机麦克风朝上并保持与耳朵高度一致。点击开始后请保持安静，系统会依次播放
-            {{ measurementSession?.channels.length === 6 ? 'L / R / C / LFE / SL / SR 六个声道' : '左右声道' }}扫频。
+            {{ channelSequenceDescription }}扫频。
           </p>
           <SpeakerLayout3D
             v-if="measuring"
@@ -62,19 +81,56 @@
           <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
         </div>
 
+        <div v-else-if="!allComplete" class="instruction">
+          <span class="eyebrow">全屋覆盖 · {{ currentRoomChannelLabel }}</span>
+          <h3>{{ measuring ? phaseText : '拿起手机，准备缓慢走遍常用区域' }}</h3>
+          <p>
+            播放粉红噪声后，从头部到腰部平稳移动手机，并覆盖房间内经常听音乐的位置。
+            不要靠近音箱、不要遮挡麦克风，也不要在扫描期间调整音量。
+          </p>
+          <div class="scan-guidance">
+            <span><strong>12 秒</strong>每个声道</span>
+            <span><strong>头部 ↕ 腰部</strong>缓慢移动</span>
+            <span><strong>全屋常用区</strong>空间平均</span>
+          </div>
+          <SpeakerLayout3D
+            v-if="measuring"
+            class="measurement-model"
+            :layout="layoutId"
+            :active-channels="activeChannels"
+            compact
+          />
+          <AudioWaveform
+            v-if="measuring"
+            class="measurement-waveform"
+            title="移动麦克风实时输入"
+            compact
+          />
+          <button class="btn btn-primary" :disabled="measuring" @click="measureWholeRoomChannel">
+            {{ measuring ? '正在扫描房间…' : roomScanResults[currentRoomChannel] ? '重新扫描此声道' : '开始扫描此声道' }}
+          </button>
+          <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
+        </div>
+
         <div v-else class="result-area">
           <span class="eyebrow">真实测量结果</span>
-          <h3>五个位置已完成</h3>
-          <p>细线为五个听音位置，亮蓝线为空间平均频响。下一步将基于该数据生成校正。</p>
+          <h3>{{ wholeRoom ? '全屋覆盖扫描已完成' : '五个位置已完成' }}</h3>
+          <p>
+            {{
+              wholeRoom
+                ? '曲线来自移动麦克风的 Welch 功率谱平均；下一步只生成适合大范围聆听的稳定 PEQ。'
+                : '细线为五个听音位置，亮蓝线为空间平均频响。下一步将基于该数据生成校正。'
+            }}
+          </p>
           <canvas
             ref="chartCanvas"
             width="680"
             height="280"
             role="img"
-            aria-label="五个听音位置的频率响应和空间平均曲线"
+            :aria-label="wholeRoom ? '全屋移动麦克风空间平均频率响应' : '五个听音位置的频率响应和空间平均曲线'"
           ></canvas>
           <div class="result-legend">
-            <span><i class="positions"></i>五个位置</span>
+            <span><i class="positions"></i>{{ wholeRoom ? '逐声道空间平均' : '五个位置' }}</span>
             <span><i class="average"></i>空间平均</span>
           </div>
         </div>
@@ -98,7 +154,9 @@ import {
 import {
   createMeasurementSession,
   playMeasurementSweep,
+  playRoomScanSignal,
   submitMeasurementRecording,
+  submitRoomScanRecording,
   type MeasurementChannel,
   type MeasurementResult,
 } from '../services/backend'
@@ -107,11 +165,13 @@ import {
   config,
   measurementResults,
   measurementSession,
+  roomScanResults,
   usbMicrophoneCalibration,
 } from '../stores/tuning'
 
 const router = useRouter()
 const currentPoint = ref(1)
+const currentRoomChannel = ref(0)
 const measuring = ref(false)
 const phaseText = ref('')
 const errorMessage = ref('')
@@ -120,6 +180,8 @@ const activeChannels = ref<SpeakerChannelId[]>([])
 const captured: number[] = []
 let capturedSampleRate = 48000
 let disposeAudio: (() => void) | null = null
+let disposeStatus: (() => void) | null = null
+let disposeRemoteAction: (() => void) | null = null
 let captureSequence = 0
 let activeCaptureId: number | null = null
 
@@ -131,22 +193,68 @@ const pointNames = [
   '右侧 30 cm',
 ]
 const currentPointName = computed(() => pointNames[currentPoint.value - 1])
-const completedCount = computed(() => measurementResults.value.filter(Boolean).length)
-const allComplete = computed(() => completedCount.value === pointNames.length)
+const wholeRoom = computed(() => config.listeningMode === 'whole-room')
+const roomChannels = computed(() => (
+  measurementSession.value?.channels
+  ?? (config.deviceType === '5.1'
+    ? [
+        { label: '左前置音箱', output_channel: 0 },
+        { label: '右前置音箱', output_channel: 1 },
+        { label: '中置音箱', output_channel: 2 },
+        { label: '低频效果声道', output_channel: 3 },
+        { label: '左环绕音箱', output_channel: 4 },
+        { label: '右环绕音箱', output_channel: 5 },
+      ]
+    : config.deviceType === '4.0'
+      ? [
+          { label: '左前置音箱', output_channel: 0 },
+          { label: '右前置音箱', output_channel: 1 },
+          { label: '左后环绕音箱', output_channel: 2 },
+          { label: '右后环绕音箱', output_channel: 3 },
+        ]
+    : [
+        { label: '左声道', output_channel: 0 },
+        { label: '右声道', output_channel: 1 },
+      ])
+))
+const channelSequenceDescription = computed(() => {
+  const channels = measurementSession.value?.channels ?? roomChannels.value
+  return `${channels.map((channel) => channel.label).join(' / ')} ${channels.length} 个离散声道`
+})
+const currentRoomChannelLabel = computed(
+  () => roomChannels.value[currentRoomChannel.value]?.label ?? '当前声道',
+)
+const totalMeasurements = computed(() => (
+  wholeRoom.value ? roomChannels.value.length : pointNames.length
+))
+const completedCount = computed(() => (
+  wholeRoom.value
+    ? roomScanResults.value.filter(Boolean).length
+    : measurementResults.value.filter(Boolean).length
+))
+const allComplete = computed(() => completedCount.value === totalMeasurements.value)
 const layoutId = computed(() => layoutForDeviceType(config.deviceType))
 
 function selectPoint(point: number) {
   currentPoint.value = point
+  publishMobileWorkflow()
+}
+
+function selectRoomChannel(index: number) {
+  currentRoomChannel.value = index
+  publishMobileWorkflow()
 }
 
 async function measurePoint() {
   errorMessage.value = ''
   measuring.value = true
   captured.length = 0
+  publishMobileWorkflow()
   try {
     if (!measurementSession.value) {
       measurementSession.value = await createMeasurementSession(
         channelLayoutForDeviceType(config.deviceType),
+        config.listeningMode,
         config.connectionMode === 'usb' ? usbMicrophoneCalibration.value : null,
       )
     }
@@ -195,7 +303,88 @@ async function measurePoint() {
   } finally {
     measuring.value = false
     activeChannels.value = []
+    publishMobileWorkflow()
   }
+}
+
+async function measureWholeRoomChannel() {
+  errorMessage.value = ''
+  measuring.value = true
+  captured.length = 0
+  publishMobileWorkflow()
+  try {
+    if (!measurementSession.value) {
+      measurementSession.value = await createMeasurementSession(
+        channelLayoutForDeviceType(config.deviceType),
+        config.listeningMode,
+        config.connectionMode === 'usb' ? usbMicrophoneCalibration.value : null,
+      )
+    }
+    const channel = measurementSession.value.channels[currentRoomChannel.value]
+    if (!channel) throw new Error('找不到要扫描的输出声道')
+    const captureId = ++captureSequence
+    activeCaptureId = captureId
+    activeChannels.value = activeChannelsForSweep(layoutId.value, channel.output_channel)
+    measurementPeer.send({
+      type: 'measurement-point',
+      point: currentRoomChannel.value + 1,
+      total: measurementSession.value.channels.length,
+      name: `全屋扫描 · ${channel.label}`,
+    })
+    measurementPeer.send({ type: 'start-measurement', captureId })
+    setPhase(`播放${channel.label}粉红噪声 · 请缓慢走动`)
+    await playRoomScanSignal(channel.output_channel, 12, config.outputDeviceId)
+    setPhase('正在汇总空间频谱')
+    await measurementPeer.stopMeasurement(captureId)
+    activeCaptureId = null
+    const result = await submitRoomScanRecording(
+      currentRoomChannel.value,
+      capturedSampleRate,
+      [...captured],
+    )
+    roomScanResults.value[currentRoomChannel.value] = result
+    roomScanResults.value = [...roomScanResults.value]
+    const nextIncomplete = measurementSession.value.channels.findIndex(
+      (_, index) => !roomScanResults.value[index],
+    )
+    if (nextIncomplete >= 0) {
+      currentRoomChannel.value = nextIncomplete
+    } else {
+      buildWholeRoomSummary()
+      await nextTick()
+      drawChart()
+    }
+  } catch (error) {
+    if (activeCaptureId !== null) {
+      try { await measurementPeer.stopMeasurement(activeCaptureId) } catch {}
+      activeCaptureId = null
+    }
+    errorMessage.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    measuring.value = false
+    activeChannels.value = []
+    publishMobileWorkflow()
+  }
+}
+
+function buildWholeRoomSummary() {
+  const session = measurementSession.value
+  if (!session) return
+  const visible = session.channels
+    .map((channel, index) => ({ channel, result: roomScanResults.value[index] }))
+    .filter(({ channel, result }) => !channel.is_lfe && !!result)
+  if (!visible.length) return
+  const reference = visible[0].result!
+  measurementResults.value = [{
+    ...reference,
+    magnitude_db: reference.magnitude_db.map((_, frequencyIndex) => {
+      const power = visible.reduce(
+        (sum, item) => sum + 10 ** (item.result!.magnitude_db[frequencyIndex] / 10),
+        0,
+      ) / visible.length
+      return 10 * Math.log10(power)
+    }),
+  }]
 }
 
 async function captureChannel(
@@ -208,11 +397,11 @@ async function captureChannel(
   activeCaptureId = captureId
   activeChannels.value = activeChannelsForSweep(layoutId.value, channel.output_channel)
   measurementPeer.send({ type: 'start-measurement', captureId })
-  phaseText.value = '校准背景噪声'
+  setPhase('校准背景噪声')
   await wait(650)
-  phaseText.value = label
+  setPhase(label)
   await playMeasurementSweep(channel.output_channel, config.outputDeviceId)
-  phaseText.value = '采集房间尾响'
+  setPhase('采集房间尾响')
   await wait(850)
   await measurementPeer.stopMeasurement(captureId)
   activeCaptureId = null
@@ -319,19 +508,97 @@ function drawChart() {
   }
 }
 
+function setPhase(value: string) {
+  phaseText.value = value
+  publishMobileWorkflow()
+}
+
+function publishMobileWorkflow() {
+  const complete = allComplete.value
+  const title = complete
+    ? wholeRoom.value ? '全屋覆盖扫描已完成' : '五个位置测量已完成'
+    : measuring.value
+      ? phaseText.value || '正在开始测量'
+      : wholeRoom.value
+        ? `准备扫描${currentRoomChannelLabel.value}`
+        : `准备测量${currentPointName.value}`
+  const positionHints = [
+    '手机位于日常听音时耳朵所在位置，麦克风朝上。',
+    '从主听音位向前、朝音箱方向移动约 30 cm，保持耳朵高度。',
+    '从主听音位向后移动约 30 cm，保持耳朵高度。',
+    '从主听音位向左移动约 30 cm，保持耳朵高度。',
+    '从主听音位向右移动约 30 cm，保持耳朵高度。',
+  ]
+  measurementPeer.publishWorkflow({
+    stage: complete ? 'complete' : 'measurement',
+    eyebrow: wholeRoom.value ? '全屋移动测量' : '固定听音位测量',
+    title,
+    instruction: complete
+      ? '测量数据已经回传电脑，可以进入目标曲线与校正设置。'
+      : wholeRoom.value
+        ? '播放粉红噪声时缓慢覆盖常用听音区域，并在头部到腰部高度之间平稳移动手机。'
+        : '开始后会逐声道播放扫频。保持手机静止、房间安静，并等待该位置全部声道完成。',
+    placementHint: wholeRoom.value
+      ? '不要靠近音箱、遮挡麦克风或在扫描过程中调整音量。'
+      : positionHints[currentPoint.value - 1],
+    levelMode: 'signal',
+    busy: measuring.value,
+    progress: {
+      current: completedCount.value,
+      total: totalMeasurements.value,
+      label: wholeRoom.value ? '已完成声道' : '已完成位置',
+    },
+    actions: [
+      {
+        id: 'primary',
+        label: wholeRoom.value
+          ? roomScanResults.value[currentRoomChannel.value] ? '重新扫描此声道' : '开始扫描此声道'
+          : measurementResults.value[currentPoint.value - 1] ? '重新测量此位置' : '开始测量此位置',
+        enabled: !measuring.value && !complete,
+      },
+      {
+        id: 'next',
+        label: '进入目标曲线设置',
+        enabled: !measuring.value && complete,
+      },
+      {
+        id: 'back',
+        label: wholeRoom.value ? '返回音量测试' : '返回距离补偿',
+        enabled: !measuring.value,
+        kind: 'secondary',
+      },
+    ],
+  })
+}
+
 onMounted(() => {
   disposeAudio = measurementPeer.onAudio((frame) => {
     if (!measuring.value) return
     capturedSampleRate = frame.sampleRate
     captured.push(...frame.samples)
   })
+  disposeRemoteAction = measurementPeer.onRemoteAction((action) => {
+    if (action === 'primary' && !measuring.value && !allComplete.value) {
+      if (wholeRoom.value) void measureWholeRoomChannel()
+      else void measurePoint()
+    }
+    if (action === 'next' && !measuring.value && allComplete.value) next()
+    if (action === 'back' && !measuring.value) back()
+  })
+  disposeStatus = measurementPeer.onStatus((status) => {
+    if (status.connected) publishMobileWorkflow()
+  })
   if (allComplete.value) nextTick(drawChart)
 })
-onUnmounted(() => disposeAudio?.())
+onUnmounted(() => {
+  disposeAudio?.()
+  disposeStatus?.()
+  disposeRemoteAction?.()
+})
 
 const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
 const next = () => router.push('/curve')
-const back = () => router.push('/placement')
+const back = () => router.push(wholeRoom.value ? '/level' : '/distance')
 </script>
 
 <style scoped>
@@ -352,11 +619,16 @@ h3 { margin: 9px 0; color: #1d1d1f; font-size: 24px; }
 p { color: #6e6e73; line-height: 1.55; }
 .measurement-waveform { margin: 18px 0; }
 .measurement-model { margin: 18px 0 12px; }
+.scan-guidance { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin: 16px 0; }
+.scan-guidance span { padding: 9px; background: #f5f5f7; color: #6e6e73; font-size: 9px; }
+.scan-guidance strong { display: block; margin-bottom: 3px; color: #1d1d1f; font-size: 11px; }
 .error { margin-top: 14px; color: #b42318; }
 canvas { width: 100%; height: auto; margin-top: 20px; border-radius: 10px; background: #071521; }
 .result-legend { display: flex; justify-content: center; gap: 20px; margin-top: 10px; color: #6e6e73; font-size: 10px; }
 .result-legend i { display: inline-block; width: 18px; height: 3px; margin-right: 6px; vertical-align: middle; }
 .result-legend .positions { background: rgba(45, 170, 210, .45); }
 .result-legend .average { background: #2dd4ff; box-shadow: 0 0 8px rgba(45, 212, 255, .5); }
-@media (max-width: 700px) { .measure-page { grid-template-columns: 1fr; } }
+@media (max-width: 700px) {
+  .measure-page, .scan-guidance { grid-template-columns: 1fr; }
+}
 </style>

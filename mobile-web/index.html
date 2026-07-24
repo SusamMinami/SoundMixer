@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#f5f5f7">
-  <title>调音专家 · 测量麦克风</title>
+  <title>调音专家 · 移动测量控制台</title>
   <style>
     :root {
       color-scheme: light dark;
@@ -17,48 +17,69 @@
       margin: 0;
       min-height: 100dvh;
       display: grid;
-      place-items: center;
+      place-items: start center;
       overflow-x: hidden;
-      padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
+      padding: max(18px, env(safe-area-inset-top)) 16px max(18px, env(safe-area-inset-bottom));
       background: #f5f5f7;
     }
-    main { width: min(100%, 420px); min-width: 0; }
-    header { margin-bottom: 24px; }
+    main { width: min(100%, 460px); min-width: 0; }
+    header { margin-bottom: 18px; }
     h1 { margin: 0 0 8px; font-size: 28px; letter-spacing: -.5px; }
+    h2 { margin: 5px 0 8px; font-size: 22px; letter-spacing: -.3px; }
     p { margin: 0; color: #6e6e73; line-height: 1.55; }
     .card {
-      padding: 24px;
+      padding: 20px;
       border: 1px solid #e5e5e7;
-      border-radius: 18px;
+      border-radius: 16px;
       background: #fff;
     }
-    .status { display: flex; min-width: 0; align-items: center; gap: 10px; margin-bottom: 24px; }
+    .status { display: flex; min-width: 0; align-items: center; gap: 10px; margin-bottom: 16px; }
     .status span:last-child, .point, .error-message { overflow-wrap: anywhere; }
     .dot { width: 10px; height: 10px; border-radius: 50%; background: #ff9f0a; }
     .dot.connected { background: #34c759; }
     .dot.error { background: #ff3b30; }
+    .workflow {
+      padding: 16px;
+      border-left: 3px solid #0066cc;
+      background: #f5f8fc;
+    }
+    .eyebrow { color: #0066cc; font-size: 11px; font-weight: 700; letter-spacing: .75px; text-transform: uppercase; }
+    .workflow p { font-size: 14px; }
+    .placement-hint { margin-top: 12px; padding-top: 12px; border-top: 1px solid #dce7f3; color: #31596b; font-size: 13px; line-height: 1.5; }
+    .workflow-progress { display: none; margin-top: 12px; }
+    .workflow-progress.visible { display: block; }
+    .workflow-progress div { height: 4px; overflow: hidden; background: #dbe5f0; }
+    .workflow-progress span { display: block; width: 0; height: 100%; background: #0066cc; transition: width .2s ease; }
+    .workflow-progress small { display: block; margin-top: 6px; color: #6e6e73; }
     .microphone {
-      width: 112px;
-      height: 112px;
-      margin: 18px auto 24px;
+      width: 82px;
+      height: 82px;
+      margin: 18px auto 12px;
       display: grid;
       place-items: center;
       border-radius: 50%;
       background: #f5f5f7;
       color: #0066cc;
-      font-size: 42px;
+      font-size: 26px;
       font-weight: 600;
     }
     .microphone.recording { background: #fff4e5; color: #c93400; }
-    .meter { height: 8px; margin: 20px 0 8px; overflow: hidden; border-radius: 99px; background: #e8e8ed; }
+    .meter { height: 8px; margin: 14px 0 8px; overflow: hidden; border-radius: 99px; background: #e8e8ed; }
     .meter > div { width: 0; height: 100%; background: #0066cc; transition: width .08s linear; }
+    .meter > div.good { background: #34c759; }
+    .meter > div.warning { background: #ff9f0a; }
+    .meter > div.danger { background: #ff3b30; }
     .level { display: flex; justify-content: space-between; font-size: 13px; color: #6e6e73; }
+    .level-advice { margin-top: 8px; color: #6e6e73; font-size: 13px; text-align: center; }
+    .level-advice.good { color: #187a31; }
+    .level-advice.warning { color: #9a6700; }
+    .level-advice.danger { color: #b42318; }
     .point { margin-top: 22px; text-align: center; font-weight: 600; }
     button {
       width: 100%;
-      margin-top: 24px;
+      margin-top: 14px;
       border: 0;
-      border-radius: 999px;
+      border-radius: 10px;
       padding: 13px 20px;
       background: #0066cc;
       color: #fff;
@@ -66,29 +87,58 @@
       font-weight: 600;
     }
     button:disabled { opacity: .45; }
+    .remote-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 18px; }
+    .remote-actions:empty { display: none; }
+    .remote-actions button { margin: 0; }
+    .remote-actions .primary:last-child:nth-child(odd) { grid-column: 1 / -1; }
+    .remote-actions .secondary { border: 1px solid #d2d2d7; background: #fff; color: #1d1d1f; }
     .error-message { margin-top: 14px; color: #b42318; font-size: 14px; }
+    .privacy { margin-top: 14px; font-size: 11px; text-align: center; }
     @media (prefers-color-scheme: dark) {
       :root, body { background: #000; color: #f5f5f7; }
       .card { background: #1c1c1e; border-color: #38383a; }
       p, .level { color: #aeaeb2; }
       .microphone, .meter { background: #2c2c2e; }
+      .workflow { background: #18202a; }
+      .placement-hint { border-color: #334251; color: #a9c9d8; }
+      .remote-actions .secondary { border-color: #4a4a4d; background: #2c2c2e; color: #f5f5f7; }
+    }
+    @media (max-width: 360px) {
+      .remote-actions { grid-template-columns: 1fr; }
+      .remote-actions .primary:last-child:nth-child(odd) { grid-column: auto; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .meter > div, .workflow-progress span { transition: none; }
     }
   </style>
 </head>
 <body>
   <main>
     <header>
-      <h1>测量麦克风</h1>
-      <p>手机仅在本次校准中发送原始音频，音频不会上传到云端。</p>
+      <h1>移动测量控制台</h1>
+      <p>查看当前提示，并在音箱旁直接控制桌面端继续测试。</p>
     </header>
     <section class="card">
       <div class="status"><span id="statusDot" class="dot"></span><span id="statusText">正在连接桌面端</span></div>
+      <section class="workflow" aria-live="polite">
+        <span id="workflowEyebrow" class="eyebrow">等待桌面端</span>
+        <h2 id="workflowTitle">准备测量</h2>
+        <p id="workflowInstruction">连接完成后，这里会显示音量、摆位和测量步骤。</p>
+        <div id="placementHint" class="placement-hint" hidden></div>
+        <div id="workflowProgress" class="workflow-progress">
+          <div><span id="workflowProgressFill"></span></div>
+          <small id="workflowProgressText"></small>
+        </div>
+      </section>
       <div id="mic" class="microphone">MIC</div>
       <div class="meter"><div id="meterFill"></div></div>
       <div class="level"><span>输入电平</span><span id="levelValue">-∞ dBFS</span></div>
+      <div id="levelAdvice" class="level-advice">尚未取得麦克风权限</div>
       <div id="pointText" class="point">等待桌面端开始测量</div>
+      <div id="remoteActions" class="remote-actions"></div>
       <button id="permissionButton" disabled>允许麦克风</button>
       <div id="errorMessage" class="error-message"></div>
+      <p class="privacy">原始 PCM 仅通过点对点 WebRTC 发送给本次配对的电脑，不上传云端。</p>
     </section>
   </main>
 
@@ -98,7 +148,16 @@
     const mic = document.querySelector('#mic')
     const meterFill = document.querySelector('#meterFill')
     const levelValue = document.querySelector('#levelValue')
+    const levelAdvice = document.querySelector('#levelAdvice')
     const pointText = document.querySelector('#pointText')
+    const workflowEyebrow = document.querySelector('#workflowEyebrow')
+    const workflowTitle = document.querySelector('#workflowTitle')
+    const workflowInstruction = document.querySelector('#workflowInstruction')
+    const placementHint = document.querySelector('#placementHint')
+    const workflowProgress = document.querySelector('#workflowProgress')
+    const workflowProgressFill = document.querySelector('#workflowProgressFill')
+    const workflowProgressText = document.querySelector('#workflowProgressText')
+    const remoteActions = document.querySelector('#remoteActions')
     const permissionButton = document.querySelector('#permissionButton')
     const errorMessage = document.querySelector('#errorMessage')
     const pair = new URLSearchParams(location.search).get('pair')
@@ -111,6 +170,10 @@
     let recording = false
     let monitoring = false
     let activeCaptureId = 0
+    let workflowRevision = 0
+    let workflowBusy = false
+    let levelMode = 'inactive'
+    let smoothedDb = -90
 
     function setStatus(text, state = '') {
       statusText.textContent = text
@@ -242,7 +305,8 @@
         }
         permissionButton.textContent = '麦克风已就绪'
         permissionButton.disabled = true
-        pointText.textContent = '请把手机固定在主听音位置'
+        pointText.textContent = '麦克风已就绪，等待桌面端指令'
+        updateLevelAdvice(smoothedDb, -90)
       } catch (error) {
         fail(`无法使用麦克风：${error.message}`)
       }
@@ -275,10 +339,17 @@
 
     function processAudio(samples) {
       let squareSum = 0
-      for (const sample of samples) squareSum += sample * sample
-      const db = 20 * Math.log10(Math.sqrt(squareSum / samples.length) || 1e-9)
-      meterFill.style.width = `${Math.max(0, Math.min(100, (db + 60) / 60 * 100))}%`
-      levelValue.textContent = db < -59 ? '-∞ dBFS' : `${db.toFixed(1)} dBFS`
+      let peak = 0
+      for (const sample of samples) {
+        squareSum += sample * sample
+        peak = Math.max(peak, Math.abs(sample))
+      }
+      const blockDb = 20 * Math.log10(Math.sqrt(squareSum / samples.length) || 1e-9)
+      const peakDb = 20 * Math.log10(peak || 1e-9)
+      smoothedDb = smoothedDb * 0.78 + blockDb * 0.22
+      meterFill.style.width = `${Math.max(0, Math.min(100, (smoothedDb + 60) / 60 * 100))}%`
+      levelValue.textContent = smoothedDb < -59 ? '-∞ dBFS' : `${smoothedDb.toFixed(1)} dBFS`
+      updateLevelAdvice(smoothedDb, peakDb)
       if ((!recording && !monitoring) || channel?.readyState !== 'open') return
 
       const packet = new ArrayBuffer(16 + samples.byteLength)
@@ -293,7 +364,12 @@
 
     function handleCommand(event) {
       if (typeof event.data !== 'string') return
-      const command = JSON.parse(event.data)
+      let command
+      try {
+        command = JSON.parse(event.data)
+      } catch {
+        return
+      }
       if (command.type === 'start-measurement') {
         activeCaptureId = Number(command.captureId) || 0
         recording = true
@@ -307,7 +383,92 @@
         worklet?.port.postMessage({ type: 'flush', captureId })
       } else if (command.type === 'measurement-point') {
         pointText.textContent = `${command.name} · ${command.point}/${command.total}`
+      } else if (command.type === 'workflow-state') {
+        renderWorkflow(command)
       }
+    }
+
+    function renderWorkflow(command) {
+      workflowRevision = Number(command.revision) || 0
+      workflowBusy = Boolean(command.busy)
+      levelMode = ['ambient', 'signal'].includes(command.levelMode)
+        ? command.levelMode
+        : 'inactive'
+      workflowEyebrow.textContent = command.eyebrow || '当前步骤'
+      workflowTitle.textContent = command.title || '准备测量'
+      workflowInstruction.textContent = command.instruction || ''
+      placementHint.textContent = command.placementHint || ''
+      placementHint.hidden = !command.placementHint
+
+      const progress = command.progress
+      const hasProgress = progress
+        && Number(progress.total) > 0
+        && Number(progress.current) >= 0
+      workflowProgress.classList.toggle('visible', Boolean(hasProgress))
+      if (hasProgress) {
+        const percent = Math.max(0, Math.min(100, Number(progress.current) / Number(progress.total) * 100))
+        workflowProgressFill.style.width = `${percent}%`
+        workflowProgressText.textContent = `${progress.label} · ${progress.current}/${progress.total}`
+      }
+
+      remoteActions.replaceChildren()
+      for (const action of Array.isArray(command.actions) ? command.actions : []) {
+        if (!['primary', 'next', 'back'].includes(action.id)) continue
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.className = action.kind === 'secondary' ? 'secondary' : 'primary'
+        button.textContent = action.label
+        button.disabled = !action.enabled || workflowBusy
+        button.addEventListener('click', () => sendRemoteAction(action.id))
+        remoteActions.append(button)
+      }
+      updateLevelAdvice(smoothedDb, -90)
+    }
+
+    function sendRemoteAction(action) {
+      if (channel?.readyState !== 'open' || !workflowRevision) return
+      remoteActions.querySelectorAll('button').forEach((button) => {
+        button.disabled = true
+      })
+      channel.send(JSON.stringify({
+        type: 'remote-action',
+        action,
+        revision: workflowRevision,
+      }))
+    }
+
+    function updateLevelAdvice(db, peakDb) {
+      let text = '等待测试信号'
+      let state = ''
+      if (!audioContext) {
+        text = '尚未取得麦克风权限'
+      } else if (levelMode === 'ambient') {
+        if (db > -28) {
+          text = '环境声偏高，请降低空调、说话或移动噪声'
+          state = 'warning'
+        } else {
+          text = '环境底噪处于可测范围'
+          state = 'good'
+        }
+      } else if (levelMode === 'signal' && workflowBusy) {
+        if (peakDb >= -1 || db > -10) {
+          text = '输入过高，有削波风险，请降低音量'
+          state = 'danger'
+        } else if (db < -36) {
+          text = '测试信号偏低，可小幅提高音量'
+          state = 'warning'
+        } else {
+          text = '录音余量合适，请保持当前音量'
+          state = 'good'
+        }
+      } else if (levelMode === 'signal') {
+        text = '开始测试后将自动判断录音余量'
+      } else {
+        text = '当前步骤不判断输入音量'
+      }
+      levelAdvice.textContent = text
+      levelAdvice.className = `level-advice ${state}`
+      meterFill.className = state
     }
 
     function waitForIce(peer) {

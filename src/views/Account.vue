@@ -16,7 +16,7 @@
         <div><span>摆位与测量</span><strong>已解锁</strong></div>
         <div><span>结果预览</span><strong>已解锁</strong></div>
         <div><span>系统 EQ 与 A/B</span><strong>{{ isPro ? '已解锁' : '专业版' }}</strong></div>
-        <div><span>保存当前系统校正</span><strong>{{ isPro ? '已解锁' : '专业版' }}</strong></div>
+        <div><span>命名方案与快速恢复</span><strong>{{ isPro ? '已解锁' : '专业版' }}</strong></div>
       </div>
 
       <section class="update-settings">

@@ -2,7 +2,7 @@
   <WizardLayout
     title="记录环境噪声"
     :current-step="3"
-    :total-steps="8"
+    :total-steps="config.listeningMode === 'whole-room' ? 7 : 9"
     :can-proceed="canProceed"
     next-text="继续：校准测量音量"
     @next="next"
@@ -22,7 +22,7 @@
         </div>
       </section>
 
-      <AudioWaveform title="环境声实时输入" @level="latestLevel = $event" />
+      <AudioWaveform title="环境声实时输入" @level="handleSignalLevel" />
 
       <section class="profile-card" :class="profileStatus">
         <div>
@@ -122,6 +122,9 @@ let progressTimer = 0
 let monitorActive = false
 let disposeAudio: (() => void) | null = null
 let disposeStatus: (() => void) | null = null
+let disposeRemoteAction: (() => void) | null = null
+let mobileSignalReady = false
+let publishedProgressQuarter = -1
 
 const signalAvailable = computed(() => (
   !!latestLevel.value && Date.now() - latestLevel.value.receivedAt < 2_000
@@ -160,10 +163,12 @@ async function recordAmbient() {
   captured.length = 0
   elapsedSeconds.value = 0
   recording.value = true
+  publishMobileWorkflow()
   try {
     if (!measurementSession.value) {
       measurementSession.value = await createMeasurementSession(
         channelLayoutForDeviceType(config.deviceType),
+        config.listeningMode,
         config.connectionMode === 'usb' ? usbMicrophoneCalibration.value : null,
       )
       measurementResults.value = []
@@ -184,6 +189,11 @@ async function recordAmbient() {
         3,
         (window.performance.now() - startedAt) / 1_000,
       )
+      const progressQuarter = Math.floor(elapsedSeconds.value * 4)
+      if (progressQuarter !== publishedProgressQuarter) {
+        publishedProgressQuarter = progressQuarter
+        publishMobileWorkflow()
+      }
     }, 50)
     await wait(3_000)
     await measurementPeer.stopMeasurement(captureId)
@@ -202,6 +212,16 @@ async function recordAmbient() {
     if (progressTimer) window.clearInterval(progressTimer)
     progressTimer = 0
     recording.value = false
+    publishedProgressQuarter = -1
+    publishMobileWorkflow()
+  }
+}
+
+function handleSignalLevel(level: SignalLevel) {
+  latestLevel.value = level
+  if (!mobileSignalReady) {
+    mobileSignalReady = true
+    publishMobileWorkflow()
   }
 }
 
@@ -221,12 +241,64 @@ function startMonitor() {
   }
 }
 
+function publishMobileWorkflow() {
+  const warning = profileStatus.value === 'warning'
+  measurementPeer.publishWorkflow({
+    stage: 'ambient',
+    eyebrow: '步骤 3 · 环境噪声',
+    title: statusTitle.value,
+    instruction: statusMessage.value,
+    placementHint: '音响保持静音。手机放在主听音位、麦克风朝上，录制时不要触碰手机。',
+    levelMode: 'ambient',
+    busy: recording.value,
+    progress: {
+      current: recording.value ? elapsedSeconds.value : ambientNoiseProfile.value ? 3 : 0,
+      total: 3,
+      label: '环境声画像',
+    },
+    actions: [
+      {
+        id: 'primary',
+        label: ambientNoiseProfile.value ? '重新记录环境声' : '开始记录环境声',
+        enabled: mobileSignalReady && !recording.value,
+      },
+      {
+        id: 'next',
+        label: warning ? '保留警告并继续' : '继续音量测试',
+        enabled: !recording.value && (canProceed.value || warning),
+      },
+      {
+        id: 'back',
+        label: '返回连接页',
+        enabled: !recording.value,
+        kind: 'secondary',
+      },
+    ],
+  })
+}
+
 onMounted(() => {
   disposeAudio = measurementPeer.onAudio(handleAudio)
+  disposeRemoteAction = measurementPeer.onRemoteAction((action) => {
+    if (action === 'primary' && !recording.value) void recordAmbient()
+    if (
+      action === 'next'
+      && !recording.value
+      && (canProceed.value || profileStatus.value === 'warning')
+    ) {
+      if (profileStatus.value === 'warning') continueWithWarning.value = true
+      next()
+    }
+    if (action === 'back' && !recording.value) back()
+  })
   disposeStatus = measurementPeer.onStatus((status) => {
-    if (status.microphoneReady) startMonitor()
+    if (status.microphoneReady) {
+      startMonitor()
+      publishMobileWorkflow()
+    }
     if (!status.connected) {
       monitorActive = false
+      mobileSignalReady = false
       errorMessage.value = '手机连接已断开，请返回上一步重新配对'
     }
   })
@@ -242,6 +314,7 @@ onUnmounted(() => {
   }
   disposeAudio?.()
   disposeStatus?.()
+  disposeRemoteAction?.()
 })
 
 const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))

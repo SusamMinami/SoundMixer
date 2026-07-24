@@ -2,7 +2,7 @@
   <WizardLayout
     title="连接测量麦克风"
     :current-step="2"
-    :total-steps="8"
+    :total-steps="config.listeningMode === 'whole-room' ? 7 : 9"
     :can-proceed="canProceed"
     next-text="继续：记录环境噪声"
     @next="next"
@@ -47,7 +47,7 @@
         <AudioWaveform
           v-if="microphoneReady"
           class="waveform-debug"
-          title="手机到 Mac 的实时音频"
+          title="手机到电脑的实时音频"
         />
       </template>
 

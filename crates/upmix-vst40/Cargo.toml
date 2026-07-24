@@ -1,0 +1,12 @@
+[package]
+name = "tuning-expert-upmix-40"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.80"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+tuning-expert-upmix-vst-common = { path = "../upmix-vst-common" }
+vst = "0.4"
