@@ -9,49 +9,71 @@
     @back="back"
   >
     <div class="level-page">
-      <section class="instruction-card">
-        <span class="eyebrow">主听音位</span>
-        <h2>先把手机放在耳朵所在的位置</h2>
-        <p>手机麦克风朝上，保持耳朵高度。房间安静后播放 3 秒测试噪声，再根据结果调整音响音量。</p>
-        <div class="position-hints">
-          <span>手机固定不动</span>
-          <span>关闭系统音效</span>
-          <span>从较低音量开始</span>
+      <section class="status-card" :class="resultStatus">
+        <div class="status-copy" aria-live="polite">
+          <template v-if="resultStatus === 'idle'">
+            <span class="eyebrow">主听音位 · 日常音量即可</span>
+            <h2>先把手机放在耳朵所在的位置</h2>
+            <p>
+              麦克风朝上并保持耳朵高度。从正常交谈或日常电视音量开始，不需要把音响开得很大。
+            </p>
+            <div class="volume-targets">
+              <span><strong>55–65 dBA</strong>住宅参考音量</span>
+              <span><strong>-30~-18 dBFS</strong>建议录音 RMS</span>
+              <span><strong>≥ 10 dB</strong>高于环境底噪</span>
+            </div>
+          </template>
+          <template v-else>
+            <span class="eyebrow">输入余量测试</span>
+            <h2>{{ resultTitle }}</h2>
+            <p>{{ resultMessage }}</p>
+            <div v-if="result" class="result-metrics">
+              <span><strong>{{ formatDb(result.rmsDb) }}</strong>测试 RMS</span>
+              <span><strong>{{ formatDb(result.peakDb) }}</strong>最高峰值</span>
+              <span><strong>{{ result.signalToNoiseDb.toFixed(1) }} dB</strong>相对底噪</span>
+            </div>
+          </template>
         </div>
-      </section>
-
-      <SpeakerLayout3D
-        :layout="layoutId"
-        :active-channels="calibrationActiveChannels"
-        compact
-      />
-
-      <AudioWaveform
-        title="主听音位实时输入"
-        @level="handleSignalLevel"
-      />
-
-      <section class="calibration-card" :class="resultStatus">
-        <div class="result-copy" aria-live="polite">
-          <span class="eyebrow">输入余量测试</span>
-          <h3>{{ resultTitle }}</h3>
-          <p>{{ resultMessage }}</p>
+        <div class="action-area">
+          <button
+            type="button"
+            class="btn btn-primary"
+            :disabled="testing || !signalAvailable"
+            @click="runCalibration"
+          >
+            {{
+              testing
+                ? '正在播放测试噪声…'
+                : resultStatus === 'idle'
+                  ? '开始音量测试'
+                  : '重新测试音量'
+            }}
+          </button>
+          <small v-if="signalAvailable">
+            通过范围：RMS -36~-10 dBFS，峰值低于 -1 dBFS
+          </small>
+          <small v-else>
+            正在等待手机实时音频
+          </small>
         </div>
-        <div v-if="result" class="result-metrics">
-          <span><strong>{{ formatDb(result.rmsDb) }}</strong>测试 RMS</span>
-          <span><strong>{{ formatDb(result.peakDb) }}</strong>最高峰值</span>
-          <span><strong>{{ result.signalToNoiseDb.toFixed(1) }} dB</strong>相对底噪</span>
-        </div>
-        <button
-          class="btn btn-primary"
-          :disabled="testing || !signalAvailable"
-          @click="runCalibration"
-        >
-          {{ testing ? '正在播放测试噪声…' : result ? '重新测试音量' : '播放测试噪声' }}
-        </button>
-        <p v-if="!signalAvailable" class="waiting-note">正在等待手机实时音频，请确认手机麦克风已允许。</p>
         <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
       </section>
+
+      <div class="monitoring-grid">
+        <SpeakerLayout3D
+          class="position-model"
+          :layout="layoutId"
+          :active-channels="calibrationActiveChannels"
+          compact
+        />
+
+        <AudioWaveform
+          class="input-waveform"
+          title="主听音位实时输入"
+          compact
+          @level="handleSignalLevel"
+        />
+      </div>
     </div>
   </WizardLayout>
 </template>
@@ -83,7 +105,7 @@ interface CalibrationSummary {
   signalToNoiseDb: number
 }
 
-type ResultStatus = 'idle' | 'passed' | 'low' | 'high' | 'noisy' | 'failed'
+type ResultStatus = 'idle' | 'running' | 'passed' | 'low' | 'high' | 'noisy' | 'failed'
 
 const router = useRouter()
 const latestLevel = ref<SignalLevel | null>(null)
@@ -110,6 +132,7 @@ const calibrationActiveChannels = computed<SpeakerChannelId[]>(() => {
 
 const resultTitle = computed(() => ({
   idle: '准备检查手机录音余量',
+  running: '正在播放 3 秒测试噪声',
   passed: '音量适合开始测量',
   low: '测试信号偏低',
   high: '测试信号过高',
@@ -119,10 +142,11 @@ const resultTitle = computed(() => ({
 
 const resultMessage = computed(() => ({
   idle: '该测试只校准手机录音是否清晰且不削波，不代表绝对声压级。',
-  passed: '当前输入有足够余量且未接近削波。保持系统音量不变，继续摆位检查。',
+  running: '保持手机和音量不动。测试结束后，结果会直接显示在这里。',
+  passed: '当前音量已经足够，不需要继续调大。保持系统音量不变即可。',
   low: '请小幅提高 Mac 系统音量或音响音量，然后重新测试。',
   high: '请降低系统或音响音量，避免正式扫频时手机录音削波。',
-  noisy: '请先降低环境噪声；若房间已安静，可小幅提高音响音量后重测。',
+  noisy: '优先降低环境噪声；房间已安静时，再小幅提高音量后重测。',
   failed: '请检查实时波形是否持续更新，并重新播放测试噪声。',
 }[resultStatus.value]))
 
@@ -142,7 +166,7 @@ async function runCalibration() {
   testing.value = true
   errorMessage.value = ''
   result.value = null
-  resultStatus.value = 'idle'
+  resultStatus.value = 'running'
   collectedRms.length = 0
   collectedPeak = -96
   const ambientRms = latestLevel.value?.rmsDb ?? -96
@@ -214,24 +238,31 @@ const back = () => router.push('/ambient')
 
 <style scoped>
 .level-page { width: 720px; max-width: 100%; display: grid; gap: 14px; }
-.instruction-card, .calibration-card { padding: 20px; border: 1px solid #e5e5e7; border-radius: 16px; background: #fff; }
+.status-card { display: grid; grid-template-columns: minmax(0, 1fr) 190px; gap: 18px; align-items: center; padding: 18px 20px; border: 1px solid #e5e5e7; border-radius: 16px; background: #fff; }
+.status-copy { min-width: 0; }
 .eyebrow { color: #0066cc; font-size: 10px; font-weight: 700; letter-spacing: .65px; text-transform: uppercase; }
-h2, h3 { margin: 7px 0; color: #1d1d1f; }
-h2 { font-size: 22px; }
-h3 { font-size: 18px; }
+h2 { margin: 6px 0; color: #1d1d1f; font-size: 21px; }
 p { margin: 0; color: #6e6e73; line-height: 1.5; }
-.position-hints { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 15px; }
-.position-hints span { padding: 6px 9px; border-radius: 999px; background: #f2f2f7; color: #515154; font-size: 11px; }
-.calibration-card { display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: center; }
-.calibration-card.passed { border-color: #80c990; background: #f7fcf8; }
-.calibration-card.low, .calibration-card.high, .calibration-card.noisy, .calibration-card.failed { border-color: #efc27a; background: #fffaf2; }
-.result-metrics { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-.result-metrics span { padding: 10px; border-radius: 10px; background: rgba(255,255,255,.76); color: #6e6e73; font-size: 10px; }
-.result-metrics strong { display: block; margin-bottom: 2px; color: #1d1d1f; font-size: 14px; font-variant-numeric: tabular-nums; }
-.waiting-note, .error { grid-column: 1 / -1; font-size: 12px; }
-.error { color: #b42318; }
-@media (max-width: 640px) {
-  .calibration-card { grid-template-columns: 1fr; }
-  .result-metrics { grid-template-columns: 1fr; }
+.volume-targets, .result-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-top: 12px; }
+.volume-targets span, .result-metrics span { min-width: 0; padding: 8px 9px; border-radius: 9px; background: #f5f5f7; color: #6e6e73; font-size: 9px; }
+.volume-targets strong, .result-metrics strong { display: block; margin-bottom: 2px; color: #1d1d1f; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.result-metrics strong { font-size: 14px; }
+.action-area { display: grid; gap: 8px; align-content: center; }
+.action-area .btn { width: 100%; }
+.action-area small { color: #6e6e73; font-size: 10px; line-height: 1.45; text-align: center; }
+.status-card.running { border-color: #9bc5ee; background: #f5f9fe; }
+.status-card.passed { border-color: #80c990; background: #f7fcf8; }
+.status-card.low, .status-card.high, .status-card.noisy, .status-card.failed { border-color: #efc27a; background: #fffaf2; }
+.status-card.passed .result-metrics span { background: rgba(255,255,255,.8); }
+.monitoring-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(250px, .65fr); gap: 14px; align-items: start; }
+.monitoring-grid > * { min-width: 0; }
+.error { grid-column: 1 / -1; margin: 0; color: #b42318; font-size: 12px; }
+@media (max-width: 700px) {
+  .status-card, .monitoring-grid { grid-template-columns: 1fr; }
+  .action-area { grid-template-columns: minmax(180px, auto) 1fr; align-items: center; }
+  .action-area small { text-align: left; }
+}
+@media (max-width: 480px) {
+  .volume-targets, .result-metrics, .action-area { grid-template-columns: 1fr; }
 }
 </style>
