@@ -173,6 +173,7 @@
     let workflowRevision = 0
     let workflowBusy = false
     let levelMode = 'inactive'
+    let levelReference = null
     let smoothedDb = -90
 
     function setStatus(text, state = '') {
@@ -394,6 +395,19 @@
       levelMode = ['ambient', 'signal'].includes(command.levelMode)
         ? command.levelMode
         : 'inactive'
+      const reference = command.levelReference
+      levelReference = reference
+        && Number.isFinite(Number(reference.noiseRmsDbfs))
+        && Number.isFinite(Number(reference.minimumSignalRmsDbfs))
+        && Number.isFinite(Number(reference.minimumSignalToNoiseDb))
+        && Number.isFinite(Number(reference.maximumPeakDbfs))
+        ? {
+            noiseRmsDbfs: Number(reference.noiseRmsDbfs),
+            minimumSignalRmsDbfs: Number(reference.minimumSignalRmsDbfs),
+            minimumSignalToNoiseDb: Number(reference.minimumSignalToNoiseDb),
+            maximumPeakDbfs: Number(reference.maximumPeakDbfs),
+          }
+        : null
       workflowEyebrow.textContent = command.eyebrow || '当前步骤'
       workflowTitle.textContent = command.title || '准备测量'
       workflowInstruction.textContent = command.instruction || ''
@@ -451,14 +465,25 @@
           state = 'good'
         }
       } else if (levelMode === 'signal' && workflowBusy) {
-        if (peakDb >= -1 || db > -10) {
+        const minimumRms = levelReference?.minimumSignalRmsDbfs ?? -48
+        const maximumPeak = levelReference?.maximumPeakDbfs ?? -1
+        const signalToNoise = levelReference ? db - levelReference.noiseRmsDbfs : null
+        if (peakDb >= maximumPeak || db > -10) {
           text = '输入过高，有削波风险，请降低音量'
           state = 'danger'
-        } else if (db < -36) {
-          text = '测试信号偏低，可小幅提高音量'
+        } else if (db < minimumRms) {
+          text = '输入接近数字底噪，可小幅提高音量'
+          state = 'warning'
+        } else if (
+          signalToNoise !== null
+          && signalToNoise < levelReference.minimumSignalToNoiseDb
+        ) {
+          text = `当前比底噪高 ${signalToNoise.toFixed(1)} dB，优先降低环境噪声`
           state = 'warning'
         } else {
-          text = '录音余量合适，请保持当前音量'
+          text = signalToNoise === null
+            ? '录音余量合适，请保持当前音量'
+            : `相对底噪高 ${signalToNoise.toFixed(1)} dB，当前音量足够`
           state = 'good'
         }
       } else if (levelMode === 'signal') {

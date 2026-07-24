@@ -3,6 +3,8 @@ use rustfft::FftPlanner;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub const SAFE_MEASUREMENT_PEAK: f32 = 0.1;
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct SweepConfig {
     pub sample_rate: u32,
@@ -19,7 +21,7 @@ impl Default for SweepConfig {
             duration_seconds: 5.0,
             start_hz: 20.0,
             end_hz: 20_000.0,
-            amplitude: 0.75,
+            amplitude: SAFE_MEASUREMENT_PEAK,
         }
     }
 }
@@ -210,7 +212,7 @@ pub fn generate_pink_noise(
         samples.push(pink);
     }
     let peak = samples.iter().copied().map(f32::abs).fold(0.0, f32::max);
-    let gain = 0.1 / peak.max(1e-6);
+    let gain = SAFE_MEASUREMENT_PEAK / peak.max(1e-6);
     let fade_samples = (sample_rate as f32 * 0.05).round() as usize;
     let last = samples.len().saturating_sub(1);
     for (index, sample) in samples.iter_mut().enumerate() {
@@ -461,6 +463,17 @@ mod tests {
 
         assert!(maximum_deviation < 1.5, "{maximum_deviation} dB");
         assert!((result.sweep_offset_samples as isize - 800).abs() <= 1);
+    }
+
+    #[test]
+    fn default_sweep_uses_same_safe_peak_as_level_noise_bits_ut() {
+        let sweep = generate_log_sweep(SweepConfig::default()).unwrap();
+        let pink = generate_pink_noise(48_000, 3.0).unwrap();
+        let sweep_peak = sweep.iter().copied().map(f32::abs).fold(0.0, f32::max);
+        let pink_peak = pink.iter().copied().map(f32::abs).fold(0.0, f32::max);
+
+        assert!((sweep_peak - SAFE_MEASUREMENT_PEAK).abs() < 0.001);
+        assert!((pink_peak - SAFE_MEASUREMENT_PEAK).abs() < 0.001);
     }
 
     #[test]

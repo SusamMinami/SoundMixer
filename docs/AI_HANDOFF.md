@@ -49,8 +49,9 @@
 - 手机 PCM 与桌面命令经有序 WebRTC DataChannel 传输。
 - 配对成功后 Mac 显示实时 PCM 波形、RMS、峰值、采样率和信号状态。
 - 正式测量前新增 3 秒环境声录制步骤；后端保存噪声摘要并以噪声功率谱抑制后续录音中的稳定背景噪声。
-- 新增主听音位录音余量校准：播放 3 秒、峰值约 `-20 dBFS` 的双声道粉红噪声；当前通过阈值为 RMS `-36` 至 `-10 dBFS`、峰值低于 `-1 dBFS`、相对底噪至少 `10 dB`。
-- 音量校准页将 `55–65 dBA` 作为安静住宅的起步参考，不作为通过条件；位置提示与测试结果复用同一区域，按钮位于右侧，3D 模型与紧凑波形并排显示。
+- 主听音位音量步骤现在是手机相对校准：复用上一步 3 秒环境声作为当前手机/增益链路的底噪基线，通过阈值为 RMS `-48` 至 `-10 dBFS`、峰值低于 `-1 dBFS`、相对底噪至少 `10 dB`。
+- 音量校准页将 `45–55 dBA` 作为外部声级计下的桌面近场参考，不把手机 dBFS 冒充绝对声压级；位置提示与结果复用同一区域，按钮位于右侧，3D 模型与紧凑波形并排显示。
+- 正式 5 秒 ESS、低音炮辅助 ESS、距离短探测和粉红噪声统一使用不高于 `-20 dBFS` 的安全数字峰值；默认 ESS 相比旧版 `0.75` 峰值降低约 `17.5 dB`。
 - 摆位检查改为左右独立 ESS 测量；当前通过阈值为 200 Hz–4 kHz 平均电平差不超过 `3 dB`、归一化频响形状差不超过 `5.5 dB`。
 - `SpeakerLayout3D.vue` 使用 Three.js 程序化构建 2.0、2.1、4.0、5.1 音响布局；支持拖动视角、方位角/内倾角提示，以及在音量校准、摆位检查和正式扫频时高亮当前发声单元。
 - 音响选择页改为左侧紧凑类型列表、右侧空间布局模型；输出设备和附加功能在下方并排显示，减少 900×750 窗口中的纵向滚动。
@@ -362,9 +363,9 @@ open_apo_device_selector
 
 ```text
 Python DSP              5 passed
-Rust dsp-core           13 passed
+Rust dsp-core           14 passed
 Rust VST2 host smoke    passed (4x4/6x6 center, ambience, native bypass)
-Tauri backend macOS     13 passed
+Tauri backend macOS     21 passed
 Tauri backend Windows   27 passed
 Windows-only APO        5 tests
 Vue typecheck/build     passed, Vite 8.1.5

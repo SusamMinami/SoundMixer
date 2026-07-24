@@ -94,6 +94,7 @@ import {
   ambientNoiseProfile,
   calibrationResult,
   config,
+  microphoneLevelCalibration,
   measurementResults,
   measurementSession,
   usbMicrophoneCalibration,
@@ -161,6 +162,7 @@ async function recordAmbient() {
   if (!signalAvailable.value || recording.value) return
   errorMessage.value = ''
   continueWithWarning.value = false
+  microphoneLevelCalibration.value = null
   captured.length = 0
   elapsedSeconds.value = 0
   recording.value = true

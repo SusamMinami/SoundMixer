@@ -16,6 +16,15 @@ export type DeviceType = 'wired' | 'bluetooth-pc' | 'bluetooth-phone' | '2.1' | 
 export type ConnectionMode = 'web' | 'app' | 'usb'
 export type TargetCurve = 'harman' | 'bk' | 'flat'
 
+export interface MicrophoneLevelCalibration {
+  noiseRmsDbfs: number
+  signalRmsDbfs: number
+  peakDbfs: number
+  signalToNoiseDb: number
+  sampleRate: number
+  measuredAt: number
+}
+
 export interface TuningConfig {
   deviceType: DeviceType | null
   outputDeviceId: string | null
@@ -65,6 +74,7 @@ export const config = reactive<TuningConfig>({
 export const phoneConnected = ref(false)
 export const serverUrl = ref('')
 export const usbMicrophoneCalibration = ref<MicrophoneCalibrationProfile | null>(null)
+export const microphoneLevelCalibration = ref<MicrophoneLevelCalibration | null>(null)
 export const measurementSession = ref<MeasurementSessionInfo | null>(null)
 export const ambientNoiseProfile = ref<NoiseProfileSummary | null>(null)
 export const subwooferIntegration = ref<SubwooferIntegrationResult | null>(null)

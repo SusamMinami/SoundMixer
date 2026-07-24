@@ -608,7 +608,7 @@ mod tests {
         assert_eq!(samples.len(), 144_000);
         assert_eq!(samples[0], 0.0);
         assert_eq!(*samples.last().unwrap(), 0.0);
-        assert!((0.09..=0.101).contains(&peak));
+        assert!((peak - dsp_core::SAFE_MEASUREMENT_PEAK).abs() < 0.001);
         assert!(samples.iter().all(|sample| sample.is_finite()));
     }
 

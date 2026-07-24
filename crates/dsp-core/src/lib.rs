@@ -15,7 +15,7 @@ pub use fir::{
 pub use measurement::{
     analyze_moving_microphone, analyze_moving_microphone_with_noise, analyze_recording,
     analyze_recording_with_noise, generate_log_sweep, generate_pink_noise, MeasurementResult,
-    SweepConfig,
+    SweepConfig, SAFE_MEASUREMENT_PEAK,
 };
 pub use peq::{
     calculate_preamp, design_parametric_eq, design_parametric_eq_in_band,

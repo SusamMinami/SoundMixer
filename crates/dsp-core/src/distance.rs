@@ -3,7 +3,7 @@ use rustfft::FftPlanner;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{generate_log_sweep, SweepConfig};
+use crate::{generate_log_sweep, SweepConfig, SAFE_MEASUREMENT_PEAK};
 
 const REPEATS: usize = 3;
 const LEAD_SECONDS: f32 = 0.45;
@@ -271,7 +271,7 @@ fn distance_probe(sample_rate: u32) -> Result<Vec<f32>, DistanceError> {
         duration_seconds: PROBE_SECONDS,
         start_hz: 500.0,
         end_hz: (8_000.0_f32).min(sample_rate as f32 * 0.42),
-        amplitude: 0.35,
+        amplitude: SAFE_MEASUREMENT_PEAK,
     })
     .map_err(|_| DistanceError::InvalidConfig)
 }
@@ -423,6 +423,10 @@ mod tests {
         let rendered = render_distance_test(&plan).unwrap();
 
         assert_eq!(rendered.len(), plan.total_frames * plan.channel_count);
+        assert!(
+            rendered.iter().copied().map(f32::abs).fold(0.0, f32::max)
+                <= SAFE_MEASUREMENT_PEAK + 0.001
+        );
         for event in &plan.events {
             let frame = event.scheduled_frame + 500;
             let active = rendered[frame * plan.channel_count..(frame + 1) * plan.channel_count]

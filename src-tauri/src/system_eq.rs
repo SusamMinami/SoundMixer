@@ -1,7 +1,9 @@
 #[cfg(target_os = "windows")]
 use crate::audio_output::{equalizer_apo_enabled, output_device_channel_count, output_device_name};
 use async_trait::async_trait;
-use dsp_core::{BiquadFilter, MixedPhaseFir, UpmixConfig, UpmixMode};
+#[cfg(target_os = "windows")]
+use dsp_core::UpmixMode;
+use dsp_core::{BiquadFilter, MixedPhaseFir, UpmixConfig};
 use serde::Serialize;
 #[cfg(target_os = "windows")]
 use std::path::Path;
@@ -50,6 +52,8 @@ pub fn create_system_eq_backend(
     app_data_dir: PathBuf,
     resource_dir: Option<PathBuf>,
 ) -> Box<dyn SystemEqBackend> {
+    #[cfg(not(target_os = "windows"))]
+    let _ = resource_dir;
     #[cfg(target_os = "windows")]
     {
         Box::new(EqualizerApoBackend::new(app_data_dir, resource_dir))

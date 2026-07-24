@@ -12,23 +12,25 @@
       <section class="status-card" :class="resultStatus">
         <div class="status-copy" aria-live="polite">
           <template v-if="resultStatus === 'idle'">
-            <span class="eyebrow">主听音位 · 日常音量即可</span>
-            <h2>先把手机放在耳朵所在的位置</h2>
+            <span class="eyebrow">主听音位 · 手机相对校准</span>
+            <h2>桌面近场不需要开到房间音响的音量</h2>
             <p>
-              麦克风朝上并保持耳朵高度。从正常交谈或日常电视音量开始，不需要把音响开得很大。
+              手机放在耳朵位置、麦克风朝上。从轻声交谈音量开始，系统会相对上一步记录的本机底噪判断。
             </p>
             <div class="volume-targets">
-              <span><strong>55–65 dBA</strong>住宅参考音量</span>
-              <span><strong>-30~-18 dBFS</strong>建议录音 RMS</span>
-              <span><strong>≥ 10 dB</strong>高于环境底噪</span>
+              <span><strong>45–55 dBA</strong>外部声级计参考</span>
+              <span><strong>{{ noiseFloorLabel }}</strong>本手机底噪基线</span>
+              <span><strong>≥ {{ MIN_SIGNAL_TO_NOISE_DB }} dB</strong>高于基线</span>
+              <span><strong>≥ {{ MIN_SIGNAL_RMS_DBFS }} dBFS</strong>最低输入保护</span>
             </div>
           </template>
           <template v-else>
-            <span class="eyebrow">输入余量测试</span>
+            <span class="eyebrow">手机麦克风相对校准</span>
             <h2>{{ resultTitle }}</h2>
             <p>{{ resultMessage }}</p>
             <div v-if="result" class="result-metrics">
               <span><strong>{{ formatDb(result.rmsDb) }}</strong>测试 RMS</span>
+              <span><strong>{{ formatDb(result.noiseRmsDb) }}</strong>底噪基线</span>
               <span><strong>{{ formatDb(result.peakDb) }}</strong>最高峰值</span>
               <span><strong>{{ result.signalToNoiseDb.toFixed(1) }} dB</strong>相对底噪</span>
             </div>
@@ -50,7 +52,8 @@
             }}
           </button>
           <small v-if="signalAvailable">
-            通过范围：RMS -36~-10 dBFS，峰值低于 -1 dBFS
+            相对通过：RMS ≥ {{ MIN_SIGNAL_RMS_DBFS }} dBFS、比底噪高
+            {{ MIN_SIGNAL_TO_NOISE_DB }} dB、峰值低于 {{ MAX_SIGNAL_PEAK_DBFS }} dBFS
           </small>
           <small v-else>
             正在等待手机实时音频
@@ -71,6 +74,7 @@
           class="input-waveform"
           title="主听音位实时输入"
           compact
+          :minimum-good-rms-db="MIN_SIGNAL_RMS_DBFS"
           @level="handleSignalLevel"
         />
       </div>
@@ -95,7 +99,11 @@ import {
 } from '../models/workflow'
 import { playLevelCalibrationSignal } from '../services/backend'
 import { measurementPeer } from '../services/webrtc'
-import { config } from '../stores/tuning'
+import {
+  ambientNoiseProfile,
+  config,
+  microphoneLevelCalibration,
+} from '../stores/tuning'
 
 interface SignalLevel {
   rmsDb: number
@@ -105,12 +113,18 @@ interface SignalLevel {
 }
 
 interface CalibrationSummary {
+  noiseRmsDb: number
   rmsDb: number
   peakDb: number
   signalToNoiseDb: number
 }
 
 type ResultStatus = 'idle' | 'running' | 'passed' | 'low' | 'high' | 'noisy' | 'failed'
+
+const MIN_SIGNAL_RMS_DBFS = -48
+const MAX_SIGNAL_RMS_DBFS = -10
+const MAX_SIGNAL_PEAK_DBFS = -1
+const MIN_SIGNAL_TO_NOISE_DB = 10
 
 const router = useRouter()
 const latestLevel = ref<SignalLevel | null>(null)
@@ -129,6 +143,10 @@ let mobileSignalReady = false
 const signalAvailable = computed(() => (
   !!latestLevel.value && Date.now() - latestLevel.value.receivedAt < 2000
 ))
+const noiseFloorRmsDb = computed(
+  () => ambientNoiseProfile.value?.rms_dbfs ?? latestLevel.value?.rmsDb ?? -96,
+)
+const noiseFloorLabel = computed(() => formatDb(noiseFloorRmsDb.value))
 const layoutId = computed(() => layoutForDeviceType(config.deviceType))
 const nextLabel = computed(() => {
   if (usesSubwooferSetup(config.deviceType)) return '继续：调节低音炮'
@@ -146,7 +164,7 @@ const calibrationActiveChannels = computed<SpeakerChannelId[]>(() => {
 const resultTitle = computed(() => ({
   idle: '准备检查手机录音余量',
   running: '正在播放 3 秒测试噪声',
-  passed: '音量适合开始测量',
+  passed: '相对校准通过，音量已经足够',
   low: '测试信号偏低',
   high: '测试信号过高',
   noisy: '测试信号与底噪差距不足',
@@ -156,7 +174,7 @@ const resultTitle = computed(() => ({
 const resultMessage = computed(() => ({
   idle: '该测试只校准手机录音是否清晰且不削波，不代表绝对声压级。',
   running: '保持手机和音量不动。测试结束后，结果会直接显示在这里。',
-  passed: '当前音量已经足够，不需要继续调大。保持系统音量不变即可。',
+  passed: '当前信号相对本手机底噪已有足够余量，不需要继续调大。',
   low: '请小幅提高系统音量或音响音量，然后重新测试。',
   high: '请降低系统或音响音量，避免正式扫频时手机录音削波。',
   noisy: '优先降低环境噪声；房间已安静时，再小幅提高音量后重测。',
@@ -183,11 +201,12 @@ async function runCalibration() {
   testing.value = true
   errorMessage.value = ''
   result.value = null
+  microphoneLevelCalibration.value = null
   resultStatus.value = 'running'
   publishMobileWorkflow()
   collectedRms.length = 0
   collectedPeak = -96
-  const ambientRms = latestLevel.value?.rmsDb ?? -96
+  const noiseRmsDb = noiseFloorRmsDb.value
   collecting = true
   try {
     await playLevelCalibrationSignal(config.outputDeviceId)
@@ -198,17 +217,26 @@ async function runCalibration() {
       return
     }
     const medianRms = validRms[Math.floor(validRms.length / 2)]
-    const signalToNoiseDb = medianRms - ambientRms
+    const signalToNoiseDb = medianRms - noiseRmsDb
     result.value = {
+      noiseRmsDb,
       rmsDb: medianRms,
       peakDb: collectedPeak,
       signalToNoiseDb,
     }
-    if (collectedPeak >= -1 || medianRms > -10) {
+    microphoneLevelCalibration.value = {
+      noiseRmsDbfs: noiseRmsDb,
+      signalRmsDbfs: medianRms,
+      peakDbfs: collectedPeak,
+      signalToNoiseDb,
+      sampleRate: latestLevel.value?.sampleRate ?? 0,
+      measuredAt: Date.now(),
+    }
+    if (collectedPeak >= MAX_SIGNAL_PEAK_DBFS || medianRms > MAX_SIGNAL_RMS_DBFS) {
       resultStatus.value = 'high'
-    } else if (medianRms < -36) {
+    } else if (medianRms < MIN_SIGNAL_RMS_DBFS) {
       resultStatus.value = 'low'
-    } else if (signalToNoiseDb < 10) {
+    } else if (signalToNoiseDb < MIN_SIGNAL_TO_NOISE_DB) {
       resultStatus.value = 'noisy'
     } else {
       resultStatus.value = 'passed'
@@ -241,6 +269,12 @@ function publishMobileWorkflow() {
     instruction: resultMessage.value,
     placementHint: '手机放在主听音位的耳朵高度，麦克风朝上。测试通过后保持系统和音响音量不变。',
     levelMode: 'signal',
+    levelReference: {
+      noiseRmsDbfs: noiseFloorRmsDb.value,
+      minimumSignalRmsDbfs: MIN_SIGNAL_RMS_DBFS,
+      minimumSignalToNoiseDb: MIN_SIGNAL_TO_NOISE_DB,
+      maximumPeakDbfs: MAX_SIGNAL_PEAK_DBFS,
+    },
     busy: testing.value,
     progress: {
       current: resultStatus.value === 'passed' ? 1 : 0,
@@ -307,7 +341,7 @@ const back = () => router.push('/ambient')
 .eyebrow { color: #0066cc; font-size: 10px; font-weight: 700; letter-spacing: .65px; text-transform: uppercase; }
 h2 { margin: 6px 0; color: #1d1d1f; font-size: 21px; }
 p { margin: 0; color: #6e6e73; line-height: 1.5; }
-.volume-targets, .result-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-top: 12px; }
+.volume-targets, .result-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 7px; margin-top: 12px; }
 .volume-targets span, .result-metrics span { min-width: 0; padding: 8px 9px; border-radius: 9px; background: #f5f5f7; color: #6e6e73; font-size: 9px; }
 .volume-targets strong, .result-metrics strong { display: block; margin-bottom: 2px; color: #1d1d1f; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .result-metrics strong { font-size: 14px; }

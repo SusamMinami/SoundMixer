@@ -37,12 +37,14 @@ interface SignalLevel {
   receivedAt: number
 }
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   title?: string
   compact?: boolean
+  minimumGoodRmsDb?: number
 }>(), {
   title: '手机麦克风输入',
   compact: false,
+  minimumGoodRmsDb: -36,
 })
 
 const emit = defineEmits<{
@@ -64,7 +66,7 @@ let lastDrawAt = 0
 const signalState = computed(() => {
   if (!lastFrameAt.value || Date.now() - lastFrameAt.value > 1500) return 'waiting'
   if (peakDb.value >= -1 || rmsDb.value > -10) return 'hot'
-  if (rmsDb.value >= -36) return 'good'
+  if (rmsDb.value >= props.minimumGoodRmsDb) return 'good'
   if (rmsDb.value >= -58) return 'low'
   return 'silent'
 })

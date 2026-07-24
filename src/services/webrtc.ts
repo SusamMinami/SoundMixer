@@ -35,6 +35,12 @@ export interface MobileWorkflowState {
   instruction: string
   placementHint?: string
   levelMode: MobileLevelMode
+  levelReference?: {
+    noiseRmsDbfs: number
+    minimumSignalRmsDbfs: number
+    minimumSignalToNoiseDb: number
+    maximumPeakDbfs: number
+  }
   busy: boolean
   progress?: {
     current: number

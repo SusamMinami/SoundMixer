@@ -189,6 +189,7 @@ import {
   calibrationResult,
   config,
   distanceCompensation,
+  microphoneLevelCalibration,
   measurementResults,
   measurementSession,
   loadedProfileId,
@@ -316,6 +317,7 @@ const next = () => {
   loadedProfileName.value = ''
   measurementSession.value = null
   ambientNoiseProfile.value = null
+  microphoneLevelCalibration.value = null
   distanceCompensation.value = null
   measurementResults.value = []
   roomScanResults.value = []
