@@ -4,7 +4,7 @@
 > 状态：设计基线；Windows 阶段已推进，最新实施状态以 `AI_HANDOFF.md` 为准
 > 目标：把当前演示原型收敛为可测量、可验证、可在 macOS 系统级生效的音响校准产品
 
-> 实施更新：本文第 2–3 节记录的是改造前审计。Vue/Tauri 构建、Rust DSP、HTTPS + WebRTC、真实扫频、Windows APO 和 A/B 已实现；macOS Process Tap 原生桥仍未实现。
+> 实施更新：本文第 2–3 节记录的是改造前审计。Vue/Tauri、Rust DSP、内置 LAN HTTPS、真实扫频、Windows APO、校正后复测和 macOS Process Tap + AUHAL 原生桥已实现；macOS 15.7.7 已验证签名应用非零 PCM、定向 AUHAL 回放和退出恢复，长时间播放与设备异常仍待验收。
 >
 > 2026-07-23：已新增 Mac 实时 PCM 波形、主听音位录音余量校准，以及基于左右 ESS 电平差和频响形状差的自动摆位检查。
 >
@@ -212,6 +212,8 @@ flowchart LR
 关键要求：
 
 - Tap 排除本应用输出，防止处理后的声音再次被捕获。
+- macOS 14/15 使用物理输出设备为 Aggregate 提供时钟；macOS 26 优先使用 Tap-only Aggregate，避免外置设备输入污染捕获链。
+- 创建 IOProc 前等待 Aggregate 暴露完整 Tap 输入流；设备绑定 Tap 使用 Core Audio 实际返回的 UID。
 - 实时回调中禁止内存分配、文件 IO、日志和互斥锁等待。
 - 输出设备断开、采样率变化或处理进程异常时立即恢复未处理音频。
 - 支持 44.1/48/96 kHz，并对 Bluetooth/AirPlay 的设备变化做重新协商。

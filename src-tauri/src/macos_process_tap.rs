@@ -1,0 +1,774 @@
+use crate::system_eq::{EqBackendStatus, EqProfile, SystemEqBackend};
+use async_trait::async_trait;
+use dsp_core::{BiquadFilter, FilterType, MixedPhaseFir};
+use rustfft::num_complex::Complex32;
+use rustfft::{Fft, FftPlanner};
+use serde::Serialize;
+use std::ffi::{c_char, c_void, CStr, CString};
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+const ERROR_BUFFER_SIZE: usize = 512;
+const FIR_BLOCK_SIZE: usize = 256;
+
+type NativeProcessCallback = unsafe extern "C" fn(*mut c_void, *const f32, *mut f32, u32, u32);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeDeviceInfo {
+    sample_rate: f64,
+    channels: u32,
+    device_id: u32,
+    name: [c_char; 256],
+}
+
+unsafe extern "C" {
+    fn sm_process_tap_available() -> bool;
+    fn sm_process_tap_probe(
+        device_name: *const c_char,
+        info: *mut NativeDeviceInfo,
+        error: *mut c_char,
+        error_size: usize,
+    ) -> bool;
+    fn sm_process_tap_start(
+        device_name: *const c_char,
+        processor_context: *mut c_void,
+        callback: NativeProcessCallback,
+        error: *mut c_char,
+        error_size: usize,
+    ) -> *mut c_void;
+    fn sm_process_tap_stop(handle: *mut c_void);
+    fn sm_process_tap_callback_count(handle: *mut c_void) -> u64;
+    fn sm_process_tap_debug_summary(
+        handle: *mut c_void,
+        summary: *mut c_char,
+        summary_size: usize,
+    ) -> bool;
+}
+
+pub(crate) struct MacProcessTapBackend {
+    state_dir: std::path::PathBuf,
+    state: Mutex<BackendState>,
+}
+
+struct BackendState {
+    engine: Option<MacProcessTapEngine>,
+    last_error: Option<String>,
+}
+
+struct MacProcessTapEngine {
+    handle: NonNull<c_void>,
+    processor: Box<RealtimeProcessor>,
+    output_device_id: Option<String>,
+    output_device_name: String,
+    sample_rate: u32,
+    channels: usize,
+}
+
+unsafe impl Send for MacProcessTapEngine {}
+
+impl Drop for MacProcessTapEngine {
+    fn drop(&mut self) {
+        unsafe {
+            sm_process_tap_stop(self.handle.as_ptr());
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct PersistedBackendState<'a> {
+    profile_name: &'a str,
+    output_device_name: &'a str,
+    sample_rate: u32,
+    channels: usize,
+    enabled: bool,
+}
+
+impl MacProcessTapBackend {
+    pub(crate) fn new(state_dir: std::path::PathBuf) -> Self {
+        Self {
+            state_dir,
+            state: Mutex::new(BackendState {
+                engine: None,
+                last_error: None,
+            }),
+        }
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, BackendState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn state_path(&self) -> std::path::PathBuf {
+        self.state_dir.join("active-macos-process-tap.json")
+    }
+
+    fn persist_state(&self, profile_name: &str, engine: &MacProcessTapEngine) {
+        let _ = std::fs::create_dir_all(&self.state_dir);
+        let state = PersistedBackendState {
+            profile_name,
+            output_device_name: &engine.output_device_name,
+            sample_rate: engine.sample_rate,
+            channels: engine.channels,
+            enabled: engine.processor.enabled.load(Ordering::Acquire),
+        };
+        if let Ok(contents) = serde_json::to_vec_pretty(&state) {
+            let _ = std::fs::write(self.state_path(), contents);
+        }
+    }
+}
+
+#[async_trait]
+impl SystemEqBackend for MacProcessTapBackend {
+    async fn status(&self, output_device_id: Option<&str>) -> EqBackendStatus {
+        let available = unsafe { sm_process_tap_available() };
+        let state = self.lock_state();
+        let matching_engine = state.engine.as_ref().filter(|engine| {
+            output_device_id.is_none() || engine.output_device_id.as_deref() == output_device_id
+        });
+        let configured = matching_engine.is_some();
+        let enabled = matching_engine
+            .map(|engine| engine.processor.enabled.load(Ordering::Acquire))
+            .unwrap_or(false);
+        let callback_count = matching_engine
+            .map(|engine| unsafe { sm_process_tap_callback_count(engine.handle.as_ptr()) })
+            .unwrap_or(0);
+        let input_peak = matching_engine
+            .map(|engine| f32::from_bits(engine.processor.input_peak_bits.load(Ordering::Relaxed)))
+            .unwrap_or(0.0);
+        let debug_summary = matching_engine.and_then(process_tap_debug_summary);
+        let probed = probe_device(output_device_id).ok();
+        let selected_device_name = matching_engine
+            .map(|engine| engine.output_device_name.clone())
+            .or_else(|| probed.as_ref().map(|info| info.name.clone()));
+        let message = if !available {
+            "Core Audio Process Tap 需要 macOS 14.2 或更高版本".to_string()
+        } else if let Some(error) = state.last_error.as_deref() {
+            error.to_string()
+        } else if configured && callback_count > 0 && input_peak <= 1e-6 {
+            let detail = debug_summary
+                .map(|summary| format!("（{summary}）"))
+                .unwrap_or_default();
+            format!(
+                "Core Audio IOProc 已运行，但尚未收到非静音系统音频；请检查系统音频录制权限{detail}"
+            )
+        } else if configured && callback_count > 0 {
+            if enabled {
+                "Core Audio Process Tap 正在实时应用系统校正".to_string()
+            } else {
+                "Core Audio Process Tap 正在运行，当前为响度匹配旁路".to_string()
+            }
+        } else if configured {
+            "Core Audio Process Tap 已启动，正在等待系统音频".to_string()
+        } else {
+            "Core Audio Process Tap 可用；首次应用时 macOS 会请求系统音频录制权限".to_string()
+        };
+        EqBackendStatus {
+            backend: "core-audio-process-tap".to_string(),
+            installed: available,
+            configured,
+            enabled,
+            selected_device_id: output_device_id.map(str::to_string),
+            selected_device_name,
+            device_apo_enabled: None,
+            root_include_registered: false,
+            message,
+        }
+    }
+
+    async fn apply(&self, profile: &EqProfile) -> Result<(), String> {
+        if !unsafe { sm_process_tap_available() } {
+            return Err("Core Audio Process Tap 需要 macOS 14.2 或更高版本".to_string());
+        }
+        if profile.upmix_config.is_some() {
+            return Err("macOS Process Tap 暂不支持系统级立体声上混".to_string());
+        }
+        let device = probe_device(profile.output_device_id.as_deref())?;
+        let profile_channels = profile
+            .peq_channels
+            .len()
+            .max(profile.fir_channels.len())
+            .max(profile.delay_channels_ms.len());
+        if profile_channels == 0 {
+            return Err("校正方案没有可应用的声道".to_string());
+        }
+        if profile_channels != device.channels {
+            return Err(format!(
+                "方案是 {profile_channels} 声道，但所选 Core Audio 输出当前为 {} 声道",
+                device.channels
+            ));
+        }
+        let processor = Box::new(RealtimeProcessor::new(
+            profile,
+            device.sample_rate,
+            device.channels,
+        )?);
+        let previous_engine = {
+            let mut state = self.lock_state();
+            state.engine.take()
+        };
+        drop(previous_engine);
+        let engine =
+            match MacProcessTapEngine::start(profile.output_device_id.clone(), device, processor) {
+                Ok(engine) => engine,
+                Err(error) => {
+                    self.lock_state().last_error = Some(error.clone());
+                    return Err(error);
+                }
+            };
+        let mut state = self.lock_state();
+        state.engine = Some(engine);
+        state.last_error = None;
+        if let Some(engine) = state.engine.as_ref() {
+            self.persist_state(&profile.name, engine);
+        }
+        Ok(())
+    }
+
+    async fn set_enabled(&self, enabled: bool) -> Result<(), String> {
+        let state = self.lock_state();
+        let engine = state
+            .engine
+            .as_ref()
+            .ok_or_else(|| "没有正在运行的 macOS 系统校正，请先应用方案".to_string())?;
+        engine.processor.enabled.store(enabled, Ordering::Release);
+        let profile_name = std::fs::read_to_string(self.state_path())
+            .ok()
+            .and_then(|contents| serde_json::from_str::<serde_json::Value>(&contents).ok())
+            .and_then(|value| value["profile_name"].as_str().map(str::to_string))
+            .unwrap_or_else(|| "当前方案".to_string());
+        self.persist_state(&profile_name, engine);
+        Ok(())
+    }
+}
+
+impl MacProcessTapEngine {
+    fn start(
+        output_device_id: Option<String>,
+        device: DeviceInfo,
+        mut processor: Box<RealtimeProcessor>,
+    ) -> Result<Self, String> {
+        let device_name = optional_c_string(output_device_id.as_deref())?;
+        let mut error = [0_i8; ERROR_BUFFER_SIZE];
+        let processor_context = (&mut *processor as *mut RealtimeProcessor).cast::<c_void>();
+        let handle = unsafe {
+            sm_process_tap_start(
+                device_name
+                    .as_ref()
+                    .map_or(std::ptr::null(), |name| name.as_ptr()),
+                processor_context,
+                process_audio_callback,
+                error.as_mut_ptr(),
+                error.len(),
+            )
+        };
+        let handle = NonNull::new(handle).ok_or_else(|| native_error(&error))?;
+        Ok(Self {
+            handle,
+            processor,
+            output_device_id,
+            output_device_name: device.name,
+            sample_rate: device.sample_rate,
+            channels: device.channels,
+        })
+    }
+}
+
+fn process_tap_debug_summary(engine: &MacProcessTapEngine) -> Option<String> {
+    let mut summary = [0_i8; 512];
+    let success = unsafe {
+        sm_process_tap_debug_summary(engine.handle.as_ptr(), summary.as_mut_ptr(), summary.len())
+    };
+    if !success {
+        return None;
+    }
+    Some(
+        unsafe { CStr::from_ptr(summary.as_ptr()) }
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
+#[derive(Debug)]
+struct DeviceInfo {
+    sample_rate: u32,
+    channels: usize,
+    name: String,
+}
+
+fn probe_device(output_device_id: Option<&str>) -> Result<DeviceInfo, String> {
+    let device_name = optional_c_string(output_device_id)?;
+    let mut native = NativeDeviceInfo {
+        sample_rate: 0.0,
+        channels: 0,
+        device_id: 0,
+        name: [0; 256],
+    };
+    let mut error = [0_i8; ERROR_BUFFER_SIZE];
+    let success = unsafe {
+        sm_process_tap_probe(
+            device_name
+                .as_ref()
+                .map_or(std::ptr::null(), |name| name.as_ptr()),
+            &mut native,
+            error.as_mut_ptr(),
+            error.len(),
+        )
+    };
+    if !success {
+        return Err(native_error(&error));
+    }
+    if native.channels == 0
+        || native.channels > 32
+        || !native.sample_rate.is_finite()
+        || native.sample_rate < 8_000.0
+        || native.sample_rate > 384_000.0
+    {
+        return Err("Core Audio 输出设备返回了无效格式".to_string());
+    }
+    let name = unsafe { CStr::from_ptr(native.name.as_ptr()) }
+        .to_string_lossy()
+        .into_owned();
+    Ok(DeviceInfo {
+        sample_rate: native.sample_rate.round() as u32,
+        channels: native.channels as usize,
+        name,
+    })
+}
+
+fn optional_c_string(value: Option<&str>) -> Result<Option<CString>, String> {
+    value
+        .map(|value| {
+            CString::new(value).map_err(|_| "Core Audio 输出设备名称包含无效字符".to_string())
+        })
+        .transpose()
+}
+
+fn native_error(buffer: &[c_char]) -> String {
+    let message = unsafe { CStr::from_ptr(buffer.as_ptr()) }
+        .to_string_lossy()
+        .trim()
+        .to_string();
+    if message.is_empty() {
+        "Core Audio Process Tap 启动失败".to_string()
+    } else if message.contains("permission") || message.contains("'perm'") {
+        "macOS 未授予系统音频录制权限，请在“隐私与安全性 > 屏幕与系统音频录制”中允许调音专家"
+            .to_string()
+    } else {
+        format!("Core Audio Process Tap: {message}")
+    }
+}
+
+unsafe extern "C" fn process_audio_callback(
+    context: *mut c_void,
+    input: *const f32,
+    output: *mut f32,
+    frames: u32,
+    channels: u32,
+) {
+    if context.is_null() || input.is_null() || output.is_null() {
+        return;
+    }
+    let sample_count = frames as usize * channels as usize;
+    let input = unsafe { std::slice::from_raw_parts(input, sample_count) };
+    let output = unsafe { std::slice::from_raw_parts_mut(output, sample_count) };
+    let processor = unsafe { &mut *context.cast::<RealtimeProcessor>() };
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        processor.process_interleaved(input, output, channels as usize);
+    }))
+    .is_err()
+    {
+        output.copy_from_slice(input);
+    }
+}
+
+struct RealtimeProcessor {
+    enabled: AtomicBool,
+    input_peak_bits: AtomicU32,
+    preamp_gain: f32,
+    channels: Vec<ChannelProcessor>,
+}
+
+impl RealtimeProcessor {
+    fn new(profile: &EqProfile, sample_rate: u32, channel_count: usize) -> Result<Self, String> {
+        if !profile.preamp_db.is_finite() || !(-60.0..=0.0).contains(&profile.preamp_db) {
+            return Err("macOS 实时校正预衰减必须在 -60 至 0 dB 之间".to_string());
+        }
+        if profile
+            .delay_channels_ms
+            .iter()
+            .any(|delay| !delay.is_finite() || !(0.0..=100.0).contains(delay))
+        {
+            return Err("逐声道延迟必须在 0 至 100 ms 之间".to_string());
+        }
+        let mut channels = Vec::with_capacity(channel_count);
+        for channel in 0..channel_count {
+            let filters = profile
+                .peq_channels
+                .get(channel)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let fir = profile.fir_channels.get(channel);
+            let delay_ms = profile
+                .delay_channels_ms
+                .get(channel)
+                .copied()
+                .unwrap_or(0.0);
+            channels.push(ChannelProcessor::new(filters, fir, delay_ms, sample_rate)?);
+        }
+        Ok(Self {
+            enabled: AtomicBool::new(true),
+            input_peak_bits: AtomicU32::new(0.0_f32.to_bits()),
+            preamp_gain: 10.0_f32.powf(profile.preamp_db / 20.0),
+            channels,
+        })
+    }
+
+    fn process_interleaved(&mut self, input: &[f32], output: &mut [f32], channel_count: usize) {
+        if channel_count != self.channels.len() || input.len() != output.len() {
+            output.copy_from_slice(input);
+            return;
+        }
+        let enabled = self.enabled.load(Ordering::Acquire);
+        let mut input_peak = 0.0_f32;
+        for (input_frame, output_frame) in input
+            .chunks_exact(channel_count)
+            .zip(output.chunks_exact_mut(channel_count))
+        {
+            for channel in 0..channel_count {
+                let sample = if input_frame[channel].is_finite() {
+                    input_peak = input_peak.max(input_frame[channel].abs());
+                    input_frame[channel] * self.preamp_gain
+                } else {
+                    0.0
+                };
+                let corrected = self.channels[channel].process(sample);
+                output_frame[channel] = if enabled { corrected } else { sample }.clamp(-1.0, 1.0);
+            }
+        }
+        self.input_peak_bits
+            .fetch_max(input_peak.to_bits(), Ordering::Relaxed);
+    }
+}
+
+struct ChannelProcessor {
+    filters: Vec<BiquadState>,
+    fir: Option<PartitionedConvolver>,
+    delay: DelayLine,
+}
+
+impl ChannelProcessor {
+    fn new(
+        filters: &[BiquadFilter],
+        fir: Option<&MixedPhaseFir>,
+        delay_ms: f32,
+        sample_rate: u32,
+    ) -> Result<Self, String> {
+        let filters = filters
+            .iter()
+            .map(|filter| BiquadState::new(filter, sample_rate))
+            .collect::<Result<Vec<_>, _>>()?;
+        let fir = fir
+            .filter(|fir| !fir.taps.is_empty())
+            .map(|fir| {
+                let taps = resample_fir_taps(fir, sample_rate);
+                PartitionedConvolver::new(&taps, FIR_BLOCK_SIZE)
+            })
+            .transpose()?;
+        let delay_samples = (delay_ms * sample_rate as f32 / 1000.0).round().max(0.0) as usize;
+        Ok(Self {
+            filters,
+            fir,
+            delay: DelayLine::new(delay_samples),
+        })
+    }
+
+    fn process(&mut self, mut sample: f32) -> f32 {
+        for filter in &mut self.filters {
+            sample = filter.process(sample);
+        }
+        if let Some(fir) = &mut self.fir {
+            sample = fir.process(sample);
+        }
+        self.delay.process(sample)
+    }
+}
+
+struct BiquadState {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1: f32,
+    z2: f32,
+}
+
+impl BiquadState {
+    fn new(filter: &BiquadFilter, sample_rate: u32) -> Result<Self, String> {
+        if sample_rate == 0
+            || !filter.frequency_hz.is_finite()
+            || !filter.gain_db.is_finite()
+            || !filter.q.is_finite()
+            || filter.frequency_hz <= 0.0
+            || filter.frequency_hz >= sample_rate as f32 * 0.49
+            || !(-24.0..=12.0).contains(&filter.gain_db)
+            || !(0.1..=20.0).contains(&filter.q)
+        {
+            return Err("macOS 实时校正包含无效 Biquad 参数".to_string());
+        }
+        let amplitude = 10.0_f32.powf(filter.gain_db / 40.0);
+        let omega = std::f32::consts::TAU * filter.frequency_hz / sample_rate as f32;
+        let sin = omega.sin();
+        let cos = omega.cos();
+        let alpha = sin / (2.0 * filter.q);
+        let (b0, b1, b2, a0, a1, a2) = match filter.filter_type {
+            FilterType::Peak => (
+                1.0 + alpha * amplitude,
+                -2.0 * cos,
+                1.0 - alpha * amplitude,
+                1.0 + alpha / amplitude,
+                -2.0 * cos,
+                1.0 - alpha / amplitude,
+            ),
+            FilterType::LowShelf => {
+                let root = amplitude.sqrt();
+                let beta = 2.0 * root * alpha;
+                (
+                    amplitude * ((amplitude + 1.0) - (amplitude - 1.0) * cos + beta),
+                    2.0 * amplitude * ((amplitude - 1.0) - (amplitude + 1.0) * cos),
+                    amplitude * ((amplitude + 1.0) - (amplitude - 1.0) * cos - beta),
+                    (amplitude + 1.0) + (amplitude - 1.0) * cos + beta,
+                    -2.0 * ((amplitude - 1.0) + (amplitude + 1.0) * cos),
+                    (amplitude + 1.0) + (amplitude - 1.0) * cos - beta,
+                )
+            }
+            FilterType::HighShelf => {
+                let root = amplitude.sqrt();
+                let beta = 2.0 * root * alpha;
+                (
+                    amplitude * ((amplitude + 1.0) + (amplitude - 1.0) * cos + beta),
+                    -2.0 * amplitude * ((amplitude - 1.0) + (amplitude + 1.0) * cos),
+                    amplitude * ((amplitude + 1.0) + (amplitude - 1.0) * cos - beta),
+                    (amplitude + 1.0) - (amplitude - 1.0) * cos + beta,
+                    2.0 * ((amplitude - 1.0) - (amplitude + 1.0) * cos),
+                    (amplitude + 1.0) - (amplitude - 1.0) * cos - beta,
+                )
+            }
+        };
+        Ok(Self {
+            b0: b0 / a0,
+            b1: b1 / a0,
+            b2: b2 / a0,
+            a1: a1 / a0,
+            a2: a2 / a0,
+            z1: 0.0,
+            z2: 0.0,
+        })
+    }
+
+    fn process(&mut self, sample: f32) -> f32 {
+        let output = self.b0 * sample + self.z1;
+        self.z1 = self.b1 * sample - self.a1 * output + self.z2;
+        self.z2 = self.b2 * sample - self.a2 * output;
+        output
+    }
+}
+
+struct DelayLine {
+    samples: Vec<f32>,
+    index: usize,
+}
+
+impl DelayLine {
+    fn new(delay_samples: usize) -> Self {
+        Self {
+            samples: vec![0.0; delay_samples],
+            index: 0,
+        }
+    }
+
+    fn process(&mut self, sample: f32) -> f32 {
+        if self.samples.is_empty() {
+            return sample;
+        }
+        let output = self.samples[self.index];
+        self.samples[self.index] = sample;
+        self.index = (self.index + 1) % self.samples.len();
+        output
+    }
+}
+
+struct PartitionedConvolver {
+    block_size: usize,
+    fft_size: usize,
+    forward: Arc<dyn Fft<f32>>,
+    inverse: Arc<dyn Fft<f32>>,
+    filter_partitions: Vec<Vec<Complex32>>,
+    input_history: Vec<Vec<Complex32>>,
+    history_index: usize,
+    input_block: Vec<f32>,
+    input_index: usize,
+    output_block: Vec<f32>,
+    output_index: usize,
+    overlap: Vec<f32>,
+    accumulator: Vec<Complex32>,
+    scratch: Vec<Complex32>,
+}
+
+impl PartitionedConvolver {
+    fn new(taps: &[f32], block_size: usize) -> Result<Self, String> {
+        if taps.is_empty() || block_size == 0 || !block_size.is_power_of_two() {
+            return Err("macOS FIR 分区参数无效".to_string());
+        }
+        if taps.iter().any(|tap| !tap.is_finite()) {
+            return Err("macOS FIR 包含非有限值".to_string());
+        }
+        let fft_size = block_size * 2;
+        let partition_count = taps.len().div_ceil(block_size);
+        let mut planner = FftPlanner::<f32>::new();
+        let forward = planner.plan_fft_forward(fft_size);
+        let inverse = planner.plan_fft_inverse(fft_size);
+        let scratch_len = forward
+            .get_inplace_scratch_len()
+            .max(inverse.get_inplace_scratch_len());
+        let mut scratch = vec![Complex32::ZERO; scratch_len];
+        let mut filter_partitions = Vec::with_capacity(partition_count);
+        for partition in 0..partition_count {
+            let mut spectrum = vec![Complex32::ZERO; fft_size];
+            let start = partition * block_size;
+            let end = (start + block_size).min(taps.len());
+            for (target, tap) in spectrum.iter_mut().zip(&taps[start..end]) {
+                target.re = *tap;
+            }
+            forward.process_with_scratch(&mut spectrum, &mut scratch);
+            filter_partitions.push(spectrum);
+        }
+        Ok(Self {
+            block_size,
+            fft_size,
+            forward,
+            inverse,
+            filter_partitions,
+            input_history: vec![vec![Complex32::ZERO; fft_size]; partition_count],
+            history_index: 0,
+            input_block: vec![0.0; block_size],
+            input_index: 0,
+            output_block: vec![0.0; block_size],
+            output_index: 0,
+            overlap: vec![0.0; block_size],
+            accumulator: vec![Complex32::ZERO; fft_size],
+            scratch,
+        })
+    }
+
+    fn process(&mut self, sample: f32) -> f32 {
+        let output = self.output_block[self.output_index];
+        self.output_index += 1;
+        self.input_block[self.input_index] = sample;
+        self.input_index += 1;
+        if self.input_index == self.block_size {
+            self.process_block();
+        }
+        output
+    }
+
+    fn process_block(&mut self) {
+        let input_spectrum = &mut self.input_history[self.history_index];
+        input_spectrum.fill(Complex32::ZERO);
+        for (target, sample) in input_spectrum.iter_mut().zip(&self.input_block) {
+            target.re = *sample;
+        }
+        self.forward
+            .process_with_scratch(input_spectrum, &mut self.scratch);
+        self.accumulator.fill(Complex32::ZERO);
+        let partition_count = self.filter_partitions.len();
+        for partition in 0..partition_count {
+            let history = (self.history_index + partition_count - partition) % partition_count;
+            for index in 0..self.fft_size {
+                self.accumulator[index] +=
+                    self.input_history[history][index] * self.filter_partitions[partition][index];
+            }
+        }
+        self.inverse
+            .process_with_scratch(&mut self.accumulator, &mut self.scratch);
+        let scale = 1.0 / self.fft_size as f32;
+        for index in 0..self.block_size {
+            self.output_block[index] = self.accumulator[index].re * scale + self.overlap[index];
+            self.overlap[index] = self.accumulator[index + self.block_size].re * scale;
+        }
+        self.history_index = (self.history_index + 1) % partition_count;
+        self.input_block.fill(0.0);
+        self.input_index = 0;
+        self.output_index = 0;
+    }
+}
+
+fn resample_fir_taps(fir: &MixedPhaseFir, target_sample_rate: u32) -> Vec<f32> {
+    if fir.sample_rate == 0 || fir.sample_rate == target_sample_rate || fir.taps.len() < 2 {
+        return fir.taps.clone();
+    }
+    let output_len = (fir.taps.len() as f64 * target_sample_rate as f64 / fir.sample_rate as f64)
+        .round()
+        .max(1.0) as usize;
+    (0..output_len)
+        .map(|index| {
+            let position = index as f64 * fir.sample_rate as f64 / target_sample_rate as f64;
+            let lower = position.floor() as usize;
+            let upper = (lower + 1).min(fir.taps.len() - 1);
+            let fraction = (position - lower as f64) as f32;
+            fir.taps[lower] * (1.0 - fraction) + fir.taps[upper] * fraction
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partitioned_convolver_reproduces_fir_after_one_block_latency_bits_ut() {
+        let taps = [0.5_f32, 0.25, -0.125];
+        let mut convolver = PartitionedConvolver::new(&taps, 8).unwrap();
+        let mut output = Vec::new();
+        for index in 0..24 {
+            output.push(convolver.process(if index == 0 { 1.0 } else { 0.0 }));
+        }
+        assert!(output[..8].iter().all(|sample| sample.abs() < 1e-6));
+        for (actual, expected) in output[8..11].iter().zip(taps) {
+            assert!((actual - expected).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn realtime_bypass_keeps_preamp_and_correction_state_bits_ut() {
+        let profile = EqProfile {
+            name: "test".to_string(),
+            output_device_id: None,
+            preamp_db: -6.0,
+            peq_channels: vec![Vec::new(), Vec::new()],
+            fir_channels: Vec::new(),
+            channel_names: vec!["L".to_string(), "R".to_string()],
+            delay_channels_ms: vec![0.0, 0.0],
+            upmix_config: None,
+        };
+        let mut processor = RealtimeProcessor::new(&profile, 48_000, 2).unwrap();
+        processor.enabled.store(false, Ordering::Release);
+        let mut output = [0.0; 4];
+        processor.process_interleaved(&[1.0, -1.0, 0.5, -0.5], &mut output, 2);
+        let expected = 10.0_f32.powf(-6.0 / 20.0);
+        assert!((output[0] - expected).abs() < 1e-6);
+        assert!((output[1] + expected).abs() < 1e-6);
+    }
+
+    #[test]
+    fn native_bridge_probes_current_core_audio_output_bits_ut() {
+        let device = probe_device(None).expect("default Core Audio output should be available");
+        assert!(device.sample_rate >= 8_000);
+        assert!(device.channels >= 1);
+        assert!(!device.name.is_empty());
+    }
+}

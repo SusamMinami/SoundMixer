@@ -14,6 +14,12 @@ interface Env {
   ALIPAY_PRIVATE_KEY?: string
   ALIPAY_PUBLIC_KEY?: string
   ALIPAY_NOTIFY_URL?: string
+  SOCIAL_CALLBACK_BASE_URL?: string
+  WECHAT_LOGIN_APPID?: string
+  WECHAT_LOGIN_SECRET?: string
+  ALIPAY_LOGIN_APP_ID?: string
+  ALIPAY_LOGIN_PRIVATE_KEY?: string
+  ALIPAY_LOGIN_PUBLIC_KEY?: string
 }
 
 type Plan = 'free' | 'pro'
@@ -27,6 +33,7 @@ interface UserRow {
   email: string
   password_hash: string
   password_salt: string
+  display_name: string | null
   plan: Plan
 }
 
@@ -51,6 +58,27 @@ interface CreateOrderBody {
   product_id?: string
 }
 
+interface SocialStartBody {
+  provider?: Provider
+  client?: string
+}
+
+interface SocialPollBody {
+  login_id?: string
+  poll_secret?: string
+}
+
+interface SocialLoginRow {
+  id: string
+  provider: Provider
+  state_hash: string
+  poll_secret_hash: string
+  status: 'pending' | 'approved' | 'consumed' | 'failed' | 'expired'
+  user_id: string | null
+  error_message: string | null
+  expires_at: number
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors() })
@@ -61,6 +89,20 @@ export default {
       }
       if (request.method === 'POST' && url.pathname === '/v1/auth/login') {
         return json(await login(request, env))
+      }
+      if (request.method === 'POST' && url.pathname === '/v1/auth/social/start') {
+        return json(await startSocialLogin(request, env), 201)
+      }
+      if (request.method === 'POST' && url.pathname === '/v1/auth/social/status') {
+        return json(await pollSocialLogin(request, env))
+      }
+      const socialCallback = url.pathname.match(/^\/v1\/auth\/social\/callback\/(wechat|alipay)$/)
+      if (request.method === 'GET' && socialCallback) {
+        return await completeSocialLogin(
+          socialCallback[1] as Provider,
+          url,
+          env,
+        )
       }
       if (request.method === 'POST' && url.pathname === '/v1/payments/orders') {
         const user = await requireUser(request, env)
@@ -100,7 +142,7 @@ async function register(request: Request, env: Env) {
 async function login(request: Request, env: Env) {
   const { email, password } = validateCredentials(await request.json<Credentials>())
   const user = await env.DB.prepare(`
-    SELECT id, email, password_hash, password_salt, plan FROM users WHERE email = ?
+    SELECT id, email, password_hash, password_salt, display_name, plan FROM users WHERE email = ?
   `).bind(email).first<UserRow>()
   if (!user || !timingSafeEqual(await passwordHash(password, user.password_salt), user.password_hash)) {
     throw new ApiError(401, '邮箱或密码错误')
@@ -108,9 +150,290 @@ async function login(request: Request, env: Env) {
   return issueSessionAndLicense(env, user)
 }
 
+async function startSocialLogin(request: Request, env: Env) {
+  const body = await request.json<SocialStartBody>()
+  if (body.client !== 'desktop') throw new ApiError(400, '第三方登录客户端无效')
+  if (body.provider !== 'wechat' && body.provider !== 'alipay') {
+    throw new ApiError(400, '第三方登录方式无效')
+  }
+  const callbackBase = requireHttpsBaseUrl(env.SOCIAL_CALLBACK_BASE_URL)
+  if (body.provider === 'wechat') {
+    requireValues(env, ['WECHAT_LOGIN_APPID', 'WECHAT_LOGIN_SECRET'])
+  } else {
+    requireValues(env, [
+      'ALIPAY_LOGIN_APP_ID',
+      'ALIPAY_LOGIN_PRIVATE_KEY',
+      'ALIPAY_LOGIN_PUBLIC_KEY',
+    ])
+  }
+  const id = crypto.randomUUID()
+  const state = randomBase64Url(24)
+  const pollSecret = randomBase64Url(32)
+  const now = nowUnix()
+  const expiresAt = now + 10 * 60
+  await env.DB.prepare(`
+    INSERT INTO social_login_requests
+      (id, provider, state_hash, poll_secret_hash, status, expires_at, created_at)
+    VALUES (?, ?, ?, ?, 'pending', ?, ?)
+  `).bind(
+    id,
+    body.provider,
+    await sha256(state),
+    await sha256(pollSecret),
+    expiresAt,
+    now,
+  ).run()
+  const callback = `${callbackBase}/v1/auth/social/callback/${body.provider}`
+  const authorizationUrl = body.provider === 'wechat'
+    ? wechatAuthorizationUrl(env, callback, state)
+    : alipayAuthorizationUrl(env, callback, state)
+  return {
+    login_id: id,
+    provider: body.provider,
+    authorization_url: authorizationUrl,
+    poll_secret: pollSecret,
+    expires_at: expiresAt,
+    poll_interval_seconds: 2,
+  }
+}
+
+async function pollSocialLogin(request: Request, env: Env) {
+  const body = await request.json<SocialPollBody>()
+  const loginId = String(body.login_id || '')
+  const pollSecret = String(body.poll_secret || '')
+  if (!isUuid(loginId) || pollSecret.length < 32) {
+    throw new ApiError(400, '第三方登录轮询参数无效')
+  }
+  const row = await env.DB.prepare(`
+    SELECT id, provider, state_hash, poll_secret_hash, status, user_id, error_message, expires_at
+    FROM social_login_requests WHERE id = ?
+  `).bind(loginId).first<SocialLoginRow>()
+  if (!row || !timingSafeEqual(await sha256(pollSecret), row.poll_secret_hash)) {
+    throw new ApiError(404, '第三方登录请求不存在')
+  }
+  if (row.status === 'pending' && nowUnix() >= row.expires_at) {
+    await env.DB.prepare(`
+      UPDATE social_login_requests SET status = 'expired' WHERE id = ? AND status = 'pending'
+    `).bind(row.id).run()
+    return { status: 'expired', message: '登录二维码已过期，请重新生成' }
+  }
+  if (row.status === 'pending') return { status: 'pending' }
+  if (row.status === 'failed') {
+    return { status: 'failed', message: row.error_message || '第三方授权失败' }
+  }
+  if (row.status === 'expired') {
+    return { status: 'expired', message: '登录二维码已过期，请重新生成' }
+  }
+  if (row.status === 'consumed') throw new ApiError(409, '登录结果已经领取')
+  if (!row.user_id) throw new ApiError(500, '第三方登录缺少账户')
+
+  const claimed = await env.DB.prepare(`
+    UPDATE social_login_requests
+    SET status = 'consumed', completed_at = ?
+    WHERE id = ? AND status = 'approved'
+  `).bind(nowUnix(), row.id).run()
+  if (!claimed.meta.changes) throw new ApiError(409, '登录结果已经领取')
+  const user = await env.DB.prepare(`
+    SELECT id, email, password_hash, password_salt, display_name, plan
+    FROM users WHERE id = ?
+  `).bind(row.user_id).first<UserRow>()
+  if (!user) throw new ApiError(404, '第三方登录账户不存在')
+  return {
+    status: 'complete',
+    ...await issueSessionAndLicense(env, user),
+  }
+}
+
+async function completeSocialLogin(provider: Provider, url: URL, env: Env): Promise<Response> {
+  const state = url.searchParams.get('state') || ''
+  const code = provider === 'wechat'
+    ? url.searchParams.get('code') || ''
+    : url.searchParams.get('auth_code') || ''
+  const stateHash = state ? await sha256(state) : ''
+  const row = stateHash
+    ? await env.DB.prepare(`
+        SELECT id, provider, state_hash, poll_secret_hash, status, user_id, error_message, expires_at
+        FROM social_login_requests WHERE state_hash = ? AND provider = ?
+      `).bind(stateHash, provider).first<SocialLoginRow>()
+    : null
+  if (!row || row.status !== 'pending' || nowUnix() >= row.expires_at) {
+    return socialCallbackPage(false, '登录请求无效或已经过期')
+  }
+  if (!code) {
+    await failSocialLogin(env, row.id, '用户取消或第三方未返回授权码')
+    return socialCallbackPage(false, '授权未完成，请返回桌面端重试')
+  }
+  try {
+    const identity = provider === 'wechat'
+      ? await exchangeWechatIdentity(env, code)
+      : await exchangeAlipayIdentity(env, code)
+    const user = await findOrCreateSocialUser(env, provider, identity.subject, identity.displayName)
+    await env.DB.prepare(`
+      UPDATE social_login_requests
+      SET status = 'approved', user_id = ?, completed_at = ?
+      WHERE id = ? AND status = 'pending'
+    `).bind(user.id, nowUnix(), row.id).run()
+    return socialCallbackPage(true, '授权成功，可以关闭此页面并返回调音专家')
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    await failSocialLogin(env, row.id, message)
+    return socialCallbackPage(false, '第三方授权验证失败，请返回桌面端重试')
+  }
+}
+
+async function failSocialLogin(env: Env, id: string, message: string) {
+  await env.DB.prepare(`
+    UPDATE social_login_requests
+    SET status = 'failed', error_message = ?, completed_at = ?
+    WHERE id = ? AND status = 'pending'
+  `).bind(message.slice(0, 500), nowUnix(), id).run()
+}
+
+function wechatAuthorizationUrl(env: Env, callback: string, state: string): string {
+  const params = new URLSearchParams({
+    appid: env.WECHAT_LOGIN_APPID!,
+    redirect_uri: callback,
+    response_type: 'code',
+    scope: 'snsapi_login',
+    state,
+  })
+  return `https://open.weixin.qq.com/connect/qrconnect?${params}#wechat_redirect`
+}
+
+function alipayAuthorizationUrl(env: Env, callback: string, state: string): string {
+  const params = new URLSearchParams({
+    app_id: env.ALIPAY_LOGIN_APP_ID!,
+    scope: 'auth_user',
+    redirect_uri: callback,
+    state,
+  })
+  return `https://openauth.alipay.com/oauth2/publicAppAuthorize.htm?${params}`
+}
+
+async function exchangeWechatIdentity(env: Env, code: string) {
+  const tokenUrl = new URL('https://api.weixin.qq.com/sns/oauth2/access_token')
+  tokenUrl.search = new URLSearchParams({
+    appid: env.WECHAT_LOGIN_APPID!,
+    secret: env.WECHAT_LOGIN_SECRET!,
+    code,
+    grant_type: 'authorization_code',
+  }).toString()
+  const tokenResponse = await fetch(tokenUrl)
+  const token = await tokenResponse.json<{
+    access_token?: string
+    openid?: string
+    unionid?: string
+    errcode?: number
+    errmsg?: string
+  }>()
+  if (!tokenResponse.ok || !token.access_token || !token.openid) {
+    throw new ApiError(502, token.errmsg || '微信登录未返回有效身份')
+  }
+  const userUrl = new URL('https://api.weixin.qq.com/sns/userinfo')
+  userUrl.search = new URLSearchParams({
+    access_token: token.access_token,
+    openid: token.openid,
+    lang: 'zh_CN',
+  }).toString()
+  const userResponse = await fetch(userUrl)
+  const profile = await userResponse.json<{
+    nickname?: string
+    unionid?: string
+    errcode?: number
+    errmsg?: string
+  }>()
+  if (!userResponse.ok || profile.errcode) {
+    throw new ApiError(502, profile.errmsg || '无法读取微信用户信息')
+  }
+  return {
+    subject: profile.unionid || token.unionid || token.openid,
+    displayName: cleanDisplayName(profile.nickname, '微信用户'),
+  }
+}
+
+async function exchangeAlipayIdentity(env: Env, code: string) {
+  const params = alipayApiParams(
+    env.ALIPAY_LOGIN_APP_ID!,
+    'alipay.system.oauth.token',
+    {
+      grant_type: 'authorization_code',
+      code,
+    },
+  )
+  const response = await fetch('https://openapi.alipay.com/gateway.do', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+    body: await signParams(env.ALIPAY_LOGIN_PRIVATE_KEY!, params),
+  })
+  const responseBody = await response.text()
+  await verifyAlipayResponseWithKey(
+    env.ALIPAY_LOGIN_PUBLIC_KEY!,
+    responseBody,
+    'alipay_system_oauth_token_response',
+  )
+  const data = JSON.parse(responseBody) as {
+    alipay_system_oauth_token_response?: {
+      code?: string
+      msg?: string
+      user_id?: string
+    }
+  }
+  const result = data.alipay_system_oauth_token_response
+  if (result?.code !== '10000' || !result.user_id) {
+    throw new ApiError(502, result?.msg || '支付宝登录未返回有效身份')
+  }
+  return {
+    subject: result.user_id,
+    displayName: '支付宝用户',
+  }
+}
+
+async function findOrCreateSocialUser(
+  env: Env,
+  provider: Provider,
+  subject: string,
+  displayName: string,
+): Promise<UserRow> {
+  const existing = await env.DB.prepare(`
+    SELECT users.id, users.email, users.password_hash, users.password_salt,
+           users.display_name, users.plan
+    FROM social_identities
+    JOIN users ON users.id = social_identities.user_id
+    WHERE social_identities.provider = ? AND social_identities.provider_subject = ?
+  `).bind(provider, subject).first<UserRow>()
+  if (existing) return existing
+
+  const now = nowUnix()
+  const id = crypto.randomUUID()
+  const subjectHash = await sha256(`${provider}.${subject}`)
+  const email = `${provider}.${subjectHash.slice(0, 32)}@social.tuning-expert.invalid`
+  const salt = randomBase64Url(16)
+  const passwordHashValue = await passwordHash(randomBase64Url(32), salt)
+  await env.DB.batch([
+    env.DB.prepare(`
+      INSERT INTO users
+        (id, email, password_hash, password_salt, display_name, plan, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'free', ?, ?)
+    `).bind(id, email, passwordHashValue, salt, displayName, now, now),
+    env.DB.prepare(`
+      INSERT INTO social_identities
+        (provider, provider_subject, user_id, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).bind(provider, subject, id, now, now),
+  ])
+  return {
+    id,
+    email,
+    password_hash: passwordHashValue,
+    password_salt: salt,
+    display_name: displayName,
+    plan: 'free',
+  }
+}
+
 async function issueSessionAndLicense(
   env: Env,
-  user: Pick<UserRow, 'id' | 'email' | 'plan'>,
+  user: Pick<UserRow, 'id' | 'email' | 'plan'> & { display_name?: string | null },
 ) {
   const accessToken = randomBase64Url(32)
   const now = nowUnix()
@@ -222,7 +545,7 @@ async function checkOrder(
 
 async function issueLicense(
   env: Env,
-  user: Pick<UserRow, 'id' | 'email' | 'plan'>,
+  user: Pick<UserRow, 'id' | 'email' | 'plan'> & { display_name?: string | null },
 ): Promise<string> {
   const now = nowUnix()
   const offlineDays = parsePositiveInt(env.OFFLINE_LICENSE_DAYS, '离线许可证天数')
@@ -230,7 +553,7 @@ async function issueLicense(
     license_id: crypto.randomUUID(),
     user_id: user.id,
     email: user.email,
-    display_name: null,
+    display_name: user.display_name || null,
     plan: user.plan,
     issued_at: now,
     offline_expires_at: now + offlineDays * 24 * 60 * 60,
@@ -369,27 +692,44 @@ async function queryAlipayOrder(env: Env, order: OrderRow): Promise<OrderStatus>
 }
 
 function alipayParams(env: Env, method: string, bizContent: object): Record<string, string> {
+  return alipayApiParams(env.ALIPAY_APP_ID!, method, {
+    notify_url: env.ALIPAY_NOTIFY_URL || '',
+    biz_content: JSON.stringify(bizContent),
+  })
+}
+
+function alipayApiParams(
+  appId: string,
+  method: string,
+  businessParams: Record<string, string>,
+): Record<string, string> {
   return {
-    app_id: env.ALIPAY_APP_ID!,
+    app_id: appId,
     method,
     format: 'JSON',
     charset: 'utf-8',
     sign_type: 'RSA2',
     timestamp: new Date().toISOString().replace('T', ' ').slice(0, 19),
     version: '1.0',
-    notify_url: env.ALIPAY_NOTIFY_URL || '',
-    biz_content: JSON.stringify(bizContent),
+    ...businessParams,
   }
 }
 
 async function signAlipayParams(env: Env, params: Record<string, string>): Promise<URLSearchParams> {
+  return signParams(env.ALIPAY_PRIVATE_KEY!, params)
+}
+
+async function signParams(
+  privateKey: string,
+  params: Record<string, string>,
+): Promise<URLSearchParams> {
   const content = Object.entries(params)
     .filter(([, value]) => value)
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([key, value]) => `${key}=${value}`)
     .join('&')
   const body = new URLSearchParams(params)
-  body.set('sign', await rsaSign(env.ALIPAY_PRIVATE_KEY!, content, 'SHA-256'))
+  body.set('sign', await rsaSign(privateKey, content, 'SHA-256'))
   return body
 }
 
@@ -426,10 +766,18 @@ async function verifyWechatResponse(env: Env, headers: Headers, body: string): P
 
 async function verifyAlipayResponse(env: Env, body: string, responseKey: string): Promise<void> {
   requireValues(env, ['ALIPAY_PUBLIC_KEY'])
+  return verifyAlipayResponseWithKey(env.ALIPAY_PUBLIC_KEY!, body, responseKey)
+}
+
+async function verifyAlipayResponseWithKey(
+  publicKey: string,
+  body: string,
+  responseKey: string,
+): Promise<void> {
   const parsed = JSON.parse(body) as { sign?: string }
   const content = extractJsonObject(body, responseKey)
   if (!parsed.sign || !content) throw new ApiError(502, '支付宝响应缺少签名')
-  if (!await rsaVerify(env.ALIPAY_PUBLIC_KEY!, content, parsed.sign)) {
+  if (!await rsaVerify(publicKey, content, parsed.sign)) {
     throw new ApiError(502, '支付宝响应签名验证失败')
   }
 }
@@ -515,7 +863,60 @@ async function passwordHash(password: string, salt: string): Promise<string> {
 
 function requireValues(env: Env, names: Array<keyof Env>) {
   const missing = names.filter((name) => !env[name])
-  if (missing.length) throw new ApiError(503, `支付商户配置不完整: ${missing.join(', ')}`)
+  if (missing.length) throw new ApiError(503, `服务配置不完整: ${missing.join(', ')}`)
+}
+
+function requireHttpsBaseUrl(value: string | undefined): string {
+  if (!value) throw new ApiError(503, '服务配置不完整: SOCIAL_CALLBACK_BASE_URL')
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    throw new ApiError(500, 'SOCIAL_CALLBACK_BASE_URL 不是有效 URL')
+  }
+  if (url.protocol !== 'https:' || url.username || url.password) {
+    throw new ApiError(500, '第三方登录回调必须使用无凭据 HTTPS URL')
+  }
+  return url.origin
+}
+
+function isUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+    .test(value)
+}
+
+function cleanDisplayName(value: string | undefined, fallback: string): string {
+  const normalized = String(value || '')
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .trim()
+    .slice(0, 48)
+  return normalized || fallback
+}
+
+function socialCallbackPage(success: boolean, message: string): Response {
+  const color = success ? '#187a31' : '#b42318'
+  const title = success ? '登录授权成功' : '登录授权未完成'
+  const escapedMessage = escapeHtml(message)
+  const body = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><main><strong>${title}</strong><p>${escapedMessage}</p></main><style>body{margin:0;background:#f5f5f7;color:#1d1d1f;font:15px -apple-system,BlinkMacSystemFont,sans-serif}main{width:min(420px,calc(100% - 40px));margin:18vh auto;padding:28px;border:1px solid #ddd;border-radius:16px;background:#fff;text-align:center}strong{color:${color};font-size:22px}p{color:#6e6e73;line-height:1.6}</style>`
+  return new Response(body, {
+    status: success ? 200 : 400,
+    headers: {
+      'content-type': 'text/html;charset=UTF-8',
+      'cache-control': 'no-store',
+      'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+      'x-content-type-options': 'nosniff',
+    },
+  })
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[character]!)
 }
 
 function parsePositiveInt(value: string, name: string): number {

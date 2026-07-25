@@ -2,17 +2,16 @@ import { createApp } from 'vue'
 import { createRouter, createWebHashHistory } from 'vue-router'
 import App from './App.vue'
 import { refreshAuthStatus } from './stores/account'
+import { refreshPlatformCapabilities } from './stores/platform'
+import { restoreMeasurementSession } from './stores/tuning'
 import './style.css'
-
-document.documentElement.dataset.platform = navigator.userAgent.includes('Windows')
-  ? 'windows'
-  : 'macos'
 
 const routes = [
   { path: '/login', component: () => import('./views/Login.vue'), meta: { public: true } },
   { path: '/', component: () => import('./views/Welcome.vue') },
   { path: '/account', component: () => import('./views/Account.vue') },
   { path: '/device', component: () => import('./views/DeviceSelect.vue') },
+  { path: '/channels', component: () => import('./views/ChannelVerification.vue') },
   { path: '/connect', component: () => import('./views/ConnectPhone.vue') },
   { path: '/ambient', component: () => import('./views/AmbientNoise.vue') },
   { path: '/level', component: () => import('./views/LevelCalibration.vue') },
@@ -41,4 +40,19 @@ router.beforeEach(async (to) => {
   return true
 })
 
-createApp(App).use(router).mount('#app')
+async function bootstrap() {
+  try {
+    await refreshPlatformCapabilities()
+  } catch (error) {
+    console.error('Unable to read platform capabilities', error)
+  }
+  try {
+    const auth = await refreshAuthStatus()
+    if (auth.signed_in) await restoreMeasurementSession()
+  } catch (error) {
+    console.error('Unable to restore measurement session', error)
+  }
+  createApp(App).use(router).mount('#app')
+}
+
+void bootstrap()

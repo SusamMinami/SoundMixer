@@ -9,27 +9,43 @@ export function wizardTotalSteps(
   deviceType: DeviceType | null,
   listeningMode: ListeningMode,
 ): number {
-  const baseSteps = listeningMode === 'whole-room' ? 7 : 9
+  const baseSteps = listeningMode === 'whole-room' ? 8 : 10
   return baseSteps + (usesSubwooferSetup(deviceType) ? 1 : 0)
 }
 
-export function subwooferStep(): number {
+export function channelVerificationStep(): number {
+  return 2
+}
+
+export function connectStep(): number {
+  return 3
+}
+
+export function ambientStep(): number {
+  return 4
+}
+
+export function levelStep(): number {
   return 5
 }
 
+export function subwooferStep(): number {
+  return 6
+}
+
 export function placementStep(deviceType: DeviceType | null): number {
-  return 5 + stepOffset(deviceType)
+  return 6 + stepOffset(deviceType)
 }
 
 export function distanceStep(deviceType: DeviceType | null): number {
-  return 6 + stepOffset(deviceType)
+  return 7 + stepOffset(deviceType)
 }
 
 export function measurementStep(
   deviceType: DeviceType | null,
   listeningMode: ListeningMode,
 ): number {
-  const baseStep = listeningMode === 'whole-room' ? 5 : 7
+  const baseStep = listeningMode === 'whole-room' ? 6 : 8
   return baseStep + stepOffset(deviceType)
 }
 
@@ -37,7 +53,7 @@ export function curveStep(
   deviceType: DeviceType | null,
   listeningMode: ListeningMode,
 ): number {
-  const baseStep = listeningMode === 'whole-room' ? 6 : 8
+  const baseStep = listeningMode === 'whole-room' ? 7 : 9
   return baseStep + stepOffset(deviceType)
 }
 

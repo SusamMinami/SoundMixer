@@ -3,26 +3,42 @@
 mod audio_output;
 mod auth;
 mod calibration;
+mod local_pairing;
+#[cfg(target_os = "macos")]
+mod macos_process_tap;
+mod measurement_store;
 mod microphone;
+mod platform;
 mod profile_store;
 mod system_eq;
 
 use audio_output::{
-    list_output_devices, play_calibration_noise, play_distance_test as play_distance_probe,
-    play_mono_sweep, play_room_scan_noise, play_stereo_sweep, AudioOutputDevice,
+    list_output_devices, play_calibration_noise, play_channel_verification_tone,
+    play_distance_test as play_distance_probe, play_mono_sweep, play_room_scan_noise,
+    play_stereo_sweep, AudioOutputDevice,
 };
-use auth::{AccountPlan, AuthService, AuthStatus, PaymentOrder, PaymentProvider};
+use auth::{
+    AccountPlan, AuthService, AuthStatus, PaymentOrder, PaymentProvider, SocialLoginCheck,
+    SocialLoginStart,
+};
 use calibration::{
     analyze_subwoofer_integration as analyze_subwoofer_response, estimate_subwoofer_crossover,
     CalibrationRequest, CalibrationResult, CalibrationSession, ChannelLayout,
     DistanceCompensationResult, ListeningMode, MeasurementChannel, NoiseProfileSummary,
-    SubwooferIntegrationResult,
+    SubwooferIntegrationResult, VerificationChannelResult,
+};
+use local_pairing::{LocalPairingServer, ServerInfo};
+use measurement_store::{
+    FailedMeasurementInfo, MeasurementSessionContext, MeasurementStore, RawRecordingInfo,
+    RawRecordingKind,
 };
 use microphone::{
     list_input_devices, parse_calibration_file, AudioInputDevice, MicrophoneCalibrationProfile,
 };
+use platform::{current_platform_capabilities, PlatformCapabilities};
 use profile_store::{ProfileStore, SaveProfileRequest, SavedProfile, SavedProfileSummary};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use system_eq::{
@@ -39,7 +55,9 @@ struct AppState {
     calibration: Mutex<Option<CalibrationSession>>,
     correction: Mutex<Option<CalibrationResult>>,
     eq_backend: Box<dyn SystemEqBackend>,
+    measurement_store: MeasurementStore,
     profiles: ProfileStore,
+    local_pairing: Result<LocalPairingServer, String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -47,9 +65,22 @@ struct MeasurementSessionInfo {
     id: String,
     sample_rate: u32,
     sweep_duration_seconds: f32,
-    sweep_samples: Vec<f32>,
     channels: Vec<MeasurementChannel>,
     listening_mode: ListeningMode,
+    raw_directory: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct MeasurementRecoveryInfo {
+    session: MeasurementSessionInfo,
+    context: MeasurementSessionContext,
+    updated_at: u64,
+    measurements: BTreeMap<u32, dsp_core::MeasurementResult>,
+    failed_measurements: Vec<FailedMeasurementInfo>,
+    raw_recordings: Vec<RawRecordingInfo>,
+    raw_directory: String,
+    noise_profile: Option<NoiseProfileSummary>,
+    distance_compensation: Option<DistanceCompensationResult>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -67,42 +98,32 @@ struct DistanceTestInfo {
     repeats: usize,
 }
 
-#[derive(Debug, Clone, Serialize)]
-struct ServerInfo {
-    transport: String,
-    secure_mobile_url: String,
-    local_api_url: String,
+fn measurement_session_info(
+    session: &CalibrationSession,
+    store: &MeasurementStore,
+) -> Result<MeasurementSessionInfo, String> {
+    Ok(MeasurementSessionInfo {
+        id: session.id.clone(),
+        sample_rate: session.sweep.sample_rate,
+        sweep_duration_seconds: session.sweep.duration_seconds,
+        channels: session.channels.clone(),
+        listening_mode: session.listening_mode,
+        raw_directory: store.session_directory_path(&session.id)?,
+    })
 }
 
 #[tauri::command]
-fn get_server_info() -> ServerInfo {
-    let secure_mobile_url = configured_url(
-        "TUNING_EXPERT_MOBILE_URL",
-        option_env!("TUNING_EXPERT_MOBILE_URL"),
-        "https://tuning-expert-mobile.soundmixer-lab.workers.dev",
-    );
-    let local_api_url = configured_url(
-        "TUNING_EXPERT_SIGNALING_URL",
-        option_env!("TUNING_EXPERT_SIGNALING_URL"),
-        &secure_mobile_url,
-    );
-    ServerInfo {
-        transport: "webrtc-datachannel".to_string(),
-        secure_mobile_url,
-        local_api_url,
-    }
+fn get_server_info(state: State<'_, Arc<AppState>>) -> Result<ServerInfo, String> {
+    state
+        .local_pairing
+        .as_ref()
+        .map(LocalPairingServer::info)
+        .map_err(Clone::clone)
 }
 
-fn configured_url(name: &str, compiled: Option<&str>, fallback: &str) -> String {
-    std::env::var(name)
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .or_else(|| {
-            compiled
-                .map(str::to_string)
-                .filter(|value| !value.trim().is_empty())
-        })
-        .unwrap_or_else(|| fallback.to_string())
+#[tauri::command]
+fn get_platform_capabilities() -> PlatformCapabilities {
+    current_platform_capabilities()
 }
 
 #[tauri::command]
@@ -135,6 +156,20 @@ async fn play_level_calibration_signal(
 }
 
 #[tauri::command]
+async fn play_channel_verification_signal(
+    state: State<'_, Arc<AppState>>,
+    channel: usize,
+    device_id: Option<String>,
+) -> Result<(), String> {
+    state.auth.require_authenticated().await?;
+    tokio::task::spawn_blocking(move || {
+        play_channel_verification_tone(channel, device_id.as_deref())
+    })
+    .await
+    .map_err(|error| format!("声道核对播放任务失败: {error}"))?
+}
+
+#[tauri::command]
 async fn play_subwoofer_test_signal(
     state: State<'_, Arc<AppState>>,
     device_id: Option<String>,
@@ -159,13 +194,33 @@ async fn submit_auxiliary_measurement_recording(
     samples: Vec<f32>,
 ) -> Result<dsp_core::MeasurementResult, String> {
     state.auth.require_authenticated().await?;
-    state
-        .calibration
-        .lock()
-        .await
-        .as_ref()
-        .ok_or_else(|| "测量会话不存在".to_string())?
-        .analyze_auxiliary_recording(sample_rate, samples)
+    let guard = state.calibration.lock().await;
+    let session = guard.as_ref().ok_or_else(|| "测量会话不存在".to_string())?;
+    let raw = state.measurement_store.save_raw_recording(
+        &session.id,
+        RawRecordingKind::Auxiliary,
+        None,
+        sample_rate,
+        &samples,
+    )?;
+    match session.analyze_auxiliary_recording(sample_rate, samples) {
+        Ok(result) => {
+            state
+                .measurement_store
+                .record_success(session, &raw.id, None)?;
+            Ok(result)
+        }
+        Err(error) => {
+            state.measurement_store.record_failure(
+                session,
+                Some(&raw.id),
+                RawRecordingKind::Auxiliary,
+                None,
+                &error,
+            )?;
+            Err(error)
+        }
+    }
 }
 
 #[tauri::command]
@@ -212,6 +267,52 @@ async fn register(
 }
 
 #[tauri::command]
+async fn start_social_login(
+    state: State<'_, Arc<AppState>>,
+    provider: PaymentProvider,
+) -> Result<SocialLoginStart, String> {
+    state.auth.start_social_login(provider).await
+}
+
+#[tauri::command]
+async fn check_social_login(
+    state: State<'_, Arc<AppState>>,
+    login_id: String,
+    poll_secret: String,
+) -> Result<SocialLoginCheck, String> {
+    state.auth.check_social_login(&login_id, &poll_secret).await
+}
+
+#[tauri::command]
+fn open_social_login_url(url: String) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(&url).map_err(|_| "第三方登录 URL 无效".to_string())?;
+    if parsed.scheme() != "https"
+        || !matches!(
+            parsed.host_str(),
+            Some("open.weixin.qq.com" | "openauth.alipay.com")
+        )
+    {
+        return Err("第三方登录 URL 不在允许的开放平台域名中".to_string());
+    }
+    #[cfg(target_os = "macos")]
+    let mut command = std::process::Command::new("/usr/bin/open");
+    #[cfg(target_os = "macos")]
+    command.arg(&url);
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut command = std::process::Command::new("rundll32");
+        command.args(["url.dll,FileProtocolHandler", &url]);
+        command
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    return Err("当前平台不支持打开第三方登录页面".to_string());
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("无法打开第三方登录页面: {error}"))
+}
+
+#[tauri::command]
 async fn logout(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     let _ = state.eq_backend.set_enabled(false).await;
     state.auth.logout().await?;
@@ -242,21 +343,72 @@ async fn create_measurement_session(
     channel_layout: ChannelLayout,
     listening_mode: ListeningMode,
     microphone_calibration: Option<MicrophoneCalibrationProfile>,
+    context: MeasurementSessionContext,
 ) -> Result<MeasurementSessionInfo, String> {
-    state.auth.require_authenticated().await?;
-    let (mut session, sweep_samples) = CalibrationSession::new(channel_layout, listening_mode)?;
+    let claims = state.auth.require_authenticated().await?;
+    let (mut session, _) = CalibrationSession::new(channel_layout, listening_mode)?;
     session.set_microphone_calibration(microphone_calibration);
-    let info = MeasurementSessionInfo {
-        id: session.id.clone(),
-        sample_rate: session.sweep.sample_rate,
-        sweep_duration_seconds: session.sweep.duration_seconds,
-        sweep_samples,
-        channels: session.channels.clone(),
-        listening_mode,
-    };
+    state
+        .measurement_store
+        .start(&claims.user_id, context, &session)?;
+    let info = measurement_session_info(&session, &state.measurement_store)?;
     *state.calibration.lock().await = Some(session);
     *state.correction.lock().await = None;
     Ok(info)
+}
+
+#[tauri::command]
+async fn get_measurement_recovery(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<MeasurementRecoveryInfo>, String> {
+    let claims = state.auth.require_authenticated().await?;
+    let Some(loaded) = state.measurement_store.load_latest(&claims.user_id)? else {
+        return Ok(None);
+    };
+    let session_info = measurement_session_info(&loaded.session, &state.measurement_store)?;
+    let measurements = loaded.session.measurements.clone();
+    let noise_profile = loaded.session.noise_profile();
+    let distance_compensation = loaded.session.distance_compensation();
+    let raw_directory = state
+        .measurement_store
+        .session_directory_path(&loaded.session.id)?;
+    *state.calibration.lock().await = Some(loaded.session);
+    *state.correction.lock().await = None;
+    Ok(Some(MeasurementRecoveryInfo {
+        session: session_info,
+        context: loaded.context,
+        updated_at: loaded.updated_at,
+        measurements,
+        failed_measurements: loaded.failed_measurements,
+        raw_recordings: loaded.raw_recordings,
+        raw_directory,
+        noise_profile,
+        distance_compensation,
+    }))
+}
+
+#[tauri::command]
+async fn mark_measurement_failed(
+    state: State<'_, Arc<AppState>>,
+    measurement_key: u32,
+    room_scan: bool,
+    error: String,
+) -> Result<(), String> {
+    state.auth.require_authenticated().await?;
+    let mut guard = state.calibration.lock().await;
+    let session = guard.as_mut().ok_or_else(|| "测量会话不存在".to_string())?;
+    session.remove_measurement(measurement_key);
+    state.measurement_store.record_failure(
+        session,
+        None,
+        if room_scan {
+            RawRecordingKind::RoomScan
+        } else {
+            RawRecordingKind::Measurement
+        },
+        Some(measurement_key),
+        &error,
+    )
 }
 
 #[tauri::command]
@@ -282,13 +434,35 @@ async fn submit_room_scan_recording(
     samples: Vec<f32>,
 ) -> Result<dsp_core::MeasurementResult, String> {
     state.auth.require_authenticated().await?;
-    state
-        .calibration
-        .lock()
-        .await
-        .as_mut()
-        .ok_or_else(|| "测量会话不存在".to_string())?
-        .add_room_scan_recording(channel_index, sample_rate, samples)
+    let mut guard = state.calibration.lock().await;
+    let session = guard.as_mut().ok_or_else(|| "测量会话不存在".to_string())?;
+    let key = channel_index as u32 + 1;
+    let raw = state.measurement_store.save_raw_recording(
+        &session.id,
+        RawRecordingKind::RoomScan,
+        Some(key),
+        sample_rate,
+        &samples,
+    )?;
+    match session.add_room_scan_recording(channel_index, sample_rate, samples) {
+        Ok(result) => {
+            state
+                .measurement_store
+                .record_success(session, &raw.id, Some(key))?;
+            Ok(result)
+        }
+        Err(error) => {
+            session.remove_measurement(key);
+            state.measurement_store.record_failure(
+                session,
+                Some(&raw.id),
+                RawRecordingKind::RoomScan,
+                Some(key),
+                &error,
+            )?;
+            Err(error)
+        }
+    }
 }
 
 #[tauri::command]
@@ -299,10 +473,34 @@ async fn submit_ambient_recording(
 ) -> Result<NoiseProfileSummary, String> {
     state.auth.require_authenticated().await?;
     let mut guard = state.calibration.lock().await;
-    guard
+    let session = guard
         .as_mut()
-        .ok_or_else(|| "请先创建测量会话".to_string())?
-        .set_ambient_recording(sample_rate, samples)
+        .ok_or_else(|| "请先创建测量会话".to_string())?;
+    let raw = state.measurement_store.save_raw_recording(
+        &session.id,
+        RawRecordingKind::Ambient,
+        None,
+        sample_rate,
+        &samples,
+    )?;
+    match session.set_ambient_recording(sample_rate, samples) {
+        Ok(result) => {
+            state
+                .measurement_store
+                .record_success(session, &raw.id, None)?;
+            Ok(result)
+        }
+        Err(error) => {
+            state.measurement_store.record_failure(
+                session,
+                Some(&raw.id),
+                RawRecordingKind::Ambient,
+                None,
+                &error,
+            )?;
+            Err(error)
+        }
+    }
 }
 
 #[tauri::command]
@@ -310,13 +508,12 @@ async fn prepare_distance_test(
     state: State<'_, Arc<AppState>>,
 ) -> Result<DistanceTestInfo, String> {
     state.auth.require_authenticated().await?;
-    let plan = state
-        .calibration
-        .lock()
-        .await
+    let mut guard = state.calibration.lock().await;
+    let session = guard
         .as_mut()
-        .ok_or_else(|| "请先创建测量会话".to_string())?
-        .prepare_distance_test()?;
+        .ok_or_else(|| "请先创建测量会话".to_string())?;
+    let plan = session.prepare_distance_test()?;
+    state.measurement_store.persist_state(session)?;
     Ok(DistanceTestInfo {
         duration_seconds: plan.duration_seconds(),
         channel_count: plan.measured_channels.len(),
@@ -349,13 +546,33 @@ async fn submit_distance_recording(
     samples: Vec<f32>,
 ) -> Result<DistanceCompensationResult, String> {
     state.auth.require_authenticated().await?;
-    state
-        .calibration
-        .lock()
-        .await
-        .as_mut()
-        .ok_or_else(|| "测量会话不存在".to_string())?
-        .add_distance_recording(sample_rate, samples)
+    let mut guard = state.calibration.lock().await;
+    let session = guard.as_mut().ok_or_else(|| "测量会话不存在".to_string())?;
+    let raw = state.measurement_store.save_raw_recording(
+        &session.id,
+        RawRecordingKind::Distance,
+        None,
+        sample_rate,
+        &samples,
+    )?;
+    match session.add_distance_recording(sample_rate, samples) {
+        Ok(result) => {
+            state
+                .measurement_store
+                .record_success(session, &raw.id, None)?;
+            Ok(result)
+        }
+        Err(error) => {
+            state.measurement_store.record_failure(
+                session,
+                Some(&raw.id),
+                RawRecordingKind::Distance,
+                None,
+                &error,
+            )?;
+            Err(error)
+        }
+    }
 }
 
 #[tauri::command]
@@ -388,10 +605,76 @@ async fn submit_measurement_recording(
 ) -> Result<dsp_core::MeasurementResult, String> {
     state.auth.require_authenticated().await?;
     let mut guard = state.calibration.lock().await;
-    guard
-        .as_mut()
-        .ok_or_else(|| "测量会话不存在".to_string())?
-        .add_recording(point, sample_rate, samples)
+    let session = guard.as_mut().ok_or_else(|| "测量会话不存在".to_string())?;
+    let raw = state.measurement_store.save_raw_recording(
+        &session.id,
+        RawRecordingKind::Measurement,
+        Some(point),
+        sample_rate,
+        &samples,
+    )?;
+    match session.add_recording(point, sample_rate, samples) {
+        Ok(result) => {
+            state
+                .measurement_store
+                .record_success(session, &raw.id, Some(point))?;
+            Ok(result)
+        }
+        Err(error) => {
+            session.remove_measurement(point);
+            state.measurement_store.record_failure(
+                session,
+                Some(&raw.id),
+                RawRecordingKind::Measurement,
+                Some(point),
+                &error,
+            )?;
+            Err(error)
+        }
+    }
+}
+
+#[tauri::command]
+async fn submit_verification_recording(
+    state: State<'_, Arc<AppState>>,
+    channel_index: usize,
+    sample_rate: u32,
+    samples: Vec<f32>,
+) -> Result<VerificationChannelResult, String> {
+    state.auth.require_pro().await?;
+    let correction = state
+        .correction
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| "请先生成并应用校正".to_string())?;
+    let guard = state.calibration.lock().await;
+    let session = guard.as_ref().ok_or_else(|| "测量会话不存在".to_string())?;
+    let raw = state.measurement_store.save_raw_recording(
+        &session.id,
+        RawRecordingKind::Verification,
+        Some(channel_index as u32 + 1),
+        sample_rate,
+        &samples,
+    )?;
+    match session.analyze_verification_recording(&correction, channel_index, sample_rate, samples) {
+        Ok(result) => {
+            state
+                .measurement_store
+                .record_success(session, &raw.id, None)?;
+            Ok(result)
+        }
+        Err(error) => {
+            state.measurement_store.record_failure(
+                session,
+                Some(&raw.id),
+                RawRecordingKind::Verification,
+                Some(channel_index as u32 + 1),
+                &error,
+            )?;
+            Err(error)
+        }
+    }
 }
 
 #[tauri::command]
@@ -689,6 +972,58 @@ fn amplitude_to_db(value: f32) -> f32 {
     20.0 * value.max(1e-8).log10()
 }
 
+#[cfg(all(debug_assertions, target_os = "macos"))]
+fn run_macos_process_tap_smoke(state: Arc<AppState>, report_path: PathBuf) {
+    if std::env::var("SOUNDMIXER_RUN_PROCESS_TAP_APP_SMOKE").as_deref() != Ok("1") {
+        return;
+    }
+    let _ = std::fs::remove_file(&report_path);
+    tauri::async_runtime::spawn(async move {
+        let result = async {
+            let devices = list_output_devices()?;
+            let device = devices
+                .iter()
+                .find(|device| device.is_default)
+                .or_else(|| devices.first())
+                .ok_or_else(|| "没有可用于 Process Tap 冒烟的输出设备".to_string())?;
+            let channels = device.channels as usize;
+            let playback = tauri::async_runtime::spawn(async {
+                loop {
+                    let _ = tokio::process::Command::new("/usr/bin/afplay")
+                        .args(["-v", "0.03"])
+                        .arg("/System/Library/Sounds/Glass.aiff")
+                        .status()
+                        .await;
+                }
+            });
+            state
+                .eq_backend
+                .apply(&EqProfile {
+                    name: "Process Tap app smoke".to_string(),
+                    output_device_id: Some(device.id.clone()),
+                    preamp_db: -12.0,
+                    peq_channels: vec![Vec::new(); channels],
+                    fir_channels: Vec::new(),
+                    channel_names: (1..=channels).map(|index| index.to_string()).collect(),
+                    delay_channels_ms: vec![0.0; channels],
+                    upmix_config: None,
+                })
+                .await?;
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            playback.abort();
+            Ok::<_, String>(state.eq_backend.status(Some(&device.id)).await)
+        }
+        .await;
+        let report = match result {
+            Ok(status) => serde_json::json!({ "ok": true, "status": status }),
+            Err(error) => serde_json::json!({ "ok": false, "error": error }),
+        };
+        if let Ok(contents) = serde_json::to_vec_pretty(&report) {
+            let _ = std::fs::write(report_path, contents);
+        }
+    });
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_process::init())
@@ -698,14 +1033,20 @@ fn main() {
             let resource_dir = app.path().resource_dir().ok();
             std::fs::create_dir_all(&app_data)?;
             let profiles = ProfileStore::new(&app_data);
+            let local_pairing =
+                tauri::async_runtime::block_on(LocalPairingServer::start(app_data.clone()));
             let state = Arc::new(AppState {
                 auth: AuthService::new(app_data.join("auth")),
                 calibration: Mutex::new(None),
                 correction: Mutex::new(None),
-                eq_backend: create_system_eq_backend(app_data, resource_dir),
+                eq_backend: create_system_eq_backend(app_data.clone(), resource_dir),
+                measurement_store: MeasurementStore::new(&app_data),
                 profiles,
+                local_pairing,
             });
             app.manage(state.clone());
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            run_macos_process_tap_smoke(state.clone(), app_data.join("process-tap-smoke.json"));
             tauri::async_runtime::spawn(async move {
                 if state.auth.require_pro().await.is_err() {
                     let _ = state.eq_backend.set_enabled(false).await;
@@ -716,10 +1057,12 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_server_info,
+            get_platform_capabilities,
             get_output_devices,
             get_input_devices,
             import_microphone_calibration,
             play_level_calibration_signal,
+            play_channel_verification_signal,
             play_subwoofer_test_signal,
             submit_auxiliary_measurement_recording,
             estimate_subwoofer_crossover_hz,
@@ -727,10 +1070,15 @@ fn main() {
             get_auth_status,
             login,
             register,
+            start_social_login,
+            check_social_login,
+            open_social_login_url,
             logout,
             create_payment_order,
             check_payment_order,
             create_measurement_session,
+            get_measurement_recovery,
+            mark_measurement_failed,
             play_room_scan_signal,
             submit_room_scan_recording,
             submit_ambient_recording,
@@ -739,6 +1087,7 @@ fn main() {
             submit_distance_recording,
             play_measurement_sweep,
             submit_measurement_recording,
+            submit_verification_recording,
             generate_correction,
             get_eq_status,
             apply_correction,

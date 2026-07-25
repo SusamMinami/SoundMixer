@@ -162,6 +162,19 @@ pub fn play_calibration_noise(device_id: Option<&str>) -> Result<(), String> {
     )
 }
 
+pub fn play_channel_verification_tone(
+    channel: usize,
+    device_id: Option<&str>,
+) -> Result<(), String> {
+    const SAMPLE_RATE: u32 = 48_000;
+    play_signal(
+        generate_channel_verification_tone(SAMPLE_RATE),
+        SAMPLE_RATE,
+        OutputRouting::Channel(channel),
+        device_id,
+    )
+}
+
 pub fn play_room_scan_noise(
     duration_seconds: f32,
     channel: usize,
@@ -236,6 +249,14 @@ fn play_signal(
     let output_sample_rate = supported.sample_rate().0;
     let stream_config = supported.config();
     let channels = stream_config.channels as usize;
+    if let OutputRouting::Channel(selected) = routing {
+        if selected >= channels {
+            return Err(format!(
+                "请求播放第 {} 声道，但设备当前只有 {channels} 个声道",
+                selected + 1
+            ));
+        }
+    }
     let source_channels = routing.source_channels();
     if source_channels == 0 || !samples.len().is_multiple_of(source_channels) {
         return Err("测试信号的声道数据无效".to_string());
@@ -410,7 +431,7 @@ where
                     for (channel_index, output_sample) in frame.iter_mut().enumerate() {
                         let value = match routing {
                             OutputRouting::Channel(selected) => {
-                                if channel_index == selected.min(channels.saturating_sub(1)) {
+                                if channel_index == selected {
                                     mono_sample
                                 } else {
                                     0.0
@@ -566,6 +587,30 @@ fn resample_linear(samples: &[f32], source_rate: u32, target_rate: u32) -> Vec<f
         .collect()
 }
 
+fn generate_channel_verification_tone(sample_rate: u32) -> Vec<f32> {
+    const FREQUENCY_HZ: f32 = 660.0;
+    const PULSE_SECONDS: f32 = 0.18;
+    const GAP_SECONDS: f32 = 0.12;
+    const REPEATS: usize = 3;
+    let pulse_frames = (sample_rate as f32 * PULSE_SECONDS).round() as usize;
+    let gap_frames = (sample_rate as f32 * GAP_SECONDS).round() as usize;
+    let fade_frames = (sample_rate as f32 * 0.012).round() as usize;
+    let total_frames = REPEATS * pulse_frames + (REPEATS - 1) * gap_frames;
+    let mut output = vec![0.0; total_frames];
+    for repeat in 0..REPEATS {
+        let start = repeat * (pulse_frames + gap_frames);
+        for frame in 0..pulse_frames {
+            let fade_in = frame.min(fade_frames) as f32 / fade_frames.max(1) as f32;
+            let fade_out = pulse_frames.saturating_sub(frame + 1).min(fade_frames) as f32
+                / fade_frames.max(1) as f32;
+            let phase = std::f32::consts::TAU * FREQUENCY_HZ * frame as f32 / sample_rate as f32;
+            output[start + frame] =
+                phase.sin() * dsp_core::SAFE_MEASUREMENT_PEAK * fade_in.min(fade_out);
+        }
+    }
+    output
+}
+
 fn resample_interleaved_linear(
     samples: &[f32],
     channels: usize,
@@ -623,6 +668,17 @@ mod tests {
         assert!(resampled
             .chunks_exact(2)
             .all(|frame| (frame[0] + frame[1] - 1.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn channel_verification_tone_is_short_faded_and_safe_bits_ut() {
+        let samples = generate_channel_verification_tone(48_000);
+        let peak = samples.iter().copied().map(f32::abs).fold(0.0, f32::max);
+
+        assert_eq!(samples[0], 0.0);
+        assert_eq!(*samples.last().unwrap(), 0.0);
+        assert!(samples.len() < 48_000);
+        assert!(peak <= dsp_core::SAFE_MEASUREMENT_PEAK + 0.001);
     }
 
     #[cfg(target_os = "windows")]

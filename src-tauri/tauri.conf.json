@@ -37,11 +37,9 @@
       "icons/icon.ico",
       "icons/icon.icns"
     ],
-    "resources": [
-      "../mobile-web/**/*"
-    ],
     "macOS": {
-      "minimumSystemVersion": "14.2"
+      "minimumSystemVersion": "14.2",
+      "entitlements": "Entitlements.plist"
     },
     "externalBin": []
   },

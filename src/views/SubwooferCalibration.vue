@@ -22,7 +22,7 @@
         </div>
         <div class="safety-note">
           <strong>保持不变</strong>
-          <span>Windows 音量、音响总音量、手机位置</span>
+          <span>电脑系统音量、音响总音量、手机位置</span>
         </div>
       </section>
 

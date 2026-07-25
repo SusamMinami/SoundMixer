@@ -1,94 +1,82 @@
-# 本地局域网配对
+# 内置局域网配对
 
-当手机无法访问 `workers.dev` 时，可以让 Mac 直接提供手机页面和配对 API。该模式不经过 Cloudflare，手机 PCM 仍通过 WebRTC 点对点传输。
+桌面应用启动时会直接提供手机页面和配对 API，不再需要 Node 服务、构建时固定 IP 或 Cloudflare。offer/answer 留在本机内存中，手机 PCM 通过 WebRTC DataChannel 点对点传输。
 
 ## 网络结构
 
 ```text
-桌面应用
-  -> http://127.0.0.1:8765        本机 offer/answer API
+桌面 WebView
+  -> http://127.0.0.1:<HTTP_PORT>   offer/answer API
 
 手机浏览器
-  -> https://192.168.1.10:8443    HTTPS 页面和 offer/answer API
-  -> WebRTC DataChannel           直接连接桌面应用
+  -> https://<自动检测的局域网 IP>:<HTTPS_PORT>
+  -> 同源 /api/pair/:code
+  -> WebRTC DataChannel             直接连接桌面应用
 ```
 
-手机浏览器的麦克风要求安全上下文，因此不能直接使用普通的 `http://192.168.x.x` 页面。本地服务会生成独立 CA 和服务器证书，文件保存在被 Git 忽略的 `.tooling/local-https/`。
+默认尝试 `8765` 和 `8443`。端口被占用时自动选择空闲端口，二维码和 CA 地址会使用实际端口。应用启动时自动选择 Wi-Fi、以太网、USB 网络或私有桥接接口，忽略常见 VPN 接口。
 
-## 1. 启动本地服务
+## 首次连接
 
-Mac 和手机连接同一个局域网后运行：
+连接页提供两个二维码：
 
-```sh
-npm run local:signaling -- --host 192.168.1.10
-```
+1. “首次使用：安装证书”下载当前电脑持久化的 `SoundMixer Local CA`。
+2. 安装并信任 CA 后，切回配对二维码打开 HTTPS 手机控制台。
 
-当前默认端口：
-
-- `8765`：本机 API、CA 下载和 HTTP 到 HTTPS 跳转。
-- `8443`：手机 HTTPS 页面。
-
-如果 Mac 的局域网 IP 改变，请替换命令中的 IP。使用 USB 网络时也可以直接传入 USB 网络接口的 IPv4 地址。
-
-## 2. 让手机信任本地 CA
-
-先在手机浏览器打开：
+CA 私钥和按当前 IP 签发的服务器证书保存在应用数据目录：
 
 ```text
-http://192.168.1.10:8765/ca.crt
+macOS:
+~/Library/Application Support/com.tuningexpert.desktop/local-pairing/
 ```
+
+私钥权限为 `0600`。局域网 IP 改变时应用会使用同一 CA 签发新服务器证书，无需重新构建应用。
 
 ### iPhone / iPad
 
-1. 允许下载描述文件。
-2. 打开“设置”，进入“已下载描述文件”或“通用 > VPN 与设备管理”。
-3. 安装 `SoundMixer Local Test CA`。
-4. 进入“通用 > 关于本机 > 证书信任设置”。
-5. 为 `SoundMixer Local Test CA` 开启完全信任。
-6. 用 Safari 打开 `https://192.168.1.10:8443`，确认不再出现证书警告。
+1. 扫描 CA 二维码并允许下载描述文件。
+2. 在“设置 > 通用 > VPN 与设备管理”安装证书。
+3. 在“设置 > 通用 > 关于本机 > 证书信任设置”开启完全信任。
+4. 返回应用，切回配对二维码并用 Safari 打开。
 
 ### Android
 
-1. 下载 `ca.crt`。
+1. 扫描 CA 二维码并下载证书。
 2. 在“安全 > 加密与凭据 > 安装证书 > CA 证书”中安装。
-3. 用 Chrome 打开 `https://192.168.1.10:8443`，确认连接受信任。
+3. 返回应用，切回配对二维码并用 Chrome 打开。
 
-不同厂商的菜单名称可能略有区别。安装 CA 只用于开发测试，完成测试后可以从手机中删除。
+## 构建
 
-## 3. 构建本地测试包
+普通测试包已经包含服务和手机页：
 
 ```sh
-npm run build:macos:local-test -- 192.168.1.10
+scripts/build-macos-test.sh
 ```
 
-产物：
+不再存在 `npm run local:signaling` 或 `build:macos:local-test`。IP 改变不需要重新打包。
 
-```text
-src-tauri/target/debug/bundle/macos/调音专家.app
-```
+## 验证
 
-该 debug 包使用本地专业版测试授权，并固定：
-
-```text
-手机页面：https://192.168.1.10:8443
-桌面 API：http://127.0.0.1:8765
-```
-
-IP 改变后需要重新运行本地服务并重新构建测试包。CA 不变，无需重复安装；服务会为新 IP 生成由同一 CA 签发的新服务器证书。
-
-## 4. 验证
+应用运行后先读取回环健康检查：
 
 ```sh
 curl http://127.0.0.1:8765/health
-curl --cacert .tooling/local-https/soundmixer-local-ca.crt https://192.168.1.10:8443/health
 ```
 
-两条命令都应返回 `"ok":true`。然后启动应用、重新生成二维码，并在手机上扫码。
+若默认端口被占用，以连接页显示的地址为准。macOS CA 验证示例：
 
-## 5. 常见问题
+```sh
+curl \
+  --cacert "$HOME/Library/Application Support/com.tuningexpert.desktop/local-pairing/soundmixer-local-ca.crt" \
+  https://<LAN_IP>:<HTTPS_PORT>/health
+```
 
-- 手机打不开 `192.168.1.10`：确认同一局域网、关闭蜂窝网络临时重试，并允许 macOS 防火墙接收入站连接。
-- 页面能打开但不能使用麦克风：CA 尚未完全信任，或仍在访问 HTTP 页面。
-- Mac IP 改变：用新 IP 重启服务并重建测试包。
-- 端口冲突：可为服务器传入 `--http-port` / `--https-port`，同时修改构建时的两个 URL。
-- 测试结束：按 `Ctrl+C` 停止本地服务，并按需删除手机上的测试 CA。
+两端均应返回 `"ok":true`。LAN 上的普通 HTTP `/api/pair/` 会返回 `403`；只有桌面回环 HTTP 和手机 HTTPS 可以访问配对记录。
+
+## 常见问题
+
+- 未显示二维码：确认电脑已连接带私有 IPv4 的 Wi-Fi、以太网或 USB 网络，然后重启应用。
+- 手机打不开地址：确认手机与电脑在同一网络，并允许系统防火墙接收入站连接。
+- 页面能打开但无法使用麦克风：确认 CA 已完全信任，且浏览器地址为 HTTPS。
+- IP 变化：重启应用即可重新检测并签发证书。
+- 端口冲突：应用会自动回退到动态端口，不需要修改构建参数。

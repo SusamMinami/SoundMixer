@@ -1,7 +1,7 @@
 <template>
   <WizardLayout
     title="记录环境噪声"
-    :current-step="3"
+    :current-step="ambientStep()"
     :total-steps="wizardTotalSteps(config.deviceType, config.listeningMode)"
     :can-proceed="canProceed"
     next-text="继续：校准测量音量"
@@ -84,7 +84,7 @@ import { useRouter } from 'vue-router'
 import AudioWaveform from '../components/AudioWaveform.vue'
 import WizardLayout from '../components/WizardLayout.vue'
 import { channelLayoutForDeviceType } from '../models/speakerLayouts'
-import { wizardTotalSteps } from '../models/workflow'
+import { ambientStep, wizardTotalSteps } from '../models/workflow'
 import {
   createMeasurementSession,
   submitAmbientRecording,
@@ -94,9 +94,11 @@ import {
   ambientNoiseProfile,
   calibrationResult,
   config,
+  currentMeasurementContext,
   microphoneLevelCalibration,
   measurementResults,
   measurementSession,
+  setMeasurementSession,
   usbMicrophoneCalibration,
 } from '../stores/tuning'
 
@@ -169,11 +171,12 @@ async function recordAmbient() {
   publishMobileWorkflow()
   try {
     if (!measurementSession.value) {
-      measurementSession.value = await createMeasurementSession(
+      setMeasurementSession(await createMeasurementSession(
         channelLayoutForDeviceType(config.deviceType),
         config.listeningMode,
+        currentMeasurementContext(),
         config.connectionMode === 'usb' ? usbMicrophoneCalibration.value : null,
-      )
+      ))
       measurementResults.value = []
       calibrationResult.value = null
     }
@@ -248,7 +251,7 @@ function publishMobileWorkflow() {
   const warning = profileStatus.value === 'warning'
   measurementPeer.publishWorkflow({
     stage: 'ambient',
-    eyebrow: '步骤 3 · 环境噪声',
+    eyebrow: `步骤 ${ambientStep()} · 环境噪声`,
     title: statusTitle.value,
     instruction: statusMessage.value,
     placementHint: '音响保持静音。手机放在主听音位、麦克风朝上，录制时不要触碰手机。',

@@ -1,10 +1,10 @@
 <template>
   <WizardLayout
     title="连接测量麦克风"
-    :current-step="2"
+    :current-step="connectStep()"
     :total-steps="wizardTotalSteps(config.deviceType, config.listeningMode)"
     :can-proceed="canProceed"
-    next-text="继续：记录环境噪声"
+    :next-text="isResume ? '继续上次测量' : '继续：记录环境噪声'"
     @next="next"
     @back="back"
   >
@@ -29,17 +29,47 @@
             <canvas ref="qrcodeCanvas" width="240" height="240"></canvas>
           </div>
           <div class="pairing-copy">
-            <span class="eyebrow">HTTPS + WebRTC</span>
-            <h3>用手机浏览器扫描</h3>
-            <p>页面通过 HTTPS 获取麦克风权限；音频建立连接后点对点传输，不经过云端。</p>
-            <div class="status" :class="{ connected: phoneConnected, failed: errorMessage }">
+            <span class="eyebrow">{{ showingCaQr ? '首次信任本地 CA' : 'LAN HTTPS + WEBRTC' }}</span>
+            <h3>{{ showingCaQr ? '先扫描并安装证书' : '用手机浏览器扫描' }}</h3>
+            <p>
+              {{
+                showingCaQr
+                  ? '证书只用于本机局域网 HTTPS。安装后需在系统设置中开启完全信任，再返回配对二维码。'
+                  : '页面由电脑内置 HTTPS 服务提供；配对信令和音频都不经过云端。'
+              }}
+            </p>
+            <div
+              v-if="!showingCaQr"
+              class="status"
+              :class="{ connected: phoneConnected, failed: errorMessage }"
+            >
               <span class="status-dot"></span>
               <span>{{ statusText }}</span>
             </div>
-            <code v-if="serverUrl">{{ serverUrl }}</code>
-            <button type="button" class="btn btn-secondary compact" @click="createPairing">
-              重新生成配对码
-            </button>
+            <code v-if="activeQrUrl">{{ activeQrUrl }}</code>
+            <div class="pairing-actions">
+              <button
+                v-if="caDownloadUrl"
+                type="button"
+                class="btn btn-secondary compact"
+                @click="toggleCertificateQr"
+              >
+                {{ showingCaQr ? '返回配对二维码' : '首次使用：安装证书' }}
+              </button>
+              <button
+                v-if="!showingCaQr"
+                type="button"
+                class="btn btn-secondary compact"
+                @click="createPairing"
+              >
+                重新生成配对码
+              </button>
+            </div>
+            <details v-if="caDownloadUrl" class="certificate-guide">
+              <summary>手机证书信任步骤</summary>
+              <p>iPhone：安装描述文件后，在“关于本机 > 证书信任设置”开启完全信任。</p>
+              <p>Android：在“安全 > 安装证书 > CA 证书”中安装。</p>
+            </details>
             <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
           </div>
         </section>
@@ -163,11 +193,11 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import QRCode from 'qrcode'
 import AudioWaveform from '../components/AudioWaveform.vue'
 import WizardLayout from '../components/WizardLayout.vue'
-import { wizardTotalSteps } from '../models/workflow'
+import { connectStep, wizardTotalSteps } from '../models/workflow'
 import {
   getInputDevices,
   getServerInfo,
@@ -177,6 +207,7 @@ import {
 import { measurementPeer } from '../services/webrtc'
 import {
   config,
+  measurementSession,
   phoneConnected,
   serverUrl,
   type ConnectionMode,
@@ -184,11 +215,14 @@ import {
 } from '../stores/tuning'
 
 const router = useRouter()
+const route = useRoute()
 const qrcodeCanvas = ref<HTMLCanvasElement | null>(null)
 const statusText = ref('正在创建安全配对会话')
 const errorMessage = ref('')
 const signalingBase = ref('')
 const mobilePageBase = ref('')
+const caDownloadUrl = ref('')
+const showingCaQr = ref(false)
 const microphoneReady = ref(false)
 const inputDevices = ref<AudioInputDevice[]>([])
 const inputDeviceError = ref('')
@@ -212,6 +246,10 @@ const selectedInputDevice = computed(
 const canProceed = computed(
   () => config.connectionMode === 'web' && phoneConnected.value && microphoneReady.value,
 )
+const activeQrUrl = computed(() => (
+  showingCaQr.value ? caDownloadUrl.value : serverUrl.value
+))
+const isResume = computed(() => route.query.resume === '1' && !!measurementSession.value)
 
 async function createPairing() {
   errorMessage.value = ''
@@ -224,25 +262,37 @@ async function createPairing() {
       const serverInfo = await getServerInfo()
       signalingBase.value = serverInfo.local_api_url
       mobilePageBase.value = serverInfo.secure_mobile_url
+      caDownloadUrl.value = serverInfo.local_ca_url
     }
     const pairing = await measurementPeer.createPairing(
       signalingBase.value,
       mobilePageBase.value,
     )
     serverUrl.value = pairing.url
+    showingCaQr.value = false
     await nextTick()
-    if (qrcodeCanvas.value) {
-      await QRCode.toCanvas(qrcodeCanvas.value, pairing.url, {
-        width: 240,
-        margin: 1,
-        color: { dark: '#1d1d1f', light: '#ffffff' },
-      })
-    }
+    await renderQr(pairing.url)
     statusText.value = '等待手机连接'
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : String(error)
     statusText.value = '无法创建配对'
   }
+}
+
+async function toggleCertificateQr() {
+  if (!caDownloadUrl.value || !serverUrl.value) return
+  showingCaQr.value = !showingCaQr.value
+  await nextTick()
+  await renderQr(activeQrUrl.value)
+}
+
+async function renderQr(value: string) {
+  if (!qrcodeCanvas.value || !value) return
+  await QRCode.toCanvas(qrcodeCanvas.value, value, {
+    width: 240,
+    margin: 1,
+    color: { dark: '#1d1d1f', light: '#ffffff' },
+  })
 }
 
 async function selectMethod(method: ConnectionMode) {
@@ -341,8 +391,8 @@ onUnmounted(() => {
   disposeStatus?.()
 })
 
-const next = () => router.push('/ambient')
-const back = () => router.push('/device')
+const next = () => router.push(isResume.value ? '/measure' : '/ambient')
+const back = () => router.push('/channels')
 const formatSampleRate = (sampleRate: number) => (
   sampleRate % 1000 === 0
     ? `${sampleRate / 1000} kHz`
@@ -408,6 +458,10 @@ p { max-width: 100%; color: #6e6e73; line-height: 1.55; overflow-wrap: anywhere;
 .status.failed, .error { color: #b42318; }
 code { display: block; width: 100%; padding: 9px 10px; border-radius: 8px; background: #f5f5f7; color: #6e6e73; font-size: 11px; line-height: 1.45; overflow-wrap: anywhere; word-break: break-word; white-space: normal; }
 .compact { margin-top: 12px; padding: 8px 14px; font-size: 13px; }
+.pairing-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.certificate-guide { width: 100%; margin-top: 10px; color: #6e6e73; font-size: 11px; }
+.certificate-guide summary { color: #0066cc; cursor: pointer; font-weight: 600; }
+.certificate-guide p { margin: 5px 0 0; font-size: 10px; }
 .waveform-debug { margin-top: 14px; }
 .unavailable { display: block; min-height: 230px; }
 .usb-panel { display: block; padding: 24px; }

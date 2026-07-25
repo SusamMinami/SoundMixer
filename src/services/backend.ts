@@ -4,6 +4,25 @@ export interface ServerInfo {
   transport: 'webrtc-datachannel'
   secure_mobile_url: string
   local_api_url: string
+  local_ca_url: string
+  lan_address: string
+}
+
+export type AppPlatform = 'windows' | 'macos' | 'unsupported'
+
+export interface PlatformCapabilities {
+  platform: AppPlatform
+  display_name: string
+  audio_backend: string
+  supports_system_eq_apply: boolean
+  supports_system_eq_toggle: boolean
+  supports_system_upmix: boolean
+  supports_device_selector: boolean
+  supports_endpoint_metadata: boolean
+  supports_embedded_local_pairing: boolean
+  supports_native_input_capture: boolean
+  supports_channel_verification: boolean
+  supports_post_correction_verification: boolean
 }
 
 export interface AuthStatus {
@@ -22,6 +41,21 @@ export interface AuthStatus {
 export type PaymentProvider = 'wechat' | 'alipay'
 export type PaymentStatus = 'pending' | 'paid' | 'closed' | 'expired'
 
+export interface SocialLoginStart {
+  login_id: string
+  provider: PaymentProvider
+  authorization_url: string
+  poll_secret: string
+  expires_at: number
+  poll_interval_seconds: number
+}
+
+export interface SocialLoginCheck {
+  status: 'pending' | 'complete' | 'failed' | 'expired'
+  message: string | null
+  auth_status: AuthStatus | null
+}
+
 export interface PaymentOrder {
   order_id: string
   provider: PaymentProvider
@@ -35,9 +69,60 @@ export interface MeasurementSessionInfo {
   id: string
   sample_rate: number
   sweep_duration_seconds: number
-  sweep_samples: number[]
   channels: MeasurementChannel[]
   listening_mode: ListeningMode
+  raw_directory: string
+}
+
+export interface MeasurementSessionContext {
+  device_type: string
+  output_device_id: string | null
+  connection_mode: string
+}
+
+export type RawRecordingKind =
+  | 'ambient'
+  | 'auxiliary'
+  | 'distance'
+  | 'measurement'
+  | 'room-scan'
+  | 'verification'
+
+export interface RawRecordingInfo {
+  id: string
+  kind: RawRecordingKind
+  measurement_key: number | null
+  attempt: number
+  file_name: string
+  sample_rate: number
+  sample_count: number
+  duration_seconds: number
+  bytes: number
+  status: 'pending' | 'accepted' | 'failed'
+  error: string | null
+  created_at: number
+}
+
+export interface FailedMeasurementInfo {
+  measurement_key: number
+  point_index: number | null
+  channel_index: number
+  channel_label: string
+  attempt: number
+  error: string
+  failed_at: number
+}
+
+export interface MeasurementRecoveryInfo {
+  session: MeasurementSessionInfo
+  context: MeasurementSessionContext
+  updated_at: number
+  measurements: Record<string, MeasurementResult>
+  failed_measurements: FailedMeasurementInfo[]
+  raw_recordings: RawRecordingInfo[]
+  raw_directory: string
+  noise_profile: NoiseProfileSummary | null
+  distance_compensation: DistanceCompensationResult | null
 }
 
 export type ChannelLayout = 'stereo' | 'surround-4.0' | 'surround-5.1'
@@ -148,6 +233,20 @@ export interface SubwooferIntegrationResult {
   crossover_integration_db: number
 }
 
+export interface VerificationChannelResult {
+  id: string
+  label: string
+  output_channel: number
+  is_lfe: boolean
+  frequencies_hz: number[]
+  before_magnitude_db: number[]
+  verified_magnitude_db: number[]
+  target_magnitude_db: number[]
+  before_error_db: number
+  verified_error_db: number
+  improvement_db: number
+}
+
 export interface BiquadFilter {
   filter_type: 'peak' | 'low-shelf' | 'high-shelf'
   frequency_hz: number
@@ -255,10 +354,31 @@ const defaultServerInfo: ServerInfo = {
   local_api_url: import.meta.env.VITE_SIGNALING_URL
     || import.meta.env.VITE_MOBILE_URL
     || 'https://tuning-expert-mobile.soundmixer-lab.workers.dev',
+  local_ca_url: '',
+  lan_address: '',
 }
 
 export async function getServerInfo(): Promise<ServerInfo> {
   return isTauri() ? invoke<ServerInfo>('get_server_info') : defaultServerInfo
+}
+
+export async function getPlatformCapabilities(): Promise<PlatformCapabilities> {
+  if (isTauri()) return invoke<PlatformCapabilities>('get_platform_capabilities')
+  const windows = navigator.userAgent.includes('Windows')
+  return {
+    platform: windows ? 'windows' : 'macos',
+    display_name: windows ? 'Windows' : 'macOS',
+    audio_backend: windows ? 'equalizer-apo' : 'core-audio-process-tap',
+    supports_system_eq_apply: windows,
+    supports_system_eq_toggle: windows,
+    supports_system_upmix: windows,
+    supports_device_selector: windows,
+    supports_endpoint_metadata: windows,
+    supports_embedded_local_pairing: false,
+    supports_native_input_capture: false,
+    supports_channel_verification: true,
+    supports_post_correction_verification: windows,
+  }
 }
 
 export async function getAuthStatus(): Promise<AuthStatus> {
@@ -287,6 +407,24 @@ export function register(email: string, password: string): Promise<AuthStatus> {
   return requireTauri<AuthStatus>('register', { email, password })
 }
 
+export function startSocialLogin(provider: PaymentProvider): Promise<SocialLoginStart> {
+  return requireTauri<SocialLoginStart>('start_social_login', { provider })
+}
+
+export function checkSocialLogin(
+  loginId: string,
+  pollSecret: string,
+): Promise<SocialLoginCheck> {
+  return requireTauri<SocialLoginCheck>('check_social_login', {
+    loginId,
+    pollSecret,
+  })
+}
+
+export function openSocialLoginUrl(url: string): Promise<void> {
+  return requireTauri<void>('open_social_login_url', { url })
+}
+
 export function logout(): Promise<void> {
   return requireTauri<void>('logout')
 }
@@ -304,12 +442,30 @@ export function checkPaymentOrder(orderId: string): Promise<PaymentOrder> {
 export function createMeasurementSession(
   channelLayout: ChannelLayout,
   listeningMode: ListeningMode,
+  context: MeasurementSessionContext,
   microphoneCalibration: MicrophoneCalibrationProfile | null = null,
 ): Promise<MeasurementSessionInfo> {
   return requireTauri<MeasurementSessionInfo>('create_measurement_session', {
     channelLayout,
     listeningMode,
     microphoneCalibration,
+    context,
+  })
+}
+
+export function getMeasurementRecovery(): Promise<MeasurementRecoveryInfo | null> {
+  return requireTauri<MeasurementRecoveryInfo | null>('get_measurement_recovery')
+}
+
+export function markMeasurementFailed(
+  measurementKey: number,
+  roomScan: boolean,
+  error: string,
+): Promise<void> {
+  return requireTauri<void>('mark_measurement_failed', {
+    measurementKey,
+    roomScan,
+    error,
   })
 }
 
@@ -387,6 +543,16 @@ export function playLevelCalibrationSignal(deviceId: string | null): Promise<voi
   return requireTauri<void>('play_level_calibration_signal', { deviceId })
 }
 
+export function playChannelVerificationSignal(
+  channel: number,
+  deviceId: string | null,
+): Promise<void> {
+  return requireTauri<void>('play_channel_verification_signal', {
+    channel,
+    deviceId,
+  })
+}
+
 export function playSubwooferTestSignal(deviceId: string | null): Promise<void> {
   return requireTauri<void>('play_subwoofer_test_signal', { deviceId })
 }
@@ -433,6 +599,18 @@ export function submitMeasurementRecording(
 ): Promise<MeasurementResult> {
   return requireTauri<MeasurementResult>('submit_measurement_recording', {
     point,
+    sampleRate,
+    samples,
+  })
+}
+
+export function submitVerificationRecording(
+  channelIndex: number,
+  sampleRate: number,
+  samples: number[],
+): Promise<VerificationChannelResult> {
+  return requireTauri<VerificationChannelResult>('submit_verification_recording', {
+    channelIndex,
     sampleRate,
     samples,
   })

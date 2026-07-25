@@ -1,14 +1,14 @@
 # AI Handoff：调音专家
 
-> 最后更新：2026-07-24
+> 最后更新：2026-07-25
 >
-> 当前平台：Windows 闭环已同步 macOS 测量功能；Apple Silicon macOS 构建与测量首测准备中
+> 当前平台：Windows APO 与 macOS Core Audio Process Tap 共享同一测量、校正和真实复测流程
 >
-> 状态：`0.2.0` 已接入手机提示/远程控制、固定听音位/全屋覆盖测量、带时钟锚点的独立距离补偿、2/4/6 声道校正、命名方案库和 Rust 2.0→4.0/5.1 VST2 系统上混；真实手机/HDMI 多声道声学验收、正式签名发布和 macOS 原生音频仍待完成
+> 状态：`0.2.0` 已接入平台能力表、自动声道核对、内置 LAN HTTPS、固定/全屋测量、距离补偿、2/4/6 声道校正、真实校正后复测、测量恢复/原始 WAV/失败声道重测、微信/支付宝扫码登录契约、命名方案库、Windows VST2 上混与 macOS Process Tap/AUHAL；真实手机、开放平台生产凭据、HDMI 多声道、长时间/热插拔和正式签名发布仍待人工验收
 
 ## 0. 商业模式与授权
 
-- 桌面端必须登录。
+- 桌面端必须登录；新用户优先使用微信或支付宝开放平台扫码，邮箱仅作为旧账户兼容入口。
 - 免费版：摆位引导、测量、结果预览；不保存或应用配置。
 - 桌面专业版：一次性购买，解锁混合相位 FIR、系统 EQ、A/B，以及命名方案的保存与应用。
 - 不采用订阅或大版本升级费。
@@ -27,6 +27,10 @@
 - macOS 本地桌面端：最低 14.2，目标为 Core Audio Process Tap + Rust DSP。
 - 手机测量端：HTTPS 网页优先，Flutter App 为受限或硬件连接场景补充。
 - 调音策略：硬件摆位优先，DSP 处理剩余误差。
+- 默认校准对象是“音箱 + 摆位 + 房间 + 听音区域”的系统响应；听音位测量不等于、也不能反推出音箱裸机频响。
+- 固定听音位继续以主位周围五点幅度和主位相位为核心，不强制普通用户先把麦克风贴近单元测量。
+- 声学近场只作为校准 USB 测量麦高级模式的可选单元/低频/故障诊断。完整音箱本体表征需要合并低频近场与带时间窗的中高频测量，手机模式不得生成独立的全频音箱裸机校正。
+- “桌面短距离聆听”只表示音箱离听者较近，麦克风仍位于耳位；后续界面和文档避免用“桌面近场”指代该场景。
 - 不宣传“Dirac Live 级”。混合相位 FIR 只按已有数值基准描述。
 
 ## 2. 当前已实现
@@ -35,6 +39,7 @@
 
 - Vue 生产构建已修复，状态迁移到 `src/stores/tuning.ts`。
 - Tauri 2 托盘 API、命令和受限 CSP 已接通。
+- Rust 平台能力表统一隔离 Windows/macOS 文案、按钮和后端能力，不再用浏览器 UA 决定生产功能。
 - CPAL 枚举 Windows 输出设备，UI 选择结果会传入每次扫频。
 - Windows 输出设备使用 MMDevice endpoint GUID 稳定标识，并显示采样率、声道数和 APO 状态。
 - Windows 额外读取 endpoint form factor、共享模式扬声器掩码和位置；HDMI/DisplayPort 会明确标记，UI 不把驱动回报的声道数表述为已识别实体音箱。
@@ -50,7 +55,7 @@
 - 配对成功后 Mac 显示实时 PCM 波形、RMS、峰值、采样率和信号状态。
 - 正式测量前新增 3 秒环境声录制步骤；后端保存噪声摘要并以噪声功率谱抑制后续录音中的稳定背景噪声。
 - 主听音位音量步骤现在是手机相对校准：复用上一步 3 秒环境声作为当前手机/增益链路的底噪基线，通过阈值为 RMS `-48` 至 `-10 dBFS`、峰值低于 `-1 dBFS`、相对底噪至少 `10 dB`。
-- 音量校准页将 `45–55 dBA` 作为外部声级计下的桌面近场参考，不把手机 dBFS 冒充绝对声压级；位置提示与结果复用同一区域，按钮位于右侧，3D 模型与紧凑波形并排显示。
+- 音量校准页将 `45–55 dBA` 作为外部声级计下的桌面短距离聆听参考，不把手机 dBFS 冒充绝对声压级；位置提示与结果复用同一区域，按钮位于右侧，3D 模型与紧凑波形并排显示。
 - 正式 5 秒 ESS、低音炮辅助 ESS、距离短探测和粉红噪声统一使用不高于 `-20 dBFS` 的安全数字峰值；默认 ESS 相比旧版 `0.75` 峰值降低约 `17.5 dB`。
 - 摆位检查改为左右独立 ESS 测量；当前通过阈值为 200 Hz–4 kHz 平均电平差不超过 `3 dB`、归一化频响形状差不超过 `5.5 dB`。
 - `SpeakerLayout3D.vue` 使用 Three.js 程序化构建 2.0、2.1、4.0、5.1 音响布局；支持拖动视角、方位角/内倾角提示，以及在音量校准、摆位检查和正式扫频时高亮当前发声单元。
@@ -59,9 +64,15 @@
 - USB 测量麦准备界面已接入 CPAL 输入设备枚举，以及 `.cal`、`.txt`、`.csv` 文件导入；Rust 解析器限制 2 MB/20000 点、校验频率与增益，并支持 REW 风格 `Sens Factor`。
 - 麦克风校准增益会按对数频率插值并加入测量响应；USB 实时 PCM 采集尚未接入，因此 USB 模式仍不会开放下一步。
 - 模拟 2.1 仍不能把低音炮作为独立输出声道寻址，但已增加专用整合步骤：先关闭低音炮测量左右音箱下潜，再以相同双声道 ESS 比较相位 0°/180°，按分频区平均与平滑度给出分频、相位和低音炮音量建议。
-- 2.1 三次辅助录音复用环境噪声抑制和麦克风校准，但不写入正式五点测量记录；桌面与手机端均可开始、跳过、返回和重测。固定听音位流程为“音量 → 低音炮 → 摆位 → 距离 → 五点测量”，全屋流程为“音量 → 低音炮 → 全屋扫描”。
+- 2.1 三次辅助录音复用环境噪声抑制和麦克风校准，但不写入正式五点测量记录；桌面与手机端均可开始、跳过、返回和重测。当前固定听音位路由仍是“音量 → 低音炮 → 摆位 → 距离 → 五点测量”，目标顺序已确定为“音量 → 摆位 → 距离 → 低音炮 → 五点测量”，避免摆位变化使低音炮整合结果失效；全屋低音炮整合后续应改用区域低频平均，不以单一主位代表全屋。
 - 所有向导页面的总步骤、当前步骤和返回路由已集中到 `src/models/workflow.ts`，2.0/4.0/5.1 保持原流程，2.1 自动增加一个步骤。
 - 4.0/5.1 只在输出设备当前混音格式精确报告四/六个声道时开放；已实现 20/30 次采集、逐声道 PEQ/FIR 和 Equalizer APO 通道映射。APO 使用数字通道 `1–4`/`1–6`，避免驱动将后置/侧环绕名称解释不一致时错绑；应用时后端再次检查方案与端点声道数一致，设备实际声道顺序和 bass management 仍需实机验证。
+- 正式连接手机前新增自动声道核对：逐声道播放三段安全短音、3D 高亮预期音箱并要求用户逐个确认；越界通道直接报错，不再静默映射到最后一个声道。
+- 校正应用后可执行真实复测。固定听音位逐声道重放 ESS，全屋模式逐声道重新移动扫描；后端将新录音与主听音位原始记录按同一频率网格和目标曲线计算 RMS 误差，明确显示真实改善或变差。
+- 测量会话按账户保存到 `app_data_dir/measurements/`。清单和结果原子替换，应用重启后恢复有效声道、环境画像、距离结果和失败清单。
+- 环境声、辅助测量、距离、正式测量、全屋扫描和校正后验证均先写入单声道 Float32 WAV；分析失败保留原始文件。正式测量失败会移除旧结果并阻止生成校正，UI 可只重测该声道。
+- macOS 原生桥使用 `CATapMutedWhenTapped`、排除本应用输出的 Process Tap、预分配 SPSC 环形缓冲和 AUHAL 物理输出。macOS 14/15 使用带物理输出时钟的 Aggregate Device，macOS 26 优先使用 Tap-only Aggregate；Rust 实时链提供逐声道 Biquad、分区 FIR、Delay、预衰减和等响度旁路。
+- macOS 包含 `NSAudioCaptureUsageDescription`、`NSMicrophoneUsageDescription` 和 Hardened Runtime 音频输入 entitlement；首次应用必须由用户授予系统权限。
 - Windows 外观按 Metro 原则使用 Segoe UI、排版优先、平面信息块、Windows 蓝和快速动效；平台选择器保证 macOS 保留现有外观。
 - `AcousticResultChart.vue` 提供频率响应和时间衰减双视图；瀑布图由主听音位保存的 0.5 秒脉冲响应计算 16 个时间切片，不使用随机或装饰数据。
 - 结果图支持非 LFE 汇总和六个声道独立查看；LFE 使用 40–100 Hz 参考，并限制在 20–160 Hz 校正。
@@ -95,9 +106,10 @@
   - HTTPS 静态页返回 200。
   - Durable Object 配对 PUT/GET 冒烟测试通过。
   - `0.2.0` 新手机控制台已通过 Worker dry-run，但当前环境缺少 `CLOUDFLARE_API_TOKEN`，线上仍是旧录音页，尚未部署本轮静态资源。
-- 网络无法访问 `workers.dev` 时可使用 `scripts/local-signaling.mjs`：
-  - 手机通过本地 CA 访问局域网 HTTPS 页面。
-  - 桌面通过 HTTP 回环地址读写同一份内存配对记录。
+- 应用已内置局域网 HTTP/HTTPS 服务，不再依赖 `scripts/local-signaling.mjs` 或固定 IP 构建：
+  - 启动时自动检测私有 IPv4，默认尝试 `8765/8443`，冲突时回退到动态端口。
+  - Rust 原生生成并持久化本地 CA，按当前 IP 签发一年期服务器证书；连接页可切换 CA 与配对二维码。
+  - 桌面只通过 HTTP 回环地址访问配对 API；LAN 普通 HTTP API 返回 `403`，手机使用同源 HTTPS。
   - 本地模式不使用 STUN，offer/answer 与 PCM 均不经过云端。
 - 本机双浏览器验证结果：
   - OPTIONS、PUT offer、GET offer、PUT answer 成功。
@@ -111,7 +123,8 @@
 
 - ESS 生成、FFT 相关定位和正则化反卷积。
 - Hann STFT 环境噪声功率谱估计、Wiener 风格保相位增益、最低增益保护和 50% overlap-add。
-- 384 个对数频率点、五点线性幅值平均。
+- 384 个对数频率点、五点等权线性幅值平均。
+- 当前生成校正前尚未计算跨位置方差或相干性；深窄零点和只在单一位置出现的抵消仍需增加禁止提升规则。
 - Harman、B&K、Flat 目标曲线。
 - PEQ 设计及完整级联峰值预衰减。
 - 混合相位 FIR：
@@ -207,6 +220,7 @@ tuning_expert_upmix_40.dll（4×4）
 ### 2.6 账户与授权
 
 - 新增登录、注册、退出、账户状态命令。
+- 登录页以微信/支付宝开放平台 OAuth 为主入口：Worker 保存哈希后的 `state` 与轮询密钥，系统浏览器完成授权，桌面领取并验证 Ed25519 许可证；邮箱入口折叠保留。
 - 路由守卫要求桌面端登录后才能进入校准流程。
 - 免费账户可调用测量和低延迟 PEQ 预览。
 - 免费账户只收到频响和预测曲线，不返回或缓存可保存的 PEQ/FIR 系数。
@@ -224,13 +238,14 @@ tuning_expert_upmix_40.dll（4×4）
 ### 2.7 macOS 构建基线
 
 - 已在 Apple Silicon、macOS 15.7.7 上完成 Tauri arm64 debug `.app` 构建和启动。
+- 已在“外置耳机”目标设备上完成签名应用 Process Tap smoke：IOProc 收到非零 Float32 PCM，`say -a` 定向音频经 -12 dB 实时链和 AUHAL 正常回放，应用退出后原始定向输出立即恢复。
 - bundle 与 Mach-O 最低系统版本均已锁定为 macOS 14.2。
 - 本地 ad-hoc 深度签名校验通过；Developer ID 签名与公证尚未配置。
 - debug 实测 `.app` 已嵌入真实手机 Worker URL；release 基线已嵌入授权 Worker、公钥和手机 Worker，且确认不含 debug 授权。
 - release `.app` 已生成保留签名的 ZIP；DMG 因当前 IDE 沙箱禁止访问 `/dev/disk*` 未生成。
 - Vue 构建、Python DSP 5 项、Rust DSP 6 项和 macOS Tauri 后端 10 项测试通过。
 - 手机扫码本地 HTTPS 页面已可用；真实音响的环境声、音量、摆位、10 次立体声及 30 次 5.1 测量仍需人工执行验收。
-- macOS 系统 EQ 状态不再伪装为已安装；测量和结果预览可继续，应用按钮保持禁用。
+- macOS 系统 EQ 已启用 Process Tap 能力表和应用/A-B 按钮；首次应用需要用户授予麦克风及系统音频录制权限。
 - Tauri Updater 已启用强制签名校验、启动静默检查、手动检查、下载进度和重启；正式 GitHub Release 仍需 Developer ID、公证及 Actions Secrets。
 - 首轮实机范围、构建脚本和通过标准见 `docs/MACOS_FIRST_DEVICE_TEST.md`。
 
@@ -238,13 +253,13 @@ tuning_expert_upmix_40.dll（4×4）
 
 ```text
 Phone HTTPS page / Flutter
-  -> Cloudflare Worker + Durable Object (offer/answer only)
+  -> Embedded LAN HTTPS or Cloudflare Worker (offer/answer only)
   -> WebRTC DataChannel (control + Float32 PCM)
   -> Vue measurement workflow
   -> Tauri commands
   -> CalibrationSession
   -> dsp-core
-  -> Equalizer APO / future macOS Process Tap
+  -> Equalizer APO / macOS Process Tap + AUHAL
 ```
 
 主要文件：
@@ -255,11 +270,13 @@ src/services/webrtc.ts               桌面 WebRTC Peer
 src/components/AudioWaveform.vue     PCM 波形与电平诊断
 src/components/SpeakerLayout3D.vue   2.0/2.1/4.0/5.1 程序化 3D 布局与声道高亮
 src/components/AcousticResultChart.vue 频响对比与脉冲响应衰减瀑布图
+src/components/VerificationPanel.vue 校正后真实复测
 src/models/speakerLayouts.ts          布局、角度和输出声道元数据
 src/models/workflow.ts                固定/全屋与 2.1 动态步骤、前进和返回路由
 src/views/AmbientNoise.vue           环境声录制与噪声摘要
 src/views/LevelCalibration.vue       主听音位录音余量校准
 src/views/SubwooferCalibration.vue   模拟 2.1 分频、相位和音量三次实测
+src/views/ChannelVerification.vue    逐声道物理映射确认
 src/views/PlacementGuide.vue         左右声道自动摆位检查
 src/views/Measure.vue                布局驱动的 2/6 声道采集编排
 src/services/appUpdater.ts           GitHub Releases 自动更新
@@ -269,6 +286,9 @@ src-tauri/src/microphone.rs          CPAL 输入枚举与麦克风校准文件�
 src-tauri/src/calibration.rs         环境噪声、10/30 次测量和逐声道校正
 src-tauri/src/profile_store.rs       命名方案 JSON、active 标记和设备绑定
 src-tauri/src/system_eq.rs           平台 EQ 接口与 APO
+src-tauri/src/local_pairing.rs       内置 LAN HTTP/HTTPS、CA 与配对记录
+src-tauri/src/macos_process_tap.rs   Rust 实时 DSP 与 macOS 后端状态
+src-tauri/native/macos_process_tap.mm Process Tap、Aggregate、环形缓冲与 AUHAL
 crates/dsp-core/src/measurement.rs   ESS 与反卷积
 crates/dsp-core/src/peq.rs           PEQ
 crates/dsp-core/src/fir.rs           混合相位 FIR
@@ -278,7 +298,8 @@ crates/upmix-vst/                    Equalizer APO 6 入 6 出 VST2 与 host smo
 crates/upmix-vst40/                  Equalizer APO 4 入 4 出 VST2
 mobile-web/index.html                手机测量、提示与远程控制网页
 cloudflare/signaling/src/index.ts    信令 Worker
-cloudflare/auth/src/index.ts         授权与微信/支付宝订单
+cloudflare/auth/src/index.ts         扫码授权、许可证与微信/支付宝订单
+src-tauri/src/measurement_store.rs   会话恢复、原始 WAV、失败声道清单
 ```
 
 ## 4. PCM 与控制协议
@@ -311,10 +332,12 @@ Float32 LE[sampleCount]
 
 ```text
 get_server_info
+get_platform_capabilities
 get_output_devices
 get_input_devices
 import_microphone_calibration(fileName, contents)
 play_level_calibration_signal(deviceId)
+play_channel_verification_signal(channel, deviceId)
 play_subwoofer_test_signal(deviceId)
 submit_auxiliary_measurement_recording(sampleRate, samples)
 estimate_subwoofer_crossover_hz(baseline)
@@ -331,6 +354,7 @@ submit_room_scan_recording(channelIndex, sampleRate, samples)
 submit_ambient_recording(sampleRate, samples)
 play_measurement_sweep(channel, deviceId)
 submit_measurement_recording(point, sampleRate, samples)
+submit_verification_recording(channelIndex, sampleRate, samples)
 generate_correction(request)
 get_eq_status(outputDeviceId)
 apply_correction(profileName, outputDeviceId)
@@ -415,8 +439,8 @@ Windows SDK NuGet 内容位于忽略目录 `.tooling/windows-sdk`。不要再放
 ### P0
 
 1. 手机扫码已可用；需要在真实音响上验收环境声画像、远程控制、实时波形、音量校准、自动摆位检查和完整 10/20/30 次测量。
-2. macOS `MacProcessTapBackend` 仍是接口占位，不能应用系统级校正。
-3. 微信/支付宝商户资料尚未配置，授权 Worker 不能生产下单。
+2. macOS Process Tap/AUHAL 已在 macOS 15.7.7 完成非零 PCM、定向处理回放和退出恢复；等响度旁路由单元测试覆盖，仍需手动 A/B、长时间播放、输出设备断开和采样率变化验收。
+3. 微信/支付宝开放平台应用、正式回调域名和商户资料尚未配置，授权 Worker 不能生产扫码登录或下单。
 4. 微信/支付宝生产支付需补回调验签、退款、对账与风控。
 5. 需要在真实音响上应用 APO，验证左右 FIR、自动重载、无削波和 A/B 响度差。
 6. Windows 实测机当前活动的 `AB13X USB Audio` 与 `Realtek(R) Audio` endpoint 均未启用 APO；诊断已能识别，仍需启用并重启后验收。
@@ -425,16 +449,18 @@ Windows SDK NuGet 内容位于忽略目录 `.tooling/windows-sdk`。不要再放
 ### P1
 
 - Equalizer APO 安装器未捆绑。
-- 命名方案库已保存校正结果和设备绑定，但尚未保存完整原始 PCM、算法版本迁移历史，也没有监听 endpoint 插拔后自动切换方案。
+- 命名方案库已保存校正结果和设备绑定，测量原始 PCM 已按会话归档；仍缺算法版本迁移和 endpoint 插拔后自动切换方案。
 - 4 入 4 出与 6 入 6 出 VST2、原生多声道自动旁路和固定延迟队列已实现；仍需真实 HDMI/USB 4.0/5.1 验收 Spotify、浏览器、格式切换、CPU 占用和驱动异常恢复。
-- 未实现验证测量和 true peak。
+- 校正后真实验证测量已实现；true peak 仍未实现。
 - USB 输入设备枚举和校准文件导入已完成；CPAL 实时输入流、USB 波形/采集编排、可独立寻址的 USB/多声道 2.1 低音炮校正和正式 ESS 反卷积的采样率漂移校正未完成。普通模拟 2.1 已通过手动切换电源/相位的三次整合测量覆盖。
+- 2.1 固定听音位路由尚未按已确认顺序调整：必须先完成主音箱摆位与距离，再做低音炮分频、相位和音量整合；全屋模式需要区域低频平均方案。
+- 五点幅度目前仅做等权线性平均；需增加跨位置一致性、深窄零点和低相干频段保护，再决定允许削减、允许提升或只给出摆位建议。
 - 4.0/5.1 录音编排、各声道 FIR/PEQ 和 APO 映射已实现，但真实 HDMI/USB 输出的声道顺序、5.1 LFE bass management 和 20/30 次流程尚未验收。
 - 距离补偿已通过合成时钟漂移和反射测试，但仍需真实手机/房间验证直接声峰识别、三轮重复性阈值和 APO 延迟听感。
 - Updater 客户端和 draft release 工作流已实现；尚未配置 GitHub Actions 的 Developer ID、公证、授权服务和 Updater 私钥 Secrets。
 - WebRTC 只有 STUN，没有 TURN；设计目标仍是同一局域网。
 - Workers 当前使用 `soundmixer-lab.workers.dev` 测试域名，正式品牌域名尚未绑定。
-- 授权服务缺少邮箱验证、密码重置、验证码和登录速率限制。
+- 扫码登录代码已接入但未取得生产开放平台凭据；旧邮箱入口仍缺邮箱验证、密码重置、验证码和登录速率限制。
 
 ### P2
 
@@ -455,31 +481,33 @@ pub trait SystemEqBackend: Send + Sync {
 }
 ```
 
-`EqProfile`、Rust FIR、PEQ 和测量代码可复用。下一步必须在 Mac 上实现：
+`EqProfile`、Rust FIR、PEQ 和测量代码已接入 macOS：
 
-1. Core Audio 输出设备 UID 和设备变化监听。
-2. `AudioHardwareCreateProcessTap`，排除本应用输出。
-3. Aggregate Device，把 Tap 输入交给处理链。
-4. 静音原系统流，避免原声与处理声叠加。
-5. AUHAL 输出到当前设备。
-6. 实时线程无锁环形缓冲和 Rust 分区卷积。
-7. 旁路、崩溃、设备断开和采样率变化时恢复原始系统音频。
-8. 系统音频录制权限 UI。
+1. Core Audio 名称解析为设备 UID，并读取实际采样率和输出声道数。
+2. `AudioHardwareCreateProcessTap` 排除本应用输出，使用 `CATapMutedWhenTapped`。
+3. macOS 14/15 使用物理输出设备提供 Aggregate 时钟，macOS 26 优先使用 Tap-only Aggregate；兼容拓扑从输入缓冲尾部提取 Tap 声道，避免把物理输入误当成系统音频。
+4. Objective-C++ IOProc 将 Float32 PCM 交给 Rust 实时处理器。
+5. 32768 帧预分配 SPSC 环形缓冲连接捕获线程与 AUHAL 输出线程。
+6. Rust 提供逐声道 Biquad、256 样本分区 FIR、Delay、预衰减和等响度旁路。
+7. 停止顺序先销毁 Tap 读端恢复原始系统音频，再停止 AUHAL。
+8. 包内包含 Audio Capture/Microphone 用途文案和音频输入 entitlement。
 
-不要在 Windows 上提交未经 Mac 编译的 Objective-C++ 桥并声称完成。详细方案见 `docs/MACOS_PRODUCT_TECH_DESIGN.md`。
+已在 macOS 15.7.7 验证非零 PCM、定向 AUHAL 回放和退出恢复。尚需补强输出设备热插拔自动重建、欠载/溢出诊断、手动 A/B 与长时间硬件验收。详细方案见 `docs/MACOS_PRODUCT_TECH_DESIGN.md`。
 
 ## 9. 下一步建议顺序
 
-1. 用真实手机完成环境声、音量校准和左右摆位检查，记录阈值是否适合不同手机。
-2. 在 Mac 音响完成一轮五点左右测量，先验证低延迟 PEQ，再验证 FIR。
-3. 以真实 4.0/5.1 输出设备确认 CPAL 声道顺序、LFE bass management、独立距离补偿和 20/30 次测量，再把多声道流程标记为实测稳定。
-4. 配置 GitHub Actions 的 Updater、Developer ID、公证和生产服务 Secrets，发布首个带 `latest.json` 的 draft 并做升级测试。
-5. 实现 Mac Process Tap 原生桥和实时 Rust DSP，再做校正前后验证测量。
-6. 配置微信/支付宝沙箱与生产商户资料，补齐支付回调和风控。
-7. 为 Workers 绑定正式品牌域名。
-8. 在临时 APO 配置验证通过后，再允许应用到 Windows 用户真实 endpoint。
-9. 在真实 4.0/5.1 endpoint 验证已封装的 VST2：Spotify/浏览器立体声、原生多声道自动旁路、2048 样本延迟、参数重载和 CPU 占用。
-10. 为 profile store 增加算法版本迁移、endpoint 插拔监听和可选原始测量归档，并补齐 Flutter 平台工程。
+1. 调整 2.1 固定听音位流程为“音量 → 摆位 → 距离 → 低音炮 → 五点测量”，并为全屋模式设计区域低频平均。
+2. 为五点校正增加跨位置一致性、深窄零点和低相干频段保护，避免把房间抵消当成可提升的音箱缺陷。
+3. 用真实手机完成环境声、音量校准和左右摆位检查，记录阈值是否适合不同手机。
+4. 在 Mac 音响完成一轮五点左右测量，先验证低延迟 PEQ，再验证 FIR。
+5. 以真实 4.0/5.1 输出设备确认 CPAL 声道顺序、LFE bass management、独立距离补偿和 20/30 次测量，再把多声道流程标记为实测稳定。
+6. 配置 GitHub Actions 的 Updater、Developer ID、公证和生产服务 Secrets，发布首个带 `latest.json` 的 draft 并做升级测试。
+7. 在当前签名 Mac 包中完成手动 A/B、长时间播放、设备断开恢复和校正后真实复测验收。
+8. 配置微信/支付宝沙箱与生产商户资料，补齐支付回调和风控。
+9. 为 Workers 绑定正式品牌域名。
+10. 在临时 APO 配置验证通过后，再允许应用到 Windows 用户真实 endpoint。
+11. 在真实 4.0/5.1 endpoint 验证已封装的 VST2：Spotify/浏览器立体声、原生多声道自动旁路、2048 样本延迟、参数重载和 CPU 占用。
+12. 为 profile store 增加算法版本迁移和 endpoint 插拔监听，并补齐 Flutter 平台工程。
 
 ## 10. 不要回退的决策
 
@@ -493,3 +521,5 @@ pub trait SystemEqBackend: Send + Sync {
 - 不用简单声道复制冒充频域上混；VST2 必须在检测到原生多声道内容时自动旁路。
 - 全屋移动测量不生成 FIR 或相位校正。
 - 不把未经锚点拟合的手机录音时间戳换算为绝对音箱距离；全屋模式和 LFE 不应用几何距离补偿。
+- 不把听音位测量描述成音箱裸机校准，也不强制普通用户先做贴近单元的声学近场测量。
+- 不使用手机贴近单元的一次扫频生成全频音箱校正；高级音箱本体表征必须使用校准 USB 测量麦并合并低频近场与带时间窗的中高频结果。

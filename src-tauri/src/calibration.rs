@@ -93,6 +93,21 @@ pub struct SubwooferIntegrationResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerificationChannelResult {
+    pub id: String,
+    pub label: String,
+    pub output_channel: usize,
+    pub is_lfe: bool,
+    pub frequencies_hz: Vec<f32>,
+    pub before_magnitude_db: Vec<f32>,
+    pub verified_magnitude_db: Vec<f32>,
+    pub target_magnitude_db: Vec<f32>,
+    pub before_error_db: f32,
+    pub verified_error_db: f32,
+    pub improvement_db: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CalibrationResult {
     pub session_id: String,
     pub listening_mode: ListeningMode,
@@ -124,6 +139,19 @@ pub struct CalibrationSession {
     distance_compensation: Option<DistanceCompensationResult>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CalibrationSessionState {
+    pub id: String,
+    pub sweep: SweepConfig,
+    pub channels: Vec<MeasurementChannel>,
+    pub listening_mode: ListeningMode,
+    pub ambient_noise: Option<Vec<f32>>,
+    pub noise_profile: Option<NoiseProfileSummary>,
+    pub microphone_calibration: Option<MicrophoneCalibrationProfile>,
+    pub distance_plan: Option<DistanceTestPlan>,
+    pub distance_compensation: Option<DistanceCompensationResult>,
+}
+
 impl CalibrationSession {
     pub fn new(
         layout: ChannelLayout,
@@ -153,6 +181,50 @@ impl CalibrationSession {
         microphone_calibration: Option<MicrophoneCalibrationProfile>,
     ) {
         self.microphone_calibration = microphone_calibration;
+    }
+
+    pub fn persistent_state(&self) -> CalibrationSessionState {
+        CalibrationSessionState {
+            id: self.id.clone(),
+            sweep: self.sweep,
+            channels: self.channels.clone(),
+            listening_mode: self.listening_mode,
+            ambient_noise: self.ambient_noise.clone(),
+            noise_profile: self.noise_profile.clone(),
+            microphone_calibration: self.microphone_calibration.clone(),
+            distance_plan: self.distance_plan.clone(),
+            distance_compensation: self.distance_compensation.clone(),
+        }
+    }
+
+    pub fn restore(
+        state: CalibrationSessionState,
+        measurements: BTreeMap<u32, MeasurementResult>,
+    ) -> Self {
+        Self {
+            id: state.id,
+            sweep: state.sweep,
+            channels: state.channels,
+            listening_mode: state.listening_mode,
+            measurements,
+            ambient_noise: state.ambient_noise,
+            noise_profile: state.noise_profile,
+            microphone_calibration: state.microphone_calibration,
+            distance_plan: state.distance_plan,
+            distance_compensation: state.distance_compensation,
+        }
+    }
+
+    pub fn remove_measurement(&mut self, key: u32) {
+        self.measurements.remove(&key);
+    }
+
+    pub fn noise_profile(&self) -> Option<NoiseProfileSummary> {
+        self.noise_profile.clone()
+    }
+
+    pub fn distance_compensation(&self) -> Option<DistanceCompensationResult> {
+        self.distance_compensation.clone()
     }
 
     pub fn prepare_distance_test(&mut self) -> Result<DistanceTestPlan, String> {
@@ -287,6 +359,90 @@ impl CalibrationSession {
         Ok(measurement)
     }
 
+    pub fn analyze_verification_recording(
+        &self,
+        correction: &CalibrationResult,
+        channel_index: usize,
+        sample_rate: u32,
+        samples: Vec<f32>,
+    ) -> Result<VerificationChannelResult, String> {
+        let verification = if self.listening_mode == ListeningMode::WholeRoom {
+            self.analyze_room_scan_recording(sample_rate, samples)?
+        } else {
+            self.analyze_auxiliary_recording(sample_rate, samples)?
+        };
+        self.build_verification_result(correction, channel_index, &verification)
+    }
+
+    fn build_verification_result(
+        &self,
+        correction: &CalibrationResult,
+        channel_index: usize,
+        verification: &MeasurementResult,
+    ) -> Result<VerificationChannelResult, String> {
+        let channel = self
+            .channels
+            .get(channel_index)
+            .ok_or_else(|| "校正验证声道索引无效".to_string())?;
+        let baseline_key = channel_index as u32 + 1;
+        let baseline = self
+            .measurements
+            .get(&baseline_key)
+            .ok_or_else(|| format!("缺少 {} 主听音位原始记录", channel.label))?;
+        let corrected = correction
+            .channel_results
+            .iter()
+            .find(|result| result.output_channel == channel.output_channel)
+            .ok_or_else(|| format!("缺少 {} 校正目标", channel.label))?;
+        if baseline.frequencies_hz != verification.frequencies_hz
+            || baseline.magnitude_db.len() != corrected.target_magnitude_db.len()
+        {
+            return Err("校正验证频率网格不一致".to_string());
+        }
+        let (reference_min, reference_max, maximum_hz) = if channel.is_lfe {
+            (40.0, 100.0, 160.0)
+        } else {
+            (200.0, 1_000.0, 12_000.0)
+        };
+        let before = normalize_response(
+            &baseline.frequencies_hz,
+            &baseline.magnitude_db,
+            reference_min,
+            reference_max,
+        );
+        let verified = normalize_response(
+            &verification.frequencies_hz,
+            &verification.magnitude_db,
+            reference_min,
+            reference_max,
+        );
+        let before_error = response_rms_error(
+            &baseline.frequencies_hz,
+            &before,
+            &corrected.target_magnitude_db,
+            maximum_hz,
+        );
+        let verified_error = response_rms_error(
+            &verification.frequencies_hz,
+            &verified,
+            &corrected.target_magnitude_db,
+            maximum_hz,
+        );
+        Ok(VerificationChannelResult {
+            id: channel.id.clone(),
+            label: channel.label.clone(),
+            output_channel: channel.output_channel,
+            is_lfe: channel.is_lfe,
+            frequencies_hz: verification.frequencies_hz.clone(),
+            before_magnitude_db: before,
+            verified_magnitude_db: verified,
+            target_magnitude_db: corrected.target_magnitude_db.clone(),
+            before_error_db: before_error,
+            verified_error_db: verified_error,
+            improvement_db: before_error - verified_error,
+        })
+    }
+
     pub fn add_room_scan_recording(
         &mut self,
         channel_index: usize,
@@ -299,6 +455,17 @@ impl CalibrationSession {
         if channel_index >= self.channels.len() {
             return Err("全屋扫描声道索引无效".to_string());
         }
+        let measurement = self.analyze_room_scan_recording(sample_rate, samples)?;
+        self.measurements
+            .insert(channel_index as u32 + 1, measurement.clone());
+        Ok(measurement)
+    }
+
+    fn analyze_room_scan_recording(
+        &self,
+        sample_rate: u32,
+        samples: Vec<f32>,
+    ) -> Result<MeasurementResult, String> {
         validate_recording(sample_rate, &samples, 35)?;
         if samples.len() < sample_rate as usize * 8 {
             return Err("全屋扫描至少需要连续录制 8 秒".to_string());
@@ -315,8 +482,6 @@ impl CalibrationSession {
         }
         .map_err(|error| error.to_string())?;
         apply_microphone_calibration(&mut measurement, self.microphone_calibration.as_ref());
-        self.measurements
-            .insert(channel_index as u32 + 1, measurement.clone());
         Ok(measurement)
     }
 
@@ -849,6 +1014,47 @@ fn relative_correction_db(
         .collect()
 }
 
+fn normalize_response(
+    frequencies: &[f32],
+    values: &[f32],
+    reference_min_hz: f32,
+    reference_max_hz: f32,
+) -> Vec<f32> {
+    let reference_values: Vec<f32> = frequencies
+        .iter()
+        .zip(values)
+        .filter(|(frequency, value)| {
+            **frequency >= reference_min_hz && **frequency <= reference_max_hz && value.is_finite()
+        })
+        .map(|(_, value)| *value)
+        .collect();
+    let reference = if reference_values.is_empty() {
+        0.0
+    } else {
+        reference_values.iter().sum::<f32>() / reference_values.len() as f32
+    };
+    values.iter().map(|value| value - reference).collect()
+}
+
+fn response_rms_error(frequencies: &[f32], values: &[f32], target: &[f32], maximum_hz: f32) -> f32 {
+    let errors: Vec<f32> = frequencies
+        .iter()
+        .zip(values)
+        .zip(target)
+        .filter(|((frequency, value), target)| {
+            **frequency >= 40.0
+                && **frequency <= maximum_hz
+                && value.is_finite()
+                && target.is_finite()
+        })
+        .map(|((_, value), target)| value - target)
+        .collect();
+    if errors.is_empty() {
+        return 0.0;
+    }
+    (errors.iter().map(|error| error * error).sum::<f32>() / errors.len() as f32).sqrt()
+}
+
 fn average_measurements<'a>(measurements: impl Iterator<Item = &'a [f32]>) -> Option<Vec<f32>> {
     let values: Vec<&[f32]> = measurements.collect();
     let length = values.first()?.len();
@@ -1261,5 +1467,35 @@ mod tests {
         apply_microphone_calibration(&mut measurement, Some(&calibration));
 
         assert_eq!(measurement.magnitude_db, vec![-2.0, 2.0, 5.0]);
+    }
+
+    #[test]
+    fn verification_compares_real_recording_with_main_position_baseline_bits_ut() {
+        let session = test_session();
+        let correction = session
+            .generate_correction(CalibrationRequest {
+                target_curve: TargetCurve::Flat,
+                bass_adjust_db: 0.0,
+                treble_adjust_db: 0.0,
+                use_mixed_phase: false,
+                fir_length_ms: 120.0,
+            })
+            .unwrap();
+        let baseline = session.measurements.get(&1).unwrap();
+        let verification = MeasurementResult {
+            sample_rate: baseline.sample_rate,
+            sweep_offset_samples: 0,
+            impulse_response: vec![1.0],
+            frequencies_hz: baseline.frequencies_hz.clone(),
+            magnitude_db: vec![0.0; baseline.frequencies_hz.len()],
+        };
+
+        let result = session
+            .build_verification_result(&correction, 0, &verification)
+            .unwrap();
+
+        assert!(result.before_error_db > result.verified_error_db);
+        assert!(result.improvement_db > 0.0);
+        assert_eq!(result.label, "左前置音箱");
     }
 }

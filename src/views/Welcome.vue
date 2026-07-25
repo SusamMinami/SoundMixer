@@ -19,9 +19,33 @@
         </article>
         <article>
           <strong>系统级生效</strong>
-          <span>Windows 使用 Equalizer APO；macOS 14.2+ 的 Core Audio 系统校正正在开发。</span>
+          <span>
+            {{
+              platformCapabilities.supports_system_eq_apply
+                ? `${platformCapabilities.display_name} 已启用 ${platformCapabilities.audio_backend} 系统校正。`
+                : `${platformCapabilities.display_name} 当前支持测量、预览与方案保存，系统校正尚未启用。`
+            }}
+          </span>
         </article>
       </div>
+
+      <section v-if="hasResumableMeasurement" class="resume-session">
+        <div>
+          <span class="eyebrow">RECOVERED SESSION</span>
+          <h2>继续上次未完成的测量</h2>
+          <p>
+            已恢复 {{ recoveredRecordCount }} 条声道记录
+            <template v-if="failedMeasurements.length">
+              ，其中 {{ failedMeasurements.length }} 条需要单独重测
+            </template>
+            。重新连接手机后会直接返回测量页。
+          </p>
+          <small v-if="measurementRecoveryUpdatedAt">
+            最近保存：{{ formatDate(measurementRecoveryUpdatedAt) }}
+          </small>
+        </div>
+        <button class="btn btn-primary" @click="resumeMeasurement">继续测量</button>
+      </section>
 
       <section v-if="profiles.length || profileError" class="saved-profiles">
         <div class="profiles-heading">
@@ -51,7 +75,16 @@
               <button class="btn btn-secondary" :disabled="!isPro" @click="openProfile(profile.id)">查看</button>
               <button
                 class="btn btn-primary"
-                :disabled="profileBusy === profile.id || !isPro"
+                :disabled="
+                  profileBusy === profile.id
+                  || !isPro
+                  || !platformCapabilities.supports_system_eq_apply
+                "
+                :title="
+                  platformCapabilities.supports_system_eq_apply
+                    ? ''
+                    : `${platformCapabilities.display_name} 暂不支持系统级启用`
+                "
                 @click="activateProfile(profile.id)"
               >
                 {{ profile.active ? '重新启用' : '启用' }}
@@ -66,7 +99,7 @@
       <div class="requirements">
         <strong>开始前</strong>
         <span>音响已连接电脑</span>
-        <span>手机能访问互联网</span>
+        <span>手机可访问配对地址</span>
         <span>房间保持安静</span>
       </div>
 
@@ -77,7 +110,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   applySavedProfile,
@@ -88,6 +121,7 @@ import {
   type SavedProfileSummary,
 } from '../services/backend'
 import { authStatus, isPro } from '../stores/account'
+import { platformCapabilities } from '../stores/platform'
 import {
   activeProfileId,
   activeProfileName,
@@ -95,8 +129,12 @@ import {
   config,
   correctionEnabled,
   distanceCompensation,
+  failedMeasurements,
+  hasResumableMeasurement,
   loadedProfileId,
   loadedProfileName,
+  measurementRecordResults,
+  measurementRecoveryUpdatedAt,
   subwooferIntegration,
 } from '../stores/tuning'
 
@@ -105,6 +143,10 @@ const profiles = ref<SavedProfileSummary[]>([])
 const profileError = ref('')
 const profileBusy = ref('')
 const start = () => router.push('/device')
+const recoveredRecordCount = computed(
+  () => Object.keys(measurementRecordResults.value).length,
+)
+const resumeMeasurement = () => router.push({ path: '/connect', query: { resume: '1' } })
 
 async function refreshProfiles() {
   profileError.value = ''
@@ -160,6 +202,7 @@ async function openProfile(id: string) {
 }
 
 async function activateProfile(id: string) {
+  if (!platformCapabilities.supports_system_eq_apply) return
   profileBusy.value = id
   profileError.value = ''
   try {
@@ -197,6 +240,11 @@ section { width: min(760px, 100%); }
 h1 { max-width: 600px; margin: 10px 0 12px; color: #1d1d1f; font-size: 48px; line-height: 1.08; letter-spacing: -1.5px; }
 .lead { max-width: 650px; margin: 0; color: #6e6e73; font-size: 20px; line-height: 1.5; }
 .features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 34px 0 18px; }
+.resume-session { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin: 18px 0; padding: 14px 16px; border: 1px solid #b8dfc2; border-radius: 14px; background: #f4fbf6; }
+.resume-session h2 { margin: 4px 0; font-size: 18px; }
+.resume-session p { margin: 0; font-size: 12px; }
+.resume-session small { color: #6e6e73; font-size: 10px; }
+.resume-session .btn { flex: none; }
 article { min-height: 132px; padding: 18px; border: 1px solid #e5e5e7; border-radius: 14px; background: #fff; }
 article strong, article span { display: block; }
 article strong { margin-bottom: 8px; color: #1d1d1f; }

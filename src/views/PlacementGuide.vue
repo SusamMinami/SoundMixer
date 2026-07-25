@@ -105,15 +105,17 @@ import {
 import {
   createMeasurementSession,
   playMeasurementSweep,
-  submitMeasurementRecording,
+  submitAuxiliaryMeasurementRecording,
   type MeasurementResult,
 } from '../services/backend'
 import { measurementPeer } from '../services/webrtc'
 import {
   calibrationResult,
   config,
+  currentMeasurementContext,
   measurementResults,
   measurementSession,
+  setMeasurementSession,
   usbMicrophoneCalibration,
 } from '../stores/tuning'
 
@@ -202,11 +204,12 @@ async function runPlacementTest() {
   publishMobileWorkflow()
   try {
     if (!measurementSession.value) {
-      measurementSession.value = await createMeasurementSession(
+      setMeasurementSession(await createMeasurementSession(
         channelLayoutForDeviceType(config.deviceType),
         config.listeningMode,
+        currentMeasurementContext(),
         config.connectionMode === 'usb' ? usbMicrophoneCalibration.value : null,
-      )
+      ))
     }
     measurementResults.value = []
     calibrationResult.value = null
@@ -216,8 +219,8 @@ async function runPlacementTest() {
       total: 5,
       name: '主听音位 · 摆位检查',
     })
-    const left = await captureChannel(0, 1, '正在播放左声道扫频')
-    const right = await captureChannel(1, 2, '正在播放右声道扫频')
+    const left = await captureChannel(0, '正在播放左声道扫频')
+    const right = await captureChannel(1, '正在播放右声道扫频')
     placementResult.value = compareChannels(left, right)
     testStatus.value = placementResult.value.passed ? 'passed' : 'warning'
   } catch (error) {
@@ -236,7 +239,6 @@ async function runPlacementTest() {
 
 async function captureChannel(
   channel: number,
-  measurementKey: number,
   label: string,
 ): Promise<MeasurementResult> {
   captured.length = 0
@@ -253,8 +255,7 @@ async function captureChannel(
   await measurementPeer.stopMeasurement(captureId)
   activeCaptureId = null
   if (!captured.length) throw new Error('没有收到手机 PCM，请检查实时波形')
-  return submitMeasurementRecording(
-    measurementKey,
+  return submitAuxiliaryMeasurementRecording(
     capturedSampleRate,
     [...captured],
   )

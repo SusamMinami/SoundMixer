@@ -62,8 +62,11 @@
               <p><strong>氛围：</strong>提高环境分离与后方能量，适合非固定听音位，不追求强甜点位。</p>
               <p>
                 插件的 2048 样本是所有声道一致的算法延迟，不是音箱距离补偿。
-                当前版本尚未写入逐声道距离延迟，因为手机与电脑的独立时钟偏移需要先校正；
-                未经校验直接换算距离会造成错误声像。
+                {{
+                  calibrationResult?.distance_compensation
+                    ? '当前方案已使用连续锚点拟合校正手机与电脑的时钟偏移，并写入逐声道距离延迟。'
+                    : '本次没有距离补偿结果，所有声道保持相同的算法延迟。'
+                }}
               </p>
             </div>
           </details>
@@ -133,6 +136,17 @@
         <span v-if="profileMessage" class="profile-message">{{ profileMessage }}</span>
       </section>
 
+      <VerificationPanel
+        v-if="
+          platformCapabilities.supports_post_correction_verification
+          && isPro
+          && calibrationResult
+          && measurementSession
+        "
+        :ready="applied && correctionEnabled"
+        @busy="verificationBusy = $event"
+      />
+
       <div
         v-if="
           isPro
@@ -159,7 +173,7 @@
       </div>
 
       <div class="actions">
-        <button class="btn btn-secondary" @click="back">
+        <button class="btn btn-secondary" :disabled="verificationBusy" @click="back">
           {{ loadedProfileId ? '返回首页' : '返回微调' }}
         </button>
         <button
@@ -172,19 +186,26 @@
         <button
           v-else-if="applied"
           class="btn btn-secondary"
-          :disabled="busy"
+          :disabled="
+            busy
+            || verificationBusy
+            || !platformCapabilities.supports_system_eq_toggle
+          "
           @click="toggleAB"
         >
           {{ correctionEnabled ? 'A：试听原始声音' : 'B：试听校正声音' }}
         </button>
         <button
-          v-else
+          v-else-if="platformCapabilities.supports_system_eq_apply"
           class="btn btn-primary"
-          :disabled="busy || eqStatus?.device_apo_enabled !== true"
+          :disabled="busy || verificationBusy || !systemEqReady"
           @click="apply"
         >
           {{ busy ? '正在应用…' : '应用到系统' }}
         </button>
+        <span v-else class="platform-limit">
+          {{ platformCapabilities.display_name }} 当前可保存方案与查看结果，系统级应用尚未启用
+        </span>
       </div>
       <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
     </section>
@@ -195,6 +216,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AcousticResultChart from '../components/AcousticResultChart.vue'
+import VerificationPanel from '../components/VerificationPanel.vue'
 import {
   applyCorrection,
   applySavedProfile,
@@ -217,9 +239,11 @@ import {
   currentUpmixConfig,
   loadedProfileId,
   loadedProfileName,
+  measurementSession,
   measurementResults,
 } from '../stores/tuning'
 import { isPro } from '../stores/account'
+import { platformCapabilities } from '../stores/platform'
 
 const router = useRouter()
 const eqStatus = ref<EqBackendStatus | null>(null)
@@ -227,6 +251,7 @@ const applied = ref(false)
 const busy = ref(false)
 const savingProfile = ref(false)
 const previewingUpmix = ref(false)
+const verificationBusy = ref(false)
 const errorMessage = ref('')
 const profileMessage = ref('')
 const profileName = ref('')
@@ -234,7 +259,8 @@ const selectedOutputName = ref('')
 const selectedOutputSampleRate = ref(48_000)
 const upmixPreview = ref<UpmixPreview | null>(null)
 const isUpmixLayout = computed(
-  () => config.deviceType === '4.0' || config.deviceType === '5.1',
+  () => platformCapabilities.supports_system_upmix
+    && (config.deviceType === '4.0' || config.deviceType === '5.1'),
 )
 const upmixModes = computed<Array<{ id: UpmixMode; name: string; description: string }>>(() => [
   { id: 'music', name: '音乐', description: '前声场稳定，环绕只承载自然环境信息' },
@@ -263,6 +289,18 @@ const viewingInactiveProfile = computed(() => (
   && loadedProfileId.value !== activeProfileId.value
   && correctionEnabled.value
 ))
+const systemEqReady = computed(() => {
+  if (!platformCapabilities.supports_system_eq_apply || !eqStatus.value?.installed) return false
+  return eqStatus.value.backend === 'equalizer-apo'
+    ? eqStatus.value.device_apo_enabled === true
+    : true
+})
+
+function effectiveUpmixConfig() {
+  return platformCapabilities.supports_system_upmix
+    ? currentUpmixConfig(selectedOutputSampleRate.value)
+    : null
+}
 
 async function apply() {
   busy.value = true
@@ -276,7 +314,7 @@ async function apply() {
       await applyCorrection(
         profileName.value || '当前音响',
         config.outputDeviceId,
-        currentUpmixConfig(selectedOutputSampleRate.value),
+        effectiveUpmixConfig(),
       )
     }
     correctionEnabled.value = true
@@ -303,7 +341,7 @@ function selectUpmixMode(mode: UpmixMode) {
 }
 
 async function validateUpmix() {
-  const upmixConfig = currentUpmixConfig(selectedOutputSampleRate.value)
+  const upmixConfig = effectiveUpmixConfig()
   if (!upmixConfig) return
   previewingUpmix.value = true
   errorMessage.value = ''
@@ -336,7 +374,7 @@ async function saveProfile(activate = false) {
       output_device_id: config.outputDeviceId,
       output_device_name: selectedOutputName.value || config.outputDeviceId,
       device_type: config.deviceType || 'unknown',
-      upmix_config: currentUpmixConfig(selectedOutputSampleRate.value),
+      upmix_config: effectiveUpmixConfig(),
       mark_active: activate || (applied.value && !viewingInactiveProfile.value),
     })
     loadedProfileId.value = profile.id
@@ -364,10 +402,8 @@ async function refreshEqStatus() {
   errorMessage.value = ''
   try {
     eqStatus.value = await getEqStatus(config.outputDeviceId)
-    correctionEnabled.value = eqStatus.value.enabled
-      && eqStatus.value.device_apo_enabled === true
-    applied.value = eqStatus.value.configured
-      && eqStatus.value.device_apo_enabled === true
+    correctionEnabled.value = eqStatus.value.enabled && systemEqReady.value
+    applied.value = eqStatus.value.configured && systemEqReady.value
       && (!loadedProfileId.value || loadedProfileId.value === activeProfileId.value)
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : String(error)
@@ -419,10 +455,8 @@ onMounted(async () => {
   if (!isPro.value) return
   try {
     eqStatus.value = await getEqStatus(config.outputDeviceId)
-    correctionEnabled.value = eqStatus.value.enabled
-      && eqStatus.value.device_apo_enabled === true
-    applied.value = eqStatus.value.configured
-      && eqStatus.value.device_apo_enabled === true
+    correctionEnabled.value = eqStatus.value.enabled && systemEqReady.value
+    applied.value = eqStatus.value.configured && systemEqReady.value
       && (!loadedProfileId.value || loadedProfileId.value === activeProfileId.value)
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : String(error)
@@ -480,6 +514,7 @@ p { color: #6e6e73; }
 .save-row input { min-width: 0; padding: 9px 10px; border: 1px solid #d2d2d7; border-radius: 8px; }
 .profile-message { grid-column: 1 / -1; color: #187a31; font-size: 11px; }
 .actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; }
+.platform-limit { align-self: center; max-width: 360px; color: #6e6e73; font-size: 11px; text-align: right; }
 .error { margin-top: 14px; color: #b42318; text-align: right; }
 @media (max-width: 720px) {
   .upmix-modes, .upmix-controls, .profile-save { grid-template-columns: 1fr; }

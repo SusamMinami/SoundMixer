@@ -1,16 +1,22 @@
-import { reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import type {
   CalibrationResult,
   DistanceCompensationResult,
+  FailedMeasurementInfo,
   MeasurementResult,
+  MeasurementRecoveryInfo,
   MeasurementSessionInfo,
+  MeasurementSessionContext,
   ListeningMode,
   MicrophoneCalibrationProfile,
   NoiseProfileSummary,
+  RawRecordingInfo,
   SubwooferIntegrationResult,
   UpmixConfig,
   UpmixMode,
+  VerificationChannelResult,
 } from '../services/backend'
+import { getMeasurementRecovery } from '../services/backend'
 
 export type DeviceType = 'wired' | 'bluetooth-pc' | 'bluetooth-phone' | '2.1' | '4.0' | '5.1'
 export type ConnectionMode = 'web' | 'app' | 'usb'
@@ -73,6 +79,8 @@ export const config = reactive<TuningConfig>({
 
 export const phoneConnected = ref(false)
 export const serverUrl = ref('')
+export const channelVerificationDeviceId = ref<string | null>(null)
+export const verifiedOutputChannels = ref<number[]>([])
 export const usbMicrophoneCalibration = ref<MicrophoneCalibrationProfile | null>(null)
 export const microphoneLevelCalibration = ref<MicrophoneLevelCalibration | null>(null)
 export const measurementSession = ref<MeasurementSessionInfo | null>(null)
@@ -81,12 +89,172 @@ export const subwooferIntegration = ref<SubwooferIntegrationResult | null>(null)
 export const distanceCompensation = ref<DistanceCompensationResult | null>(null)
 export const measurementResults = ref<MeasurementResult[]>([])
 export const roomScanResults = ref<MeasurementResult[]>([])
+export const measurementRecordResults = ref<Record<number, MeasurementResult>>({})
+export const failedMeasurements = ref<FailedMeasurementInfo[]>([])
+export const rawRecordings = ref<RawRecordingInfo[]>([])
+export const rawRecordingDirectory = ref('')
+export const measurementRecoveryUpdatedAt = ref<number | null>(null)
+export const hasResumableMeasurement = computed(() => (
+  !!measurementSession.value
+  && (
+    Object.keys(measurementRecordResults.value).length > 0
+    || failedMeasurements.value.length > 0
+  )
+))
 export const calibrationResult = ref<CalibrationResult | null>(null)
+export const verificationResults = ref<VerificationChannelResult[]>([])
 export const correctionEnabled = ref(false)
 export const activeProfileId = ref<string | null>(null)
 export const activeProfileName = ref('')
 export const loadedProfileId = ref<string | null>(null)
 export const loadedProfileName = ref('')
+
+export function currentMeasurementContext(): MeasurementSessionContext {
+  return {
+    device_type: config.deviceType ?? 'wired',
+    output_device_id: config.outputDeviceId,
+    connection_mode: config.connectionMode,
+  }
+}
+
+export function setMeasurementSession(session: MeasurementSessionInfo): void {
+  measurementSession.value = session
+  rawRecordingDirectory.value = session.raw_directory
+}
+
+export function applyMeasurementRecovery(recovery: MeasurementRecoveryInfo): void {
+  setMeasurementSession(recovery.session)
+  if (
+    ['wired', 'bluetooth-pc', 'bluetooth-phone', '2.1', '4.0', '5.1']
+      .includes(recovery.context.device_type)
+  ) {
+    config.deviceType = recovery.context.device_type as DeviceType
+  }
+  if (['web', 'app', 'usb'].includes(recovery.context.connection_mode)) {
+    config.connectionMode = recovery.context.connection_mode as ConnectionMode
+  }
+  config.outputDeviceId = recovery.context.output_device_id
+  config.listeningMode = recovery.session.listening_mode
+  ambientNoiseProfile.value = recovery.noise_profile
+  distanceCompensation.value = recovery.distance_compensation
+  measurementRecordResults.value = Object.fromEntries(
+    Object.entries(recovery.measurements).map(([key, value]) => [Number(key), value]),
+  )
+  failedMeasurements.value = recovery.failed_measurements
+  rawRecordings.value = recovery.raw_recordings
+  rawRecordingDirectory.value = recovery.raw_directory
+  measurementRecoveryUpdatedAt.value = recovery.updated_at
+  rebuildMeasurementSummaries()
+}
+
+export async function restoreMeasurementSession(): Promise<MeasurementRecoveryInfo | null> {
+  const recovery = await getMeasurementRecovery()
+  if (recovery) applyMeasurementRecovery(recovery)
+  return recovery
+}
+
+export function updateMeasurementRecord(key: number, result: MeasurementResult): void {
+  measurementRecordResults.value = {
+    ...measurementRecordResults.value,
+    [key]: result,
+  }
+  failedMeasurements.value = failedMeasurements.value.filter(
+    (failure) => failure.measurement_key !== key,
+  )
+  rebuildMeasurementSummaries()
+}
+
+export function markMeasurementRecordFailed(
+  key: number,
+  failure: FailedMeasurementInfo,
+): void {
+  const records = { ...measurementRecordResults.value }
+  delete records[key]
+  measurementRecordResults.value = records
+  failedMeasurements.value = [
+    ...failedMeasurements.value.filter((item) => item.measurement_key !== key),
+    failure,
+  ]
+  rebuildMeasurementSummaries()
+}
+
+export function resetMeasurementRecoveryState(): void {
+  measurementRecordResults.value = {}
+  failedMeasurements.value = []
+  rawRecordings.value = []
+  rawRecordingDirectory.value = ''
+  measurementRecoveryUpdatedAt.value = null
+}
+
+export function rebuildMeasurementSummaries(): void {
+  const session = measurementSession.value
+  if (!session) {
+    measurementResults.value = []
+    roomScanResults.value = []
+    return
+  }
+  const failed = new Set(failedMeasurements.value.map((item) => item.measurement_key))
+  if (session.listening_mode === 'whole-room') {
+    const scans: MeasurementResult[] = []
+    session.channels.forEach((_, channelIndex) => {
+      const key = channelIndex + 1
+      const result = measurementRecordResults.value[key]
+      if (result && !failed.has(key)) scans[channelIndex] = result
+    })
+    roomScanResults.value = scans
+    const visible = session.channels
+      .map((channel, index) => ({ channel, result: scans[index] }))
+      .filter(({ channel, result }) => !channel.is_lfe && !!result)
+    if (visible.length !== session.channels.filter((channel) => !channel.is_lfe).length) {
+      measurementResults.value = []
+      return
+    }
+    const reference = visible[0]?.result
+    if (!reference) {
+      measurementResults.value = []
+      return
+    }
+    measurementResults.value = [{
+      ...reference,
+      magnitude_db: reference.magnitude_db.map((_, frequencyIndex) => {
+        const power = visible.reduce(
+          (sum, item) => sum + 10 ** (item.result!.magnitude_db[frequencyIndex] / 10),
+          0,
+        ) / visible.length
+        return 10 * Math.log10(power)
+      }),
+    }]
+    return
+  }
+
+  const points: MeasurementResult[] = []
+  const channelCount = session.channels.length
+  for (let pointIndex = 0; pointIndex < 5; pointIndex++) {
+    const entries = session.channels.map((channel, channelIndex) => {
+      const key = pointIndex * channelCount + channelIndex + 1
+      return {
+        channel,
+        result: failed.has(key) ? undefined : measurementRecordResults.value[key],
+      }
+    })
+    if (entries.some(({ result }) => !result)) continue
+    const displayed = entries.filter(({ channel }) => !channel.is_lfe)
+    const source = displayed.length ? displayed : entries
+    const reference = source[0].result!
+    points[pointIndex] = {
+      ...reference,
+      magnitude_db: reference.magnitude_db.map((_, frequencyIndex) => {
+        const linear = source.reduce(
+          (sum, item) => sum + 10 ** (item.result!.magnitude_db[frequencyIndex] / 20),
+          0,
+        ) / source.length
+        return 20 * Math.log10(linear)
+      }),
+    }
+  }
+  measurementResults.value = points
+  roomScanResults.value = []
+}
 
 export function currentUpmixConfig(sampleRate = 48_000): UpmixConfig | null {
   if (

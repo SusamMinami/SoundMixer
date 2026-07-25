@@ -9,6 +9,17 @@
     @back="back"
   >
     <div class="measure-page">
+      <section v-if="rawRecordingDirectory" class="recovery-banner">
+        <div>
+          <span class="eyebrow">自动恢复已开启</span>
+          <strong>每次原始录音都会保存为 Float32 WAV</strong>
+          <small>{{ rawRecordingDirectory }}</small>
+        </div>
+        <span v-if="failedMeasurements.length" class="failure-count">
+          {{ failedMeasurements.length }} 个声道待单独重测
+        </span>
+      </section>
+
       <section class="panel">
         <div class="progress-row">
           <span class="eyebrow">测量进度</span>
@@ -22,6 +33,7 @@
             :class="{
               active: currentPoint === index + 1,
               done: measurementResults[index],
+              failed: pointFailures(index + 1).length,
             }"
             :disabled="measuring"
             @click="selectPoint(index + 1)"
@@ -29,7 +41,7 @@
             <span>{{ index + 1 }}</span>
             <div>
               <strong>{{ name }}</strong>
-              <small>{{ measurementResults[index] ? '已完成' : '待测量' }}</small>
+              <small>{{ pointStatus(index + 1) }}</small>
             </div>
           </button>
         </div>
@@ -41,6 +53,7 @@
             :class="{
               active: currentRoomChannel === index,
               done: roomScanResults[index],
+              failed: roomFailure(index),
             }"
             :disabled="measuring"
             @click="selectRoomChannel(index)"
@@ -48,7 +61,9 @@
             <span>{{ index + 1 }}</span>
             <div>
               <strong>{{ channel.label }}</strong>
-              <small>{{ roomScanResults[index] ? '已完成空间扫描' : '待扫描' }}</small>
+              <small>
+                {{ roomFailure(index) ? '扫描失败，待单独重测' : roomScanResults[index] ? '已完成空间扫描' : '待扫描' }}
+              </small>
             </div>
           </button>
         </div>
@@ -75,8 +90,29 @@
             title="当前扫频实时输入"
             compact
           />
+          <div v-if="currentPointFailures.length" class="failed-channel-list">
+            <button
+              v-for="failure in currentPointFailures"
+              :key="failure.measurement_key"
+              type="button"
+              :disabled="measuring"
+              @click="retryFailedMeasurement(failure)"
+            >
+              <span>{{ failure.channel_label }}</span>
+              <small>{{ failure.error }}</small>
+              <strong>只重测此声道</strong>
+            </button>
+          </div>
           <button class="btn btn-primary" :disabled="measuring" @click="measurePoint">
-            {{ measuring ? '正在测量…' : measurementResults[currentPoint - 1] ? '重新测量此位置' : '开始测量' }}
+            {{
+              measuring
+                ? '正在测量…'
+                : currentPointFailures.length
+                  ? '重测失败和缺失声道'
+                  : measurementResults[currentPoint - 1]
+                    ? '重新测量此位置'
+                    : '开始测量'
+            }}
           </button>
           <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
         </div>
@@ -106,6 +142,17 @@
             title="移动麦克风实时输入"
             compact
           />
+          <div v-if="currentRoomFailure" class="failed-channel-list">
+            <button
+              type="button"
+              :disabled="measuring"
+              @click="retryFailedMeasurement(currentRoomFailure)"
+            >
+              <span>{{ currentRoomFailure.channel_label }}</span>
+              <small>{{ currentRoomFailure.error }}</small>
+              <strong>只重测此声道</strong>
+            </button>
+          </div>
           <button class="btn btn-primary" :disabled="measuring" @click="measureWholeRoomChannel">
             {{ measuring ? '正在扫描房间…' : roomScanResults[currentRoomChannel] ? '重新扫描此声道' : '开始扫描此声道' }}
           </button>
@@ -159,19 +206,27 @@ import {
 } from '../models/workflow'
 import {
   createMeasurementSession,
+  markMeasurementFailed,
   playMeasurementSweep,
   playRoomScanSignal,
   submitMeasurementRecording,
   submitRoomScanRecording,
   type MeasurementChannel,
-  type MeasurementResult,
+  type FailedMeasurementInfo,
 } from '../services/backend'
 import { measurementPeer } from '../services/webrtc'
 import {
   config,
+  currentMeasurementContext,
+  failedMeasurements,
+  measurementRecordResults,
   measurementResults,
   measurementSession,
+  rawRecordingDirectory,
+  restoreMeasurementSession,
   roomScanResults,
+  setMeasurementSession,
+  updateMeasurementRecord,
   usbMicrophoneCalibration,
 } from '../stores/tuning'
 
@@ -190,6 +245,7 @@ let disposeStatus: (() => void) | null = null
 let disposeRemoteAction: (() => void) | null = null
 let captureSequence = 0
 let activeCaptureId: number | null = null
+let forcedRetryChannelIndex: number | null = null
 
 const pointNames = [
   '主听音位',
@@ -238,8 +294,34 @@ const completedCount = computed(() => (
     ? roomScanResults.value.filter(Boolean).length
     : measurementResults.value.filter(Boolean).length
 ))
-const allComplete = computed(() => completedCount.value === totalMeasurements.value)
+const allComplete = computed(() => (
+  completedCount.value === totalMeasurements.value
+  && failedMeasurements.value.length === 0
+))
 const layoutId = computed(() => layoutForDeviceType(config.deviceType))
+const currentPointFailures = computed(() => pointFailures(currentPoint.value))
+const currentRoomFailure = computed(
+  () => failedMeasurements.value.find(
+    (failure) => failure.point_index === null
+      && failure.channel_index === currentRoomChannel.value,
+  ) ?? null,
+)
+
+function pointFailures(point: number) {
+  return failedMeasurements.value.filter((failure) => failure.point_index === point)
+}
+
+function roomFailure(channelIndex: number) {
+  return failedMeasurements.value.some(
+    (failure) => failure.point_index === null && failure.channel_index === channelIndex,
+  )
+}
+
+function pointStatus(point: number) {
+  const failures = pointFailures(point)
+  if (failures.length) return `${failures.length} 个声道待重测`
+  return measurementResults.value[point - 1] ? '已完成' : '待测量'
+}
 
 function selectPoint(point: number) {
   currentPoint.value = point
@@ -258,44 +340,69 @@ async function measurePoint() {
   publishMobileWorkflow()
   try {
     if (!measurementSession.value) {
-      measurementSession.value = await createMeasurementSession(
+      setMeasurementSession(await createMeasurementSession(
         channelLayoutForDeviceType(config.deviceType),
         config.listeningMode,
+        currentMeasurementContext(),
         config.connectionMode === 'usb' ? usbMicrophoneCalibration.value : null,
-      )
+      ))
     }
+    const session = measurementSession.value
+    if (!session) throw new Error('测量会话创建失败')
     measurementPeer.send({
       type: 'measurement-point',
       point: currentPoint.value,
       total: pointNames.length,
       name: currentPointName.value,
     })
-    const channelResults: Array<{
-      channel: MeasurementChannel
-      result: MeasurementResult
-    }> = []
-    for (const [channelIndex, channel] of measurementSession.value.channels.entries()) {
-      const result = await captureChannel(
-        channel,
-        channelIndex,
-        `播放${channel.label}扫频`,
-      )
-      channelResults.push({ channel, result })
+    const channels = session.channels
+    const keys = channels.map((_, channelIndex) => measurementKey(
+      currentPoint.value,
+      channelIndex,
+      channels.length,
+    ))
+    const failedKeys = new Set(
+      currentPointFailures.value.map((failure) => failure.measurement_key),
+    )
+    const pointWasComplete = keys.every(
+      (key) => measurementRecordResults.value[key] && !failedKeys.has(key),
+    )
+    const targetChannelIndices = forcedRetryChannelIndex !== null
+      ? [forcedRetryChannelIndex]
+      : pointWasComplete
+        ? channels.map((_, index) => index)
+        : channels
+            .map((_, index) => index)
+            .filter((index) => {
+              const key = keys[index]
+              return !measurementRecordResults.value[key] || failedKeys.has(key)
+            })
+    forcedRetryChannelIndex = null
+    const failures: string[] = []
+    for (const channelIndex of targetChannelIndices) {
+      const channel = channels[channelIndex]
+      const key = keys[channelIndex]
+      try {
+        const result = await captureChannel(
+          channel,
+          key,
+          `播放${channel.label}扫频`,
+        )
+        updateMeasurementRecord(key, result)
+      } catch (error) {
+        if (activeCaptureId !== null) {
+          try { await measurementPeer.stopMeasurement(activeCaptureId) } catch {}
+          activeCaptureId = null
+        }
+        const message = error instanceof Error ? error.message : String(error)
+        await markMeasurementFailed(key, false, message)
+        failures.push(`${channel.label}：${message}`)
+      }
     }
-    const displayedResults = channelResults.filter(({ channel }) => !channel.is_lfe)
-    const reference = (displayedResults[0] ?? channelResults[0]).result
-    const result = {
-      ...reference,
-      magnitude_db: reference.magnitude_db.map((_, index) => {
-        const linear = displayedResults.reduce(
-          (sum, item) => sum + 10 ** (item.result.magnitude_db[index] / 20),
-          0,
-        ) / displayedResults.length
-        return 20 * Math.log10(linear)
-      }),
+    if (failures.length) {
+      await restoreMeasurementSession()
+      errorMessage.value = `以下声道未完成，可单独重测：${failures.join('；')}`
     }
-    measurementResults.value[currentPoint.value - 1] = result
-    measurementResults.value = [...measurementResults.value]
     const nextIncomplete = measurementResults.value.findIndex((value) => !value)
     if (nextIncomplete >= 0) currentPoint.value = nextIncomplete + 1
     await nextTick()
@@ -318,23 +425,28 @@ async function measureWholeRoomChannel() {
   measuring.value = true
   captured.length = 0
   publishMobileWorkflow()
+  let attemptedKey: number | null = null
   try {
     if (!measurementSession.value) {
-      measurementSession.value = await createMeasurementSession(
+      setMeasurementSession(await createMeasurementSession(
         channelLayoutForDeviceType(config.deviceType),
         config.listeningMode,
+        currentMeasurementContext(),
         config.connectionMode === 'usb' ? usbMicrophoneCalibration.value : null,
-      )
+      ))
     }
-    const channel = measurementSession.value.channels[currentRoomChannel.value]
+    const session = measurementSession.value
+    if (!session) throw new Error('测量会话创建失败')
+    const channel = session.channels[currentRoomChannel.value]
     if (!channel) throw new Error('找不到要扫描的输出声道')
+    attemptedKey = currentRoomChannel.value + 1
     const captureId = ++captureSequence
     activeCaptureId = captureId
     activeChannels.value = activeChannelsForSweep(layoutId.value, channel.output_channel)
     measurementPeer.send({
       type: 'measurement-point',
       point: currentRoomChannel.value + 1,
-      total: measurementSession.value.channels.length,
+      total: session.channels.length,
       name: `全屋扫描 · ${channel.label}`,
     })
     measurementPeer.send({ type: 'start-measurement', captureId })
@@ -348,15 +460,13 @@ async function measureWholeRoomChannel() {
       capturedSampleRate,
       [...captured],
     )
-    roomScanResults.value[currentRoomChannel.value] = result
-    roomScanResults.value = [...roomScanResults.value]
-    const nextIncomplete = measurementSession.value.channels.findIndex(
+    updateMeasurementRecord(attemptedKey, result)
+    const nextIncomplete = session.channels.findIndex(
       (_, index) => !roomScanResults.value[index],
     )
     if (nextIncomplete >= 0) {
       currentRoomChannel.value = nextIncomplete
     } else {
-      buildWholeRoomSummary()
       await nextTick()
       drawChart()
     }
@@ -365,7 +475,12 @@ async function measureWholeRoomChannel() {
       try { await measurementPeer.stopMeasurement(activeCaptureId) } catch {}
       activeCaptureId = null
     }
-    errorMessage.value = error instanceof Error ? error.message : String(error)
+    const message = error instanceof Error ? error.message : String(error)
+    if (attemptedKey !== null) {
+      await markMeasurementFailed(attemptedKey, true, message)
+      await restoreMeasurementSession()
+    }
+    errorMessage.value = message
   } finally {
     measuring.value = false
     activeChannels.value = []
@@ -373,29 +488,9 @@ async function measureWholeRoomChannel() {
   }
 }
 
-function buildWholeRoomSummary() {
-  const session = measurementSession.value
-  if (!session) return
-  const visible = session.channels
-    .map((channel, index) => ({ channel, result: roomScanResults.value[index] }))
-    .filter(({ channel, result }) => !channel.is_lfe && !!result)
-  if (!visible.length) return
-  const reference = visible[0].result!
-  measurementResults.value = [{
-    ...reference,
-    magnitude_db: reference.magnitude_db.map((_, frequencyIndex) => {
-      const power = visible.reduce(
-        (sum, item) => sum + 10 ** (item.result!.magnitude_db[frequencyIndex] / 10),
-        0,
-      ) / visible.length
-      return 10 * Math.log10(power)
-    }),
-  }]
-}
-
 async function captureChannel(
   channel: MeasurementChannel,
-  channelIndex: number,
+  key: number,
   label: string,
 ) {
   captured.length = 0
@@ -411,15 +506,27 @@ async function captureChannel(
   await wait(850)
   await measurementPeer.stopMeasurement(captureId)
   activeCaptureId = null
-  const measurementKey = (currentPoint.value - 1)
-    * measurementSession.value!.channels.length
-    + channelIndex
-    + 1
+  if (!captured.length) throw new Error('没有收到手机 PCM，请检查实时波形')
   return submitMeasurementRecording(
-    measurementKey,
+    key,
     capturedSampleRate,
     [...captured],
   )
+}
+
+function measurementKey(point: number, channelIndex: number, channelCount: number) {
+  return (point - 1) * channelCount + channelIndex + 1
+}
+
+function retryFailedMeasurement(failure: FailedMeasurementInfo) {
+  if (failure.point_index === null) {
+    currentRoomChannel.value = failure.channel_index
+    void measureWholeRoomChannel()
+    return
+  }
+  currentPoint.value = failure.point_index
+  forcedRetryChannelIndex = failure.channel_index
+  void measurePoint()
 }
 
 function drawChart() {
@@ -601,6 +708,9 @@ onMounted(() => {
   if (allComplete.value) nextTick(drawChart)
 })
 onUnmounted(() => {
+  if (activeCaptureId !== null) {
+    void measurementPeer.stopMeasurement(activeCaptureId).catch(() => {})
+  }
   disposeAudio?.()
   disposeStatus?.()
   disposeRemoteAction?.()
@@ -616,6 +726,11 @@ const back = () => router.push(routeBeforeMeasurement(
 
 <style scoped>
 .measure-page { width: 760px; max-width: 100%; display: grid; grid-template-columns: 240px 1fr; gap: 16px; }
+.recovery-banner { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 11px 14px; border: 1px solid #b8dfc2; border-radius: 12px; background: #f4fbf6; }
+.recovery-banner strong, .recovery-banner small { display: block; }
+.recovery-banner strong { margin-top: 3px; color: #1d1d1f; font-size: 12px; }
+.recovery-banner small { max-width: 560px; margin-top: 2px; overflow: hidden; color: #6e6e73; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.failure-count { flex: none; color: #9a4d00; font-size: 10px; font-weight: 700; }
 .panel { padding: 22px; border: 1px solid #e5e5e7; border-radius: 18px; background: #fff; }
 .progress-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
 .eyebrow { color: #0066cc; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .6px; }
@@ -626,12 +741,18 @@ const back = () => router.push(routeBeforeMeasurement(
 .point small { margin-top: 2px; color: #8e8e93; }
 .point.active { border-color: #0066cc; background: #f2f8ff; }
 .point.done > span { background: #dff7e5; color: #187a31; }
+.point.failed { border-color: #e9b76e; background: #fff9ef; }
+.point.failed > span { background: #ffe4bd; color: #8a4b08; }
 .work-area { min-height: 390px; display: grid; place-items: center; }
 .instruction, .result-area { width: 100%; text-align: center; }
 h3 { margin: 9px 0; color: #1d1d1f; font-size: 24px; }
 p { color: #6e6e73; line-height: 1.55; }
 .measurement-waveform { margin: 18px 0; }
 .measurement-model { margin: 18px 0 12px; }
+.failed-channel-list { display: grid; gap: 6px; margin: 12px 0; }
+.failed-channel-list button { display: grid; grid-template-columns: minmax(90px, auto) 1fr auto; gap: 10px; align-items: center; width: 100%; padding: 9px 11px; border: 1px solid #e9b76e; border-radius: 9px; background: #fff9ef; color: #1d1d1f; text-align: left; cursor: pointer; }
+.failed-channel-list small { overflow: hidden; color: #8a4b08; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.failed-channel-list strong { color: #0066cc; font-size: 10px; }
 .scan-guidance { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin: 16px 0; }
 .scan-guidance span { padding: 9px; background: #f5f5f7; color: #6e6e73; font-size: 9px; }
 .scan-guidance strong { display: block; margin-bottom: 3px; color: #1d1d1f; font-size: 11px; }

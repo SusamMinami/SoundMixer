@@ -1,5 +1,7 @@
 #[cfg(target_os = "windows")]
 use crate::audio_output::{equalizer_apo_enabled, output_device_channel_count, output_device_name};
+#[cfg(target_os = "macos")]
+use crate::macos_process_tap::MacProcessTapBackend;
 use async_trait::async_trait;
 #[cfg(target_os = "windows")]
 use dsp_core::UpmixMode;
@@ -474,46 +476,6 @@ fn write_float_wav(path: &Path, fir: &MixedPhaseFir) -> Result<(), String> {
     writer
         .finalize()
         .map_err(|error| format!("无法完成 FIR WAV: {error}"))
-}
-
-#[cfg(target_os = "macos")]
-struct MacProcessTapBackend {
-    _state_dir: PathBuf,
-}
-
-#[cfg(target_os = "macos")]
-impl MacProcessTapBackend {
-    fn new(state_dir: PathBuf) -> Self {
-        Self {
-            _state_dir: state_dir,
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-#[async_trait]
-impl SystemEqBackend for MacProcessTapBackend {
-    async fn status(&self, output_device_id: Option<&str>) -> EqBackendStatus {
-        EqBackendStatus {
-            backend: "core-audio-process-tap".to_string(),
-            installed: false,
-            configured: false,
-            enabled: false,
-            selected_device_id: output_device_id.map(str::to_string),
-            selected_device_name: None,
-            device_apo_enabled: None,
-            root_include_registered: false,
-            message: "macOS 测量与滤波器预览可用；系统级 Core Audio 校正仍在开发".to_string(),
-        }
-    }
-
-    async fn apply(&self, _profile: &EqProfile) -> Result<(), String> {
-        Err("请在 macOS 上完成 Core Audio 原生桥接构建".to_string())
-    }
-
-    async fn set_enabled(&self, _enabled: bool) -> Result<(), String> {
-        Err("请在 macOS 上完成 Core Audio 原生桥接构建".to_string())
-    }
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]

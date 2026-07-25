@@ -64,7 +64,7 @@
         <div class="settings-grid">
           <div class="output-settings">
             <div v-if="selectedType !== 'bluetooth-phone'" class="output-device">
-              <label for="outputDevice">扫频输出设备</label>
+              <label for="outputDevice">{{ outputDeviceLabel }}</label>
               <select id="outputDevice" v-model="config.outputDeviceId">
                 <option v-for="device in outputDevices" :key="device.id" :value="device.id">
                   {{ device.name }}{{ device.is_default ? '（系统默认）' : '' }} · {{ formatSampleRate(device.sample_rate) }}
@@ -74,36 +74,43 @@
                 v-if="selectedOutputDevice"
                 class="device-status"
                 :class="{
-                  ready: selectedOutputDevice.apo_enabled === true,
-                  warning: selectedOutputDevice.apo_enabled === false,
+                  ready: platformCapabilities.supports_device_selector
+                    && selectedOutputDevice.apo_enabled === true,
+                  warning: platformCapabilities.supports_device_selector
+                    && selectedOutputDevice.apo_enabled === false,
                 }"
               >
                 <strong>
-                  Windows 当前混音：{{ selectedOutputDevice.channels }} 声道 · {{ formatSampleRate(selectedOutputDevice.sample_rate) }}
+                  {{ outputStatusTitle }}：{{ selectedOutputDevice.channels }} 声道 · {{ formatSampleRate(selectedOutputDevice.sample_rate) }}
                 </strong>
-                <span>
+                <span v-if="platformCapabilities.supports_endpoint_metadata">
                   {{ selectedOutputDevice.is_hdmi ? 'HDMI / DisplayPort 音频端点' : '本地或 USB 音频端点' }}
                   <template v-if="selectedOutputDevice.speaker_positions.length">
                     · {{ selectedOutputDevice.speaker_positions.join(' / ') }}
                   </template>
                 </span>
-                <span v-if="selectedOutputDevice.apo_enabled === true">
-                  Equalizer APO 已为此设备启用
-                </span>
-                <span v-else-if="selectedOutputDevice.apo_enabled === false">
-                  测量可用；应用前需在 Equalizer APO Device Selector 中启用此设备
-                </span>
+                <template v-if="platformCapabilities.supports_device_selector">
+                  <span v-if="selectedOutputDevice.apo_enabled === true">
+                    Equalizer APO 已为此设备启用
+                  </span>
+                  <span v-else-if="selectedOutputDevice.apo_enabled === false">
+                    测量可用；应用前需在 Equalizer APO Device Selector 中启用此设备
+                  </span>
+                  <span v-else>
+                    暂时无法确认此设备的 Equalizer APO 状态
+                  </span>
+                  <button
+                    v-if="selectedOutputDevice.apo_enabled === false"
+                    type="button"
+                    :disabled="openingSelector"
+                    @click="openDeviceSelector"
+                  >
+                    {{ openingSelector ? '正在打开…' : '打开 Device Selector' }}
+                  </button>
+                </template>
                 <span v-else>
-                  暂时无法确认此设备的 Equalizer APO 状态
+                  当前使用 {{ platformCapabilities.audio_backend }}；本页只确认测量输出格式。
                 </span>
-                <button
-                  v-if="selectedOutputDevice.apo_enabled === false"
-                  type="button"
-                  :disabled="openingSelector"
-                  @click="openDeviceSelector"
-                >
-                  {{ openingSelector ? '正在打开…' : '打开 Device Selector' }}
-                </button>
               </div>
               <p v-if="deviceError" class="error">{{ deviceError }}</p>
             </div>
@@ -115,17 +122,12 @@
               class="model-note"
               :class="{ warning: !outputLayoutReady }"
             >
-              {{
-                outputLayoutReady
-                  ? `Windows 当前为 ${requiredOutputChannels} 声道 PCM 布局。正式测量会逐个播放，请确认声音来自对应音箱。`
-                  : selectedType === '4.0' && (selectedOutputDevice?.channels ?? 0) > 4
-                    ? '4.0 必须把 Windows 扬声器配置切换为四声道；5.1/7.1 的第 3、4 通道通常是中置和 LFE，不能当作后环绕。'
-                  : selectedOutputDevice?.is_hdmi
-                    ? '当前 HDMI 链只向 Windows 回报立体声。电视可能没有把功放的多声道能力通过 EDID 转发回来。'
-                    : `所选输出设备当前不是 ${requiredOutputChannels} 声道，请先在 Windows 扬声器配置中切换为对应布局。`
-              }}
+              {{ outputLayoutMessage }}
             </p>
-            <p v-if="isDiscreteSurround" class="hdmi-note">
+            <p
+              v-if="isDiscreteSurround && platformCapabilities.supports_endpoint_metadata"
+              class="hdmi-note"
+            >
               声道数来自 Windows/驱动协商，不代表软件已经识别到每只实体音箱；正式测量前必须逐声道试听。
               电脑经电视再到功放时，优先使用 eARC 直通，或将电脑直接接入功放的 HDMI 输入。
             </p>
@@ -187,17 +189,22 @@ import {
 import {
   ambientNoiseProfile,
   calibrationResult,
+  channelVerificationDeviceId,
   config,
   distanceCompensation,
   microphoneLevelCalibration,
   measurementResults,
   measurementSession,
+  resetMeasurementRecoveryState,
   loadedProfileId,
   loadedProfileName,
   roomScanResults,
   subwooferIntegration,
+  verifiedOutputChannels,
+  verificationResults,
   type DeviceType,
 } from '../stores/tuning'
+import { platformCapabilities } from '../stores/platform'
 
 const router = useRouter()
 
@@ -256,6 +263,37 @@ const outputLayoutReady = computed(
   () => !isDiscreteSurround.value
     || (selectedOutputDevice.value?.channels ?? 0) === requiredOutputChannels.value,
 )
+const outputDeviceLabel = computed(() => (
+  platformCapabilities.platform === 'windows'
+    ? '扫频输出设备'
+    : 'Core Audio 测量输出设备'
+))
+const outputStatusTitle = computed(() => (
+  platformCapabilities.platform === 'windows'
+    ? 'Windows 当前混音'
+    : 'Core Audio 当前输出'
+))
+const outputLayoutMessage = computed(() => {
+  if (outputLayoutReady.value) {
+    return `${outputStatusTitle.value}为 ${requiredOutputChannels.value} 声道 PCM 布局。正式测量会逐个播放，请确认声音来自对应音箱。`
+  }
+  if (
+    platformCapabilities.platform === 'windows'
+    && selectedType.value === '4.0'
+    && (selectedOutputDevice.value?.channels ?? 0) > 4
+  ) {
+    return '4.0 必须把 Windows 扬声器配置切换为四声道；5.1/7.1 的第 3、4 通道通常是中置和 LFE，不能当作后环绕。'
+  }
+  if (
+    platformCapabilities.supports_endpoint_metadata
+    && selectedOutputDevice.value?.is_hdmi
+  ) {
+    return '当前 HDMI 链只向 Windows 回报立体声。电视可能没有把功放的多声道能力通过 EDID 转发回来。'
+  }
+  return platformCapabilities.platform === 'windows'
+    ? `所选输出设备当前不是 ${requiredOutputChannels.value} 声道，请先在 Windows 扬声器配置中切换为对应布局。`
+    : `所选 Core Audio 设备当前不是 ${requiredOutputChannels.value} 声道，请先在“音频 MIDI 设置”中配置对应布局。`
+})
 const selectedLayout = computed<SpeakerLayoutId>(
   () => layoutForDeviceType(selectedType.value),
 )
@@ -308,14 +346,20 @@ onMounted(async () => {
 const next = () => {
   if (!canProceed.value) return
   config.deviceType = selectedType.value
-  if (selectedType.value !== '4.0' && selectedType.value !== '5.1') {
+  if (
+    !platformCapabilities.supports_system_upmix
+    || (selectedType.value !== '4.0' && selectedType.value !== '5.1')
+  ) {
     config.upmixEnabled = false
   }
   if (selectedType.value === '4.0') config.upmixLfeEnabled = false
   if (config.listeningMode === 'whole-room') config.useMixedPhase = false
   loadedProfileId.value = null
   loadedProfileName.value = ''
+  channelVerificationDeviceId.value = config.outputDeviceId
+  verifiedOutputChannels.value = []
   measurementSession.value = null
+  resetMeasurementRecoveryState()
   ambientNoiseProfile.value = null
   microphoneLevelCalibration.value = null
   distanceCompensation.value = null
@@ -323,7 +367,8 @@ const next = () => {
   roomScanResults.value = []
   subwooferIntegration.value = null
   calibrationResult.value = null
-  router.push('/connect')
+  verificationResults.value = []
+  router.push('/channels')
 }
 
 const back = () => {

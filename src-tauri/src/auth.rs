@@ -5,6 +5,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::Mutex;
+use uuid::Uuid;
 
 const LICENSE_FILE_NAME: &str = "license.json";
 const PRODUCT_ID: &str = "desktop_pro";
@@ -59,6 +60,23 @@ pub struct PaymentOrder {
     pub expires_at: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SocialLoginStart {
+    pub login_id: String,
+    pub provider: PaymentProvider,
+    pub authorization_url: String,
+    pub poll_secret: String,
+    pub expires_at: u64,
+    pub poll_interval_seconds: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SocialLoginCheck {
+    pub status: String,
+    pub message: Option<String>,
+    pub auth_status: Option<AuthStatus>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PaymentStatus {
@@ -85,6 +103,26 @@ struct CredentialsRequest<'a> {
 struct CreateOrderRequest {
     provider: PaymentProvider,
     product_id: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct SocialLoginStartRequest {
+    provider: PaymentProvider,
+    client: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct SocialLoginPollRequest<'a> {
+    login_id: &'a str,
+    poll_secret: &'a str,
+}
+
+#[derive(Debug, Deserialize)]
+struct SocialLoginPollResponse {
+    status: String,
+    message: Option<String>,
+    access_token: Option<String>,
+    license_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -201,6 +239,63 @@ impl AuthService {
     pub async fn register(&self, email: &str, password: &str) -> Result<AuthStatus, String> {
         self.authenticate("/v1/auth/register", email, password)
             .await
+    }
+
+    pub async fn start_social_login(
+        &self,
+        provider: PaymentProvider,
+    ) -> Result<SocialLoginStart, String> {
+        self.public_request(
+            reqwest::Method::POST,
+            "/v1/auth/social/start",
+            Some(&SocialLoginStartRequest {
+                provider,
+                client: "desktop",
+            }),
+        )
+        .await
+    }
+
+    pub async fn check_social_login(
+        &self,
+        login_id: &str,
+        poll_secret: &str,
+    ) -> Result<SocialLoginCheck, String> {
+        Uuid::parse_str(login_id).map_err(|_| "第三方登录 ID 无效".to_string())?;
+        if poll_secret.len() < 32 || poll_secret.len() > 128 {
+            return Err("第三方登录轮询密钥无效".to_string());
+        }
+        let response: SocialLoginPollResponse = self
+            .public_request(
+                reqwest::Method::POST,
+                "/v1/auth/social/status",
+                Some(&SocialLoginPollRequest {
+                    login_id,
+                    poll_secret,
+                }),
+            )
+            .await?;
+        if response.status != "complete" {
+            return Ok(SocialLoginCheck {
+                status: response.status,
+                message: response.message,
+                auth_status: None,
+            });
+        }
+        let access_token = response
+            .access_token
+            .ok_or_else(|| "第三方登录未返回访问令牌".to_string())?;
+        let license_token = response
+            .license_token
+            .ok_or_else(|| "第三方登录未返回许可证".to_string())?;
+        let claims = self.verify_license(&license_token)?;
+        self.persist_license(&license_token)?;
+        *self.access_token.lock().await = Some(access_token);
+        Ok(SocialLoginCheck {
+            status: "complete".to_string(),
+            message: None,
+            auth_status: Some(status_from_claims(claims, false, self.is_configured())),
+        })
     }
 
     pub async fn logout(&self) -> Result<(), String> {

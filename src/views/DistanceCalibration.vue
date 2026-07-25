@@ -204,7 +204,7 @@ async function runDistanceTest() {
 function publishMobileWorkflow() {
   measurementPeer.publishWorkflow({
     stage: 'distance',
-    eyebrow: '步骤 6 · 距离补偿',
+    eyebrow: `步骤 ${distanceStep(config.deviceType)} · 距离补偿`,
     title: testTitle.value,
     instruction: testMessage.value,
     placementHint: '手机固定在主听音位耳朵高度，麦克风朝上；三轮测试期间不要移动。',

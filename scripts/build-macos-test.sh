@@ -16,11 +16,6 @@ if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ] && [ -f "$LOCAL_UPDATER_KEY" ]; then
   export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}"
 fi
 
-if [ -z "${TUNING_EXPERT_MOBILE_URL:-}" ]; then
-  printf '%s\n' \
-    "warning: TUNING_EXPERT_MOBILE_URL is unset; phone pairing will use the production placeholder."
-fi
-
 cd "$ROOT"
 npm run tauri -- build --debug --bundles app
 codesign --verify --deep --strict --verbose=2 "$APP"

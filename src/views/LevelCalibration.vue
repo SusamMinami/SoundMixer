@@ -1,7 +1,7 @@
 <template>
   <WizardLayout
     title="校准测量音量"
-    :current-step="4"
+    :current-step="levelStep()"
     :total-steps="wizardTotalSteps(config.deviceType, config.listeningMode)"
     :can-proceed="resultStatus === 'passed'"
     :next-text="nextLabel"
@@ -94,6 +94,7 @@ import {
 } from '../models/speakerLayouts'
 import {
   routeAfterLevel,
+  levelStep,
   usesSubwooferSetup,
   wizardTotalSteps,
 } from '../models/workflow'
@@ -264,7 +265,7 @@ function startMonitor() {
 function publishMobileWorkflow() {
   measurementPeer.publishWorkflow({
     stage: 'level',
-    eyebrow: '步骤 4 · 音量余量',
+    eyebrow: `步骤 ${levelStep()} · 音量余量`,
     title: resultTitle.value,
     instruction: resultMessage.value,
     placementHint: '手机放在主听音位的耳朵高度，麦克风朝上。测试通过后保持系统和音响音量不变。',
