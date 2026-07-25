@@ -4,7 +4,7 @@
     :current-step="distanceStep(config.deviceType)"
     :total-steps="wizardTotalSteps(config.deviceType, config.listeningMode)"
     :can-proceed="!!distanceCompensation && !testing"
-    :next-text="distanceCompensation ? '继续正式测量' : '完成测试后继续'"
+    :next-text="distanceCompensation ? nextLabel : '完成测试后继续'"
     :show-skip="!distanceCompensation"
     @next="next"
     @back="back"
@@ -84,7 +84,12 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AudioWaveform from '../components/AudioWaveform.vue'
 import WizardLayout from '../components/WizardLayout.vue'
-import { distanceStep, wizardTotalSteps } from '../models/workflow'
+import {
+  distanceStep,
+  routeAfterDistance,
+  usesSubwooferSetup,
+  wizardTotalSteps,
+} from '../models/workflow'
 import {
   playDistanceTestSignal,
   prepareDistanceTest,
@@ -117,6 +122,9 @@ let disposeRemoteAction: (() => void) | null = null
 const progressPercent = computed(
   () => Math.min(100, elapsedSeconds.value / expectedSeconds.value * 100),
 )
+const nextLabel = computed(() => (
+  usesSubwooferSetup(config.deviceType) ? '继续低音炮调节' : '继续正式测量'
+))
 const testTitle = computed(() => (
   testing.value
     ? phaseText.value
@@ -223,7 +231,7 @@ function publishMobileWorkflow() {
       },
       {
         id: 'next',
-        label: distanceCompensation.value ? '继续正式测量' : '跳过距离补偿',
+        label: distanceCompensation.value ? nextLabel.value : '跳过距离补偿',
         enabled: !testing.value,
       },
       {
@@ -238,7 +246,7 @@ function publishMobileWorkflow() {
 
 const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
 const formatSigned = (value: number, unit: string) => `${value > 0 ? '+' : ''}${value.toFixed(2)}${unit}`
-const next = () => router.push('/measure')
+const next = () => router.push(routeAfterDistance(config.deviceType, config.listeningMode))
 const back = () => router.push('/placement')
 
 onMounted(() => {

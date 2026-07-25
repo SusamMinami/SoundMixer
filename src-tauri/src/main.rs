@@ -346,6 +346,7 @@ async fn create_measurement_session(
     context: MeasurementSessionContext,
 ) -> Result<MeasurementSessionInfo, String> {
     let claims = state.auth.require_authenticated().await?;
+    state.eq_backend.prepare_measurement().await?;
     let (mut session, _) = CalibrationSession::new(channel_layout, listening_mode)?;
     session.set_microphone_calibration(microphone_calibration);
     state
@@ -409,6 +410,19 @@ async fn mark_measurement_failed(
         Some(measurement_key),
         &error,
     )
+}
+
+#[tauri::command]
+async fn clear_formal_measurements(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    state.auth.require_authenticated().await?;
+    state.eq_backend.prepare_measurement().await?;
+    let mut guard = state.calibration.lock().await;
+    let session = guard.as_mut().ok_or_else(|| "测量会话不存在".to_string())?;
+    state.measurement_store.clear_measurements(session)?;
+    session.clear_measurements();
+    drop(guard);
+    *state.correction.lock().await = None;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1079,6 +1093,7 @@ fn main() {
             create_measurement_session,
             get_measurement_recovery,
             mark_measurement_failed,
+            clear_formal_measurements,
             play_room_scan_signal,
             submit_room_scan_recording,
             submit_ambient_recording,

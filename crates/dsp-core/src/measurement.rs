@@ -3,7 +3,12 @@ use rustfft::FftPlanner;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub const SAFE_MEASUREMENT_PEAK: f32 = 0.1;
+/// Shared digital peak for calibration signals, about -14 dBFS.
+///
+/// This is deliberately below the recording-side clipping guard while leaving
+/// more usable SNR than the previous -20 dBFS reference. It is not an SPL
+/// calibration and must still be checked against the ambient-noise baseline.
+pub const SAFE_MEASUREMENT_PEAK: f32 = 0.2;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct SweepConfig {
@@ -33,6 +38,9 @@ pub struct MeasurementResult {
     pub impulse_response: Vec<f32>,
     pub frequencies_hz: Vec<f32>,
     pub magnitude_db: Vec<f32>,
+    /// Linear reconstruction residual, not a laboratory THD measurement.
+    #[serde(default)]
+    pub residual_db: Option<f32>,
 }
 
 #[derive(Debug, Error)]
@@ -142,6 +150,7 @@ pub fn analyze_recording(
 
     let mut impulse_response = inverse_real(&transfer);
     impulse_response.truncate(impulse_window_samples);
+    let residual_db = estimate_reconstruction_residual_db(segment, &sweep, &impulse_response);
 
     let response_fft_len = impulse_response.len().next_power_of_two().max(32_768);
     let response = forward_real_f64(&impulse_response, response_fft_len);
@@ -173,6 +182,7 @@ pub fn analyze_recording(
             .collect(),
         frequencies_hz,
         magnitude_db,
+        residual_db,
     })
 }
 
@@ -269,6 +279,7 @@ pub fn analyze_moving_microphone(
         impulse_response: Vec::new(),
         frequencies_hz,
         magnitude_db,
+        residual_db: None,
     })
 }
 
@@ -425,6 +436,55 @@ fn inverse_real(spectrum: &[Complex64]) -> Vec<f64> {
         .collect()
 }
 
+fn estimate_reconstruction_residual_db(
+    recording: &[f32],
+    sweep: &[f32],
+    impulse_response: &[f64],
+) -> Option<f32> {
+    if recording.is_empty() || sweep.is_empty() || impulse_response.is_empty() {
+        return None;
+    }
+    let convolution_len = (sweep.len() + impulse_response.len() - 1).next_power_of_two();
+    let sweep_values: Vec<f64> = sweep.iter().map(|sample| *sample as f64).collect();
+    let sweep_spectrum = forward_real_f64(&sweep_values, convolution_len);
+    let impulse_spectrum = forward_real_f64(impulse_response, convolution_len);
+    let reconstructed = inverse_real(
+        &sweep_spectrum
+            .iter()
+            .zip(impulse_spectrum)
+            .map(|(sweep, impulse)| sweep * impulse)
+            .collect::<Vec<_>>(),
+    );
+    let usable = recording.len().min(sweep.len()).min(reconstructed.len());
+    let guard = (usable / 100).max(1);
+    if usable <= guard * 2 {
+        return None;
+    }
+    let (signal_power, residual_power) = recording[..usable]
+        .iter()
+        .zip(&reconstructed[..usable])
+        .skip(guard)
+        .take(usable - guard * 2)
+        .fold(
+            (0.0_f64, 0.0_f64),
+            |(signal, residual), (measured, predicted)| {
+                let measured = *measured as f64;
+                let difference = measured - predicted;
+                (
+                    signal + measured * measured,
+                    residual + difference * difference,
+                )
+            },
+        );
+    if signal_power <= 1e-18 {
+        return None;
+    }
+    Some(
+        (20.0 * (residual_power / signal_power).sqrt().max(1e-12).log10()).clamp(-120.0, 0.0)
+            as f32,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -463,6 +523,37 @@ mod tests {
 
         assert!(maximum_deviation < 1.5, "{maximum_deviation} dB");
         assert!((result.sweep_offset_samples as isize - 800).abs() <= 1);
+        assert!(result.residual_db.is_some());
+        assert!(result.residual_db.unwrap() <= 0.0);
+    }
+
+    #[test]
+    fn reconstruction_residual_detects_nonlinear_recording_bits_ut() {
+        let config = short_config();
+        let sweep = generate_log_sweep(config).unwrap();
+        let mut clean = vec![0.0; 800];
+        clean.extend_from_slice(&sweep);
+        clean.extend(vec![0.0; 800]);
+        let mut nonlinear = vec![0.0; 800];
+        nonlinear.extend(sweep.iter().map(|sample| {
+            let driven = *sample * 1.8;
+            driven.tanh() / 1.8_f32.tanh()
+        }));
+        nonlinear.extend(vec![0.0; 800]);
+
+        let clean_residual = analyze_recording(&clean, config)
+            .unwrap()
+            .residual_db
+            .unwrap();
+        let nonlinear_residual = analyze_recording(&nonlinear, config)
+            .unwrap()
+            .residual_db
+            .unwrap();
+
+        assert!(
+            nonlinear_residual > clean_residual + 6.0,
+            "clean {clean_residual} dB, nonlinear {nonlinear_residual} dB"
+        );
     }
 
     #[test]

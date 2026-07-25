@@ -223,6 +223,7 @@ export interface MeasurementResult {
   impulse_response: number[]
   frequencies_hz: number[]
   magnitude_db: number[]
+  residual_db?: number | null
 }
 
 export interface SubwooferIntegrationResult {
@@ -245,6 +246,8 @@ export interface VerificationChannelResult {
   before_error_db: number
   verified_error_db: number
   improvement_db: number
+  before_residual_db?: number | null
+  verified_residual_db?: number | null
 }
 
 export interface BiquadFilter {
@@ -269,6 +272,7 @@ export interface CalibrationResult {
     measured_magnitude_db: number[]
     target_magnitude_db: number[]
     predicted_magnitude_db: number[]
+    residual_db?: number | null
   }>
   peq_channels: BiquadFilter[][]
   preamp_db: number
@@ -467,6 +471,10 @@ export function markMeasurementFailed(
     roomScan,
     error,
   })
+}
+
+export function clearFormalMeasurements(): Promise<void> {
+  return requireTauri<void>('clear_formal_measurements')
 }
 
 export function playRoomScanSignal(

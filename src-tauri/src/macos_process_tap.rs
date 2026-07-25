@@ -243,6 +243,16 @@ impl SystemEqBackend for MacProcessTapBackend {
         self.persist_state(&profile_name, engine);
         Ok(())
     }
+
+    async fn prepare_measurement(&self) -> Result<(), String> {
+        let previous_engine = {
+            let mut state = self.lock_state();
+            state.engine.take()
+        };
+        drop(previous_engine);
+        let _ = std::fs::remove_file(self.state_path());
+        Ok(())
+    }
 }
 
 impl MacProcessTapEngine {

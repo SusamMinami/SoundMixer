@@ -12,12 +12,33 @@
         </div>
       </div>
 
-      <AcousticResultChart
-        v-if="calibrationResult"
-        class="analysis-chart"
-        :result="calibrationResult"
-        :measurements="measurementResults"
-      />
+      <section v-if="measurementSummary" class="result-overview">
+        <div>
+          <span class="eyebrow">校正前概览 · {{ measurementSummary.pointCount }} 个位置</span>
+          <strong>测量是方向，不是听感结论</strong>
+          <p>{{ measurementHypothesis }} 真实改善仍以校正后复测和 A/B 试听为准。</p>
+        </div>
+        <div class="overview-grid">
+          <span><strong>{{ formatSignedDb(measurementSummary.lowDb) }}</strong>20–200 Hz</span>
+          <span><strong>{{ formatSignedDb(measurementSummary.midDb) }}</strong>200–2,000 Hz</span>
+          <span><strong>{{ formatSignedDb(measurementSummary.highDb) }}</strong>2–8 kHz</span>
+          <span><strong>{{ measurementSummary.spatialSpreadDb.toFixed(1) }} dB</strong>位置差异</span>
+        </div>
+        <div class="overview-decision">
+          <span>目标：<strong>{{ selectedTargetName }}</strong></span>
+          <span>方法：<strong>{{ methodTitle }}</strong></span>
+          <span>{{ expectedTradeoff }}</span>
+        </div>
+      </section>
+
+      <details v-if="calibrationResult" class="secondary-section">
+        <summary>展开预测频响与时间衰减图</summary>
+        <AcousticResultChart
+          class="analysis-chart"
+          :result="calibrationResult"
+          :measurements="chartMeasurements"
+        />
+      </details>
 
       <div v-if="calibrationResult && isPro" class="metrics">
         <div><strong>{{ totalPeqFilters }}</strong><span>逐声道 PEQ 滤波器</span></div>
@@ -27,9 +48,15 @@
           <strong>{{ maximumDistanceDelay.toFixed(2) }} ms</strong>
           <span>距离对齐最大延迟</span>
         </div>
+        <div v-if="baselineResidual !== null">
+          <strong>{{ baselineResidual.toFixed(1) }} dB</strong>
+          <span>失真 + 噪声残差估计</span>
+        </div>
       </div>
 
-      <section v-if="isUpmixLayout" class="upmix-settings">
+      <details v-if="isUpmixLayout" class="secondary-section">
+        <summary>上混参数（可选）</summary>
+      <section class="upmix-settings">
         <div class="section-header">
           <div>
             <span class="eyebrow">2.0 → {{ config.deviceType }} Rust 上混</span>
@@ -115,8 +142,11 @@
           </p>
         </template>
       </section>
+      </details>
 
-      <section v-if="calibrationResult && isPro" class="profile-save">
+      <details v-if="calibrationResult && isPro" class="secondary-section">
+        <summary>保存方案（可选）</summary>
+      <section class="profile-save">
         <div>
           <span class="eyebrow">保存方案</span>
           <h2>为这次校准命名</h2>
@@ -135,17 +165,25 @@
         </div>
         <span v-if="profileMessage" class="profile-message">{{ profileMessage }}</span>
       </section>
+      </details>
 
-      <VerificationPanel
+      <details
         v-if="
           platformCapabilities.supports_post_correction_verification
           && isPro
           && calibrationResult
           && measurementSession
+          && hasMatchingMeasurementSession
         "
-        :ready="applied && correctionEnabled"
-        @busy="verificationBusy = $event"
-      />
+        class="secondary-section"
+        :open="verificationResults.length > 0"
+      >
+        <summary>校正后真实复测</summary>
+        <VerificationPanel
+          :ready="applied && correctionEnabled"
+          @busy="verificationBusy = $event"
+        />
+      </details>
 
       <div
         v-if="
@@ -217,6 +255,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AcousticResultChart from '../components/AcousticResultChart.vue'
 import VerificationPanel from '../components/VerificationPanel.vue'
+import { summarizeMeasurements } from '../models/measurementSummary'
 import {
   applyCorrection,
   applySavedProfile,
@@ -241,6 +280,7 @@ import {
   loadedProfileName,
   measurementSession,
   measurementResults,
+  verificationResults,
 } from '../stores/tuning'
 import { isPro } from '../stores/account'
 import { platformCapabilities } from '../stores/platform'
@@ -258,6 +298,47 @@ const profileName = ref('')
 const selectedOutputName = ref('')
 const selectedOutputSampleRate = ref(48_000)
 const upmixPreview = ref<UpmixPreview | null>(null)
+const hasMatchingMeasurementSession = computed(() => (
+  !!calibrationResult.value
+  && calibrationResult.value.session_id === measurementSession.value?.id
+))
+const chartMeasurements = computed(() => (
+  hasMatchingMeasurementSession.value ? measurementResults.value : []
+))
+const measurementSummary = computed(() => summarizeMeasurements(chartMeasurements.value))
+const baselineResidual = computed(() => {
+  const values = calibrationResult.value?.channel_results
+    .map((channel) => channel.residual_db)
+    .filter((value): value is number => Number.isFinite(value))
+    ?? []
+  return values.length
+    ? values.reduce((sum, value) => sum + value, 0) / values.length
+    : null
+})
+const selectedTargetName = computed(() => ({
+  harman: 'Harman 风格房间目标',
+  bk: 'B&K 风格中性目标',
+  flat: 'Flat 平直参考',
+}[config.targetCurve]))
+const methodTitle = computed(() => (
+  config.useMixedPhase && config.listeningMode !== 'whole-room' ? '混合相位 FIR' : '低延迟 PEQ'
+))
+const expectedTradeoff = computed(() => ({
+  harman: '预期：更温暖、更有低频量感',
+  bk: '预期：更克制、更接近中性',
+  flat: '预期：音色变化最少',
+}[config.targetCurve]))
+const measurementHypothesis = computed(() => {
+  const summary = measurementSummary.value
+  if (!summary) return '没有足够的频响数据生成测量提示。'
+  const findings: string[] = []
+  if (summary.lowDb >= 4) findings.push('低频偏高，可能有轰鸣或掩蔽')
+  if (summary.lowDb <= -4) findings.push('低频偏低，可能显得单薄')
+  if (summary.highDb >= 4) findings.push('高频偏高，可能偏亮')
+  if (summary.highDb <= -4) findings.push('高频偏低，可能偏暗')
+  if (summary.spatialSpreadDb >= 6) findings.push('不同位置差异较大')
+  return findings.length ? `${findings.join('；')}。` : '三个频段和位置差异没有明显偏移。'
+})
 const isUpmixLayout = computed(
   () => platformCapabilities.supports_system_upmix
     && (config.deviceType === '4.0' || config.deviceType === '5.1'),
@@ -464,6 +545,7 @@ onMounted(async () => {
 })
 
 const back = () => router.push(loadedProfileId.value ? '/' : '/curve')
+const formatSignedDb = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(1)} dB`
 </script>
 
 <style scoped>
@@ -475,7 +557,20 @@ h1 { margin: 8px 0; color: #1d1d1f; font-size: 30px; letter-spacing: -.5px; }
 p { color: #6e6e73; }
 .state-pill { padding: 8px 13px; border-radius: 999px; background: #f2f2f7; color: #6e6e73; font-size: 13px; white-space: nowrap; }
 .state-pill.on { background: #dff7e5; color: #187a31; }
-.analysis-chart { margin: 18px 0 20px; }
+.result-overview { display: grid; grid-template-columns: minmax(0, 1fr) minmax(360px, 1.2fr); gap: 14px; padding: 13px; border: 1px solid #d8d8dc; border-radius: 12px; background: #fafafc; }
+.result-overview > div:first-child { min-width: 0; }
+.result-overview > div:first-child > strong { display: block; margin-top: 5px; color: #1d1d1f; font-size: 14px; }
+.result-overview p { margin: 4px 0 0; font-size: 10px; line-height: 1.45; }
+.overview-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.overview-grid span { padding: 8px; border-radius: 8px; background: #fff; color: #6e6e73; font-size: 9px; }
+.overview-grid strong { display: block; margin-bottom: 2px; color: #1d1d1f; font-size: 13px; font-variant-numeric: tabular-nums; }
+.overview-decision { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 7px 16px; color: #6e6e73; font-size: 10px; }
+.overview-decision strong { color: #1d1d1f; }
+.secondary-section { margin-top: 12px; border: 1px solid #d8d8dc; border-radius: 12px; background: #fafafc; }
+.secondary-section > summary { padding: 11px 13px; color: #31596b; cursor: pointer; font-size: 11px; font-weight: 700; }
+.secondary-section[open] > summary { border-bottom: 1px solid #e5e5e7; }
+.secondary-section > .analysis-chart { margin: 14px; }
+.analysis-chart { margin: 0; }
 .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
 .metrics div { padding: 16px; border-radius: 12px; background: #f5f5f7; }
 .metrics strong, .metrics span { display: block; }
@@ -486,7 +581,7 @@ p { color: #6e6e73; }
 .apo-warning strong, .apo-warning span { display: block; }
 .apo-warning span { margin-top: 3px; font-size: 12px; line-height: 1.45; }
 .apo-warning .btn { padding: 8px 11px; white-space: nowrap; }
-.upmix-settings, .profile-save { margin-top: 16px; padding: 17px; border: 1px solid #d8d8dc; border-radius: 12px; background: #fafafc; }
+.upmix-settings, .profile-save { padding: 14px; background: #fafafc; }
 .section-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
 .section-header h2, .profile-save h2 { margin: 5px 0 3px; font-size: 18px; }
 .section-header p, .profile-save p { margin: 0; font-size: 11px; line-height: 1.45; }
@@ -517,6 +612,7 @@ p { color: #6e6e73; }
 .platform-limit { align-self: center; max-width: 360px; color: #6e6e73; font-size: 11px; text-align: right; }
 .error { margin-top: 14px; color: #b42318; text-align: right; }
 @media (max-width: 720px) {
-  .upmix-modes, .upmix-controls, .profile-save { grid-template-columns: 1fr; }
+  .result-overview, .upmix-modes, .upmix-controls, .profile-save { grid-template-columns: 1fr; }
+  .overview-grid { grid-template-columns: repeat(2, 1fr); }
 }
 </style>

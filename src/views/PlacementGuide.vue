@@ -64,7 +64,7 @@
 
         <label v-if="testStatus === 'warning'" class="override">
           <input v-model="continueWithWarning" type="checkbox">
-          <span>房间条件暂时无法继续调整，保留警告并进入正式测量</span>
+          <span>房间条件暂时无法继续调整，保留警告并继续距离补偿</span>
         </label>
         <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
       </section>
@@ -154,9 +154,9 @@ const manualChecks = computed(() => [
     detail: '显示器、桌面物品或家具会造成自动测试看到的左右频响差。',
   },
   {
-    title: usesSubwooferSetup(config.deviceType) ? '保持低音炮旋钮不变' : '保持音响设置不变',
+    title: usesSubwooferSetup(config.deviceType) ? '暂不调节低音炮' : '保持音响设置不变',
     detail: usesSubwooferSetup(config.deviceType)
-      ? '继续使用上一步实测得到的分频、相位和音量设置。'
+      ? '低音炮分频、相位和音量会在距离测试之后单独测量并验证。'
       : '摆位检查与正式测量期间不要调整音量或音调旋钮。',
   },
 ])
@@ -186,7 +186,7 @@ const statusLabel = computed(() => ({
 const statusMessage = computed(() => ({
   idle: '将分别播放左右扫频，比较主听音位的中频电平和频响形状。测试期间请保持手机不动。',
   running: '测试约需 13 秒。请保持房间安静，不要移动手机。',
-  passed: '自动检查没有发现明显左右不平衡。继续正式五点测量可以进一步处理房间误差。',
+  passed: '自动检查没有发现明显左右不平衡。下一步先完成距离补偿，再进入后续测量。',
   warning: '根据下面建议调整音箱后重新测试。该判断不替代卷尺和目视检查。',
   failed: '检查实时波形、手机连接和输出设备后重新测试。',
 }[testStatus.value]))
@@ -320,7 +320,7 @@ function publishMobileWorkflow() {
   const warning = testStatus.value === 'warning'
   measurementPeer.publishWorkflow({
     stage: 'placement',
-    eyebrow: '步骤 5 · 音响摆位',
+    eyebrow: `步骤 ${placementStep(config.deviceType)} · 音响摆位`,
     title: testing.value ? phaseText.value || statusTitle.value : statusTitle.value,
     instruction: statusMessage.value,
     placementHint: warning
@@ -341,7 +341,7 @@ function publishMobileWorkflow() {
       },
       {
         id: 'back',
-        label: usesSubwooferSetup(config.deviceType) ? '返回低音炮调节' : '返回音量测试',
+        label: '返回音量测试',
         enabled: !testing.value,
         kind: 'secondary',
       },

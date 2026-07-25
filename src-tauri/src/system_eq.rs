@@ -48,6 +48,7 @@ pub trait SystemEqBackend: Send + Sync {
     async fn status(&self, output_device_id: Option<&str>) -> EqBackendStatus;
     async fn apply(&self, profile: &EqProfile) -> Result<(), String>;
     async fn set_enabled(&self, enabled: bool) -> Result<(), String>;
+    async fn prepare_measurement(&self) -> Result<(), String>;
 }
 
 pub fn create_system_eq_backend(
@@ -337,6 +338,17 @@ impl SystemEqBackend for EqualizerApoBackend {
         }
         Ok(())
     }
+
+    async fn prepare_measurement(&self) -> Result<(), String> {
+        let Some(managed) = self.include_path() else {
+            return Ok(());
+        };
+        if !managed.exists() {
+            return Ok(());
+        }
+        std::fs::write(managed, "# Tuning Expert unity-gain measurement bypass\r\n")
+            .map_err(|error| format!("无法切换到测量旁路: {error}"))
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -505,6 +517,10 @@ impl SystemEqBackend for UnsupportedBackend {
     async fn set_enabled(&self, _enabled: bool) -> Result<(), String> {
         Err("当前平台不支持系统级 EQ".to_string())
     }
+
+    async fn prepare_measurement(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[cfg(all(test, target_os = "windows"))]
@@ -562,6 +578,12 @@ mod tests {
         let bypass_status = backend.status(None).await;
         assert!(bypass_status.configured);
         assert!(!bypass_status.enabled);
+
+        backend.prepare_measurement().await.unwrap();
+        let measurement_bypass =
+            std::fs::read_to_string(config_dir.join("tuning-expert.txt")).unwrap();
+        assert!(measurement_bypass.contains("unity-gain measurement bypass"));
+        assert!(!measurement_bypass.contains("Preamp:"));
 
         backend.set_enabled(true).await.unwrap();
         assert!(backend.status(None).await.enabled);

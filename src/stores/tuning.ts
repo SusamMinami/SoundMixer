@@ -86,6 +86,7 @@ export const microphoneLevelCalibration = ref<MicrophoneLevelCalibration | null>
 export const measurementSession = ref<MeasurementSessionInfo | null>(null)
 export const ambientNoiseProfile = ref<NoiseProfileSummary | null>(null)
 export const subwooferIntegration = ref<SubwooferIntegrationResult | null>(null)
+export const subwooferHardwareValidated = ref(false)
 export const distanceCompensation = ref<DistanceCompensationResult | null>(null)
 export const measurementResults = ref<MeasurementResult[]>([])
 export const roomScanResults = ref<MeasurementResult[]>([])
@@ -184,6 +185,16 @@ export function resetMeasurementRecoveryState(): void {
   rawRecordings.value = []
   rawRecordingDirectory.value = ''
   measurementRecoveryUpdatedAt.value = null
+}
+
+export function resetFormalMeasurements(): void {
+  measurementRecordResults.value = {}
+  failedMeasurements.value = []
+  measurementResults.value = []
+  roomScanResults.value = []
+  calibrationResult.value = null
+  verificationResults.value = []
+  correctionEnabled.value = false
 }
 
 export function rebuildMeasurementSummaries(): void {

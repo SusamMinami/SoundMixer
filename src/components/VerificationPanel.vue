@@ -28,6 +28,10 @@
       <span :class="{ improved: averageImprovement > 0, regressed: averageImprovement < 0 }">
         <strong>{{ formatSigned(averageImprovement) }} dB</strong>真实改善
       </span>
+      <span v-if="hasResidual" :class="{ improved: residualImprovement > 0, regressed: residualImprovement < 0 }">
+        <strong>{{ averageBeforeResidual.toFixed(1) }} → {{ averageVerifiedResidual.toFixed(1) }} dB</strong>
+        失真 + 噪声残差估计
+      </span>
     </div>
 
     <div v-if="verificationResults.length" class="channel-results">
@@ -121,6 +125,21 @@ const averageVerifiedError = computed(() => average(
 ))
 const averageImprovement = computed(
   () => averageBeforeError.value - averageVerifiedError.value,
+)
+const residualPairs = computed(() => verificationResults.value
+  .filter((result) => (
+    Number.isFinite(result.before_residual_db)
+    && Number.isFinite(result.verified_residual_db)
+  )))
+const hasResidual = computed(() => residualPairs.value.length > 0)
+const averageBeforeResidual = computed(() => average(
+  residualPairs.value.map((result) => result.before_residual_db as number),
+))
+const averageVerifiedResidual = computed(() => average(
+  residualPairs.value.map((result) => result.verified_residual_db as number),
+))
+const residualImprovement = computed(
+  () => averageBeforeResidual.value - averageVerifiedResidual.value,
 )
 
 async function runVerification() {
@@ -247,7 +266,7 @@ const formatSigned = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(
 .eyebrow { color: #0066cc; font-size: 10px; font-weight: 700; letter-spacing: .65px; text-transform: uppercase; }
 h2 { margin: 5px 0 3px; color: #1d1d1f; font-size: 18px; }
 p { margin: 0; color: #6e6e73; font-size: 11px; line-height: 1.5; }
-.verification-metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 14px; }
+.verification-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 8px; margin-top: 14px; }
 .verification-metrics span { padding: 11px; border-radius: 9px; background: #fff; color: #6e6e73; font-size: 9px; }
 .verification-metrics strong { display: block; margin-bottom: 2px; color: #1d1d1f; font-size: 15px; }
 .verification-metrics .improved strong, .channel-results .improved small { color: #187a31; }

@@ -307,6 +307,20 @@ impl MeasurementStore {
         self.write_manifest(&manifest)
     }
 
+    pub fn clear_measurements(&self, session: &CalibrationSession) -> Result<(), String> {
+        let mut manifest = self.read_manifest(&session.id)?;
+        let completed_keys = manifest.completed_measurement_keys.clone();
+        manifest.state = session.persistent_state();
+        manifest.completed_measurement_keys.clear();
+        manifest.failed_measurements.clear();
+        manifest.updated_at = unix_timestamp();
+        self.write_manifest(&manifest)?;
+        for key in completed_keys {
+            let _ = std::fs::remove_file(self.result_path(&session.id, key));
+        }
+        Ok(())
+    }
+
     pub fn session_directory_path(&self, session_id: &str) -> Result<String, String> {
         validate_session_id(session_id)?;
         Ok(self
@@ -593,6 +607,7 @@ mod tests {
             impulse_response: vec![1.0, 0.0],
             frequencies_hz: vec![100.0, 1_000.0],
             magnitude_db: vec![0.0, -1.0],
+            residual_db: None,
         }
     }
 
@@ -690,6 +705,54 @@ mod tests {
             RawRecordingStatus::Failed
         );
         assert_eq!(restored.failed_measurements[0].channel_index, 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn clearing_measurements_removes_recovery_results_and_failures_bits_ut() {
+        let root = std::env::temp_dir().join(format!("measurement-store-{}", Uuid::new_v4()));
+        let store = MeasurementStore::new(&root);
+        let (mut session, _) =
+            CalibrationSession::new(ChannelLayout::Stereo, ListeningMode::FixedPosition).unwrap();
+        store
+            .start(
+                "user-3",
+                MeasurementSessionContext {
+                    device_type: "wired".to_string(),
+                    output_device_id: Some("output".to_string()),
+                    connection_mode: "web".to_string(),
+                },
+                &session,
+            )
+            .unwrap();
+        let raw = store
+            .save_raw_recording(
+                &session.id,
+                RawRecordingKind::Measurement,
+                Some(1),
+                48_000,
+                &[0.0; 128],
+            )
+            .unwrap();
+        session.measurements.insert(1, measurement());
+        store.record_success(&session, &raw.id, Some(1)).unwrap();
+        store
+            .record_failure(
+                &session,
+                None,
+                RawRecordingKind::Measurement,
+                Some(2),
+                "需要重测",
+            )
+            .unwrap();
+
+        store.clear_measurements(&session).unwrap();
+        session.clear_measurements();
+        let restored = store.load_latest("user-3").unwrap().unwrap();
+
+        assert!(restored.session.measurements.is_empty());
+        assert!(restored.failed_measurements.is_empty());
+        assert_eq!(restored.raw_recordings.len(), 1);
         let _ = std::fs::remove_dir_all(root);
     }
 }

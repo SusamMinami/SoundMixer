@@ -63,6 +63,8 @@ pub struct ChannelCalibrationResult {
     pub measured_magnitude_db: Vec<f32>,
     pub target_magnitude_db: Vec<f32>,
     pub predicted_magnitude_db: Vec<f32>,
+    #[serde(default)]
+    pub residual_db: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,6 +107,10 @@ pub struct VerificationChannelResult {
     pub before_error_db: f32,
     pub verified_error_db: f32,
     pub improvement_db: f32,
+    #[serde(default)]
+    pub before_residual_db: Option<f32>,
+    #[serde(default)]
+    pub verified_residual_db: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -217,6 +223,10 @@ impl CalibrationSession {
 
     pub fn remove_measurement(&mut self, key: u32) {
         self.measurements.remove(&key);
+    }
+
+    pub fn clear_measurements(&mut self) {
+        self.measurements.clear();
     }
 
     pub fn noise_profile(&self) -> Option<NoiseProfileSummary> {
@@ -440,6 +450,8 @@ impl CalibrationSession {
             before_error_db: before_error,
             verified_error_db: verified_error,
             improvement_db: before_error - verified_error,
+            before_residual_db: baseline.residual_db,
+            verified_residual_db: verification.residual_db,
         })
     }
 
@@ -602,6 +614,11 @@ impl CalibrationSession {
                     measured_magnitude_db: measured,
                     target_magnitude_db: target,
                     predicted_magnitude_db: predicted,
+                    residual_db: average_optional_residual(keys.iter().filter_map(|key| {
+                        self.measurements
+                            .get(key)
+                            .and_then(|measurement| measurement.residual_db)
+                    })),
                 },
                 filters,
                 fir,
@@ -1075,6 +1092,15 @@ fn average_measurements<'a>(measurements: impl Iterator<Item = &'a [f32]>) -> Op
     )
 }
 
+fn average_optional_residual(values: impl Iterator<Item = f32>) -> Option<f32> {
+    let values: Vec<f32> = values.filter(|value| value.is_finite()).collect();
+    if values.is_empty() {
+        None
+    } else {
+        Some(values.iter().sum::<f32>() / values.len() as f32)
+    }
+}
+
 fn resample_linear(samples: &[f32], source_rate: u32, target_rate: u32) -> Vec<f32> {
     if samples.is_empty() || source_rate == target_rate {
         return samples.to_vec();
@@ -1108,6 +1134,7 @@ mod tests {
             impulse_response: impulse,
             frequencies_hz: frequencies,
             magnitude_db: magnitude,
+            residual_db: None,
         };
         let measurements = (1..=10).map(|key| (key, measurement.clone())).collect();
         CalibrationSession {
@@ -1293,6 +1320,7 @@ mod tests {
             impulse_response: Vec::new(),
             frequencies_hz: frequencies.clone(),
             magnitude_db,
+            residual_db: None,
         };
         let baseline = measurement(vec![
             -14.0, -12.0, -10.0, -9.5, -9.0, -8.0, -6.0, -4.0, -3.0, -2.0, -1.0, 0.0, 0.0, 0.0,
@@ -1462,6 +1490,7 @@ mod tests {
             impulse_response: vec![1.0],
             frequencies_hz: vec![20.0, 1_000.0, 20_000.0],
             magnitude_db: vec![-4.0, 0.0, 3.0],
+            residual_db: None,
         };
 
         apply_microphone_calibration(&mut measurement, Some(&calibration));
@@ -1488,6 +1517,7 @@ mod tests {
             impulse_response: vec![1.0],
             frequencies_hz: baseline.frequencies_hz.clone(),
             magnitude_db: vec![0.0; baseline.frequencies_hz.len()],
+            residual_db: None,
         };
 
         let result = session

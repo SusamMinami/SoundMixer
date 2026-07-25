@@ -20,6 +20,75 @@
           <span>{{ preset.desc }}</span>
         </button>
       </div>
+      <p class="preset-note">
+        名称表示当前简化目标模型的听感方向，不代表通过标准认证或对某个房间的精确复刻。
+      </p>
+
+      <section v-if="measurementSummary" class="pre-correction">
+        <div class="summary-heading">
+          <div>
+            <span class="eyebrow">校正前概览 · {{ measurementSummary.pointCount }} 个位置</span>
+            <h2>先看测量，再决定目标</h2>
+          </div>
+          <span class="summary-reference">相对 300–1,000 Hz 中频归一化</span>
+        </div>
+        <div class="summary-grid">
+          <div>
+            <strong>{{ formatSignedDb(measurementSummary.lowDb) }}</strong>
+            <span>20–200 Hz 低频</span>
+          </div>
+          <div>
+            <strong>{{ formatSignedDb(measurementSummary.midDb) }}</strong>
+            <span>200–2,000 Hz 中频</span>
+          </div>
+          <div>
+            <strong>{{ formatSignedDb(measurementSummary.highDb) }}</strong>
+            <span>2–8 kHz 高频</span>
+          </div>
+          <div>
+            <strong>{{ measurementSummary.spatialSpreadDb.toFixed(1) }} dB</strong>
+            <span>200–8,000 Hz 位置差异</span>
+          </div>
+        </div>
+        <p class="measurement-hypothesis">
+          <strong>测量提示：</strong>{{ measurementHypothesis }}
+          这是基于本次频响的听感假设，不是对房间或音箱故障的诊断。
+        </p>
+        <div class="decision-grid">
+          <div>
+            <span>当前目标</span>
+            <strong>{{ selectedPreset.name }}</strong>
+            <small>{{ selectedPreset.desc }}</small>
+          </div>
+          <div>
+            <span>处理方式</span>
+            <strong>{{ methodTitle }}</strong>
+            <small>{{ methodDescription }}</small>
+          </div>
+          <div>
+            <span>预期取舍</span>
+            <strong>{{ expectedTradeoff }}</strong>
+            <small>应用后仍建议用真实复测和 A/B 听感确认。</small>
+          </div>
+        </div>
+      </section>
+
+      <section v-if="config.hasKnobs" class="hardware-first">
+        <div>
+          <span class="eyebrow">硬件优先建议</span>
+          <h2>先确认音响本体音调，再生成校正</h2>
+          <p>{{ hardwareAdvice }}</p>
+          <small>高低音旋钮只能改变宽带倾向，不能修复窄带房间峰值或深零点。</small>
+        </div>
+        <button
+          type="button"
+          class="btn btn-secondary"
+          :disabled="hardwareAdjusting"
+          @click="remeasureAfterHardwareAdjust"
+        >
+          {{ hardwareAdjusting ? '正在清理旧测量…' : '调整后返回重新测量' }}
+        </button>
+      </section>
 
       <section class="panel">
         <canvas ref="curveCanvas" width="760" height="300"></canvas>
@@ -66,26 +135,79 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import WizardLayout from '../components/WizardLayout.vue'
 import { curveStep, wizardTotalSteps } from '../models/workflow'
-import { generateCorrection } from '../services/backend'
+import { summarizeMeasurements } from '../models/measurementSummary'
+import { clearFormalMeasurements, generateCorrection } from '../services/backend'
 import { isPro } from '../stores/account'
 import {
   calibrationResult,
   config,
   measurementResults,
+  resetFormalMeasurements,
+  subwooferHardwareValidated,
+  subwooferIntegration,
   type TargetCurve,
 } from '../stores/tuning'
 
 const router = useRouter()
 const curveCanvas = ref<HTMLCanvasElement | null>(null)
 const generating = ref(false)
+const hardwareAdjusting = ref(false)
 const errorMessage = ref('')
 const wholeRoom = computed(() => config.listeningMode === 'whole-room')
 
 const presets: Array<{ id: TargetCurve; name: string; desc: string }> = [
-  { id: 'harman', name: '室内自然', desc: '温和低频架与高频滚降' },
-  { id: 'bk', name: '近场中性', desc: '低频克制，高频柔和' },
-  { id: 'flat', name: '参考平直', desc: '适合监听与进一步制作' },
+  { id: 'harman', name: 'Harman 风格房间目标', desc: '温和低频架与高频滚降' },
+  { id: 'bk', name: 'B&K 风格中性目标', desc: '低频克制，高频柔和' },
+  { id: 'flat', name: 'Flat 平直参考', desc: '尽量不额外改变整体音色' },
 ]
+const selectedPreset = computed(
+  () => presets.find((preset) => preset.id === config.targetCurve) ?? presets[0],
+)
+const measurementSummary = computed(() => summarizeMeasurements(measurementResults.value))
+const measurementHypothesis = computed(() => {
+  const summary = measurementSummary.value
+  if (!summary) return '暂时没有足够的频响数据。'
+  const findings: string[] = []
+  if (summary.lowDb >= 4) findings.push('低频整体偏高，可能有轰鸣或掩蔽')
+  if (summary.lowDb <= -4) findings.push('低频整体偏低，可能显得单薄')
+  if (summary.highDb >= 4) findings.push('高频整体偏高，可能显得明亮或刺激')
+  if (summary.highDb <= -4) findings.push('高频整体偏低，可能显得偏暗')
+  if (summary.spatialSpreadDb >= 6) findings.push('不同位置差异较大，移动座位时音色可能变化')
+  return findings.length ? `${findings.join('；')}。` : '三个频段和位置差异都没有显示出明显偏移。'
+})
+const methodTitle = computed(() => (
+  config.useMixedPhase && !wholeRoom.value ? '混合相位 FIR' : '低延迟 PEQ'
+))
+const methodDescription = computed(() => (
+  config.useMixedPhase && !wholeRoom.value
+    ? '同时处理幅度与群延迟，代价是约 15 ms 预延迟。'
+    : '只处理幅度，延迟低；全屋模式固定使用此方法。'
+))
+const expectedTradeoff = computed(() => ({
+  harman: '更温暖、更有低频量感',
+  bk: '更克制、更接近中性',
+  flat: '音色变化最少、问题暴露更直接',
+}[config.targetCurve]))
+const hardwareAdvice = computed(() => {
+  const summary = measurementSummary.value
+  if (!summary) return '请保持高低音旋钮在中点 / 0；完成硬件调整后再开始正式测量。'
+  if (summary.lowDb >= 4 && summary.highDb >= 4) {
+    return '测量显示低频和高频都偏高，可能让声音偏厚且偏亮；建议先小幅回到中点，再重新测量。'
+  }
+  if (summary.lowDb >= 4) {
+    return '测量显示低频整体偏高，可能带来轰鸣或掩蔽；建议先小幅降低硬件低音，再重新测量。'
+  }
+  if (summary.lowDb <= -4) {
+    return '测量显示低频整体偏低，可能显得单薄；建议先确认硬件低音没有被削减，再重新测量。'
+  }
+  if (summary.highDb >= 4) {
+    return '测量显示高频整体偏高，可能偏亮或刺激；建议先小幅降低硬件高音，再重新测量。'
+  }
+  if (summary.highDb <= -4) {
+    return '测量显示高频整体偏低，可能偏暗；建议先确认硬件高音没有被削减，再重新测量。'
+  }
+  return '当前没有明显宽带偏移，建议保持硬件旋钮在中点 / 0，让软件处理剩余的房间响应。'
+})
 
 function selectMixedPhase() {
   if (!isPro.value || wholeRoom.value) {
@@ -99,6 +221,26 @@ function selectPreset(preset: TargetCurve) {
   config.targetCurve = preset
   config.bassAdjust = 0
   config.trebleAdjust = 0
+}
+
+async function remeasureAfterHardwareAdjust() {
+  hardwareAdjusting.value = true
+  errorMessage.value = ''
+  try {
+    await clearFormalMeasurements()
+    resetFormalMeasurements()
+    if (config.deviceType === '2.1') {
+      subwooferIntegration.value = null
+      subwooferHardwareValidated.value = false
+      router.push('/subwoofer')
+    } else {
+      router.push('/measure')
+    }
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    hardwareAdjusting.value = false
+  }
 }
 
 async function next() {
@@ -204,6 +346,7 @@ function drawLine(
 const yForDb = (db: number, height: number) => 18 + (12 - db) / 24 * (height - 36)
 const clamp = (value: number) => Math.max(0, Math.min(1, value))
 const formatDb = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(1)} dB`
+const formatSignedDb = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(1)} dB`
 const back = () => router.push('/measure')
 
 watch(
@@ -221,9 +364,29 @@ onMounted(() => {
 .presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; margin-bottom: 14px; }
 .presets button, .mode-row button { padding: 14px; border: 1px solid #e5e5e7; border-radius: 12px; background: #fff; color: #1d1d1f; text-align: left; cursor: pointer; }
 .presets button.active, .mode-row button.active { border-color: #0066cc; background: #f2f8ff; }
+.preset-note { margin: -5px 0 14px; color: #8e8e93; font-size: 10px; line-height: 1.45; }
 .mode-row button.locked { opacity: .62; }
 button strong, button span { display: block; }
 button span { margin-top: 5px; color: #6e6e73; font-size: 12px; line-height: 1.4; }
+.pre-correction { margin-bottom: 14px; padding: 15px; border: 1px solid #d8d8dc; border-radius: 14px; background: #fafafc; }
+.summary-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.summary-heading h2 { margin: 5px 0 0; color: #1d1d1f; font-size: 18px; }
+.summary-reference { color: #8e8e93; font-size: 10px; white-space: nowrap; }
+.summary-grid, .decision-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; margin-top: 12px; }
+.summary-grid div, .decision-grid div { padding: 9px; border-radius: 9px; background: #fff; }
+.summary-grid strong, .summary-grid span, .decision-grid strong, .decision-grid span, .decision-grid small { display: block; }
+.summary-grid strong { color: #1d1d1f; font-size: 15px; font-variant-numeric: tabular-nums; }
+.summary-grid span, .decision-grid span, .decision-grid small { color: #6e6e73; font-size: 10px; line-height: 1.4; }
+.measurement-hypothesis { margin: 11px 0 0; color: #515154; font-size: 11px; line-height: 1.5; }
+.measurement-hypothesis strong { color: #1d1d1f; }
+.decision-grid { grid-template-columns: repeat(3, 1fr); }
+.decision-grid strong { margin: 3px 0; color: #1d1d1f; font-size: 12px; }
+.decision-grid small { margin-top: 4px; }
+.hardware-first { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; padding: 13px 15px; border: 1px solid #e9b76e; border-radius: 14px; background: #fffaf2; }
+.hardware-first h2 { margin: 5px 0 3px; color: #1d1d1f; font-size: 17px; }
+.hardware-first p { margin: 0; color: #515154; font-size: 11px; line-height: 1.45; }
+.hardware-first small { display: block; margin-top: 5px; color: #8a4b08; font-size: 10px; line-height: 1.4; }
+.hardware-first .btn { flex: none; white-space: nowrap; }
 .panel { padding: 20px; border: 1px solid #e5e5e7; border-radius: 18px; background: #fff; }
 canvas { width: 100%; height: auto; border-radius: 10px; background: #fafafc; }
 .legend { display: flex; justify-content: center; gap: 24px; margin: 10px 0 18px; color: #6e6e73; font-size: 12px; }
@@ -238,6 +401,9 @@ input { width: 100%; accent-color: #0066cc; }
 .error { margin-top: 14px; color: #b42318; }
 .plan-note { margin: 12px 0 0; color: #6e6e73; font-size: 12px; }
 @media (max-width: 640px) {
-  .presets, .controls, .mode-row { grid-template-columns: 1fr; }
+  .presets, .controls, .mode-row, .summary-grid, .decision-grid { grid-template-columns: 1fr; }
+  .summary-heading, .hardware-first { flex-direction: column; align-items: stretch; }
+  .summary-reference { white-space: normal; }
+  .hardware-first .btn { width: 100%; }
 }
 </style>

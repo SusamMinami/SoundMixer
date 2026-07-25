@@ -253,6 +253,7 @@ mod tests {
                 measured_magnitude_db: vec![0.0],
                 target_magnitude_db: vec![0.0],
                 predicted_magnitude_db: vec![0.0],
+                residual_db: None,
             }],
             peq_channels: vec![Vec::new()],
             preamp_db: -3.0,

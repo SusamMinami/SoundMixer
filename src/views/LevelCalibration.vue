@@ -3,7 +3,7 @@
     title="校准测量音量"
     :current-step="levelStep()"
     :total-steps="wizardTotalSteps(config.deviceType, config.listeningMode)"
-    :can-proceed="resultStatus === 'passed'"
+    :can-proceed="resultStatus === 'passed' && (!config.hasKnobs || knobsConfirmed)"
     :next-text="nextLabel"
     @next="next"
     @back="back"
@@ -23,6 +23,10 @@
               <span><strong>≥ {{ MIN_SIGNAL_TO_NOISE_DB }} dB</strong>高于基线</span>
               <span><strong>≥ {{ MIN_SIGNAL_RMS_DBFS }} dBFS</strong>最低输入保护</span>
             </div>
+            <label v-if="config.hasKnobs" class="knob-gate">
+              <input v-model="knobsConfirmed" type="checkbox">
+              <span>我已将音响本体的高低音旋钮恢复到中点 / 0，再开始测试</span>
+            </label>
           </template>
           <template v-else>
             <span class="eyebrow">手机麦克风相对校准</span>
@@ -40,7 +44,7 @@
           <button
             type="button"
             class="btn btn-primary"
-            :disabled="testing || !signalAvailable"
+            :disabled="testing || !signalAvailable || (config.hasKnobs && !knobsConfirmed)"
             @click="runCalibration"
           >
             {{
@@ -57,6 +61,9 @@
           </small>
           <small v-else>
             正在等待手机实时音频
+          </small>
+          <small v-if="config.hasKnobs && !knobsConfirmed" class="knob-hint">
+            先确认高低音旋钮在中点 / 0，避免把硬件音调误当成房间问题。
           </small>
         </div>
         <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
@@ -131,6 +138,7 @@ const router = useRouter()
 const latestLevel = ref<SignalLevel | null>(null)
 const result = ref<CalibrationSummary | null>(null)
 const resultStatus = ref<ResultStatus>('idle')
+const knobsConfirmed = ref(!config.hasKnobs)
 const testing = ref(false)
 const errorMessage = ref('')
 const collectedRms: number[] = []
@@ -150,9 +158,8 @@ const noiseFloorRmsDb = computed(
 const noiseFloorLabel = computed(() => formatDb(noiseFloorRmsDb.value))
 const layoutId = computed(() => layoutForDeviceType(config.deviceType))
 const nextLabel = computed(() => {
-  if (usesSubwooferSetup(config.deviceType)) return '继续：调节低音炮'
   return config.listeningMode === 'whole-room'
-    ? '继续：全屋覆盖扫描'
+    ? usesSubwooferSetup(config.deviceType) ? '继续：调节低音炮' : '继续：全屋覆盖扫描'
     : '继续：自动摆位检查'
 })
 const calibrationActiveChannels = computed<SpeakerChannelId[]>(() => {
@@ -195,6 +202,10 @@ function handleSignalLevel(level: SignalLevel) {
 
 async function runCalibration() {
   if (!signalAvailable.value) return
+  if (config.hasKnobs && !knobsConfirmed.value) {
+    errorMessage.value = '请先将音响本体高低音旋钮恢复到中点 / 0'
+    return
+  }
   if (!config.outputDeviceId) {
     errorMessage.value = '请返回上一步选择扫频输出设备'
     return
@@ -268,7 +279,9 @@ function publishMobileWorkflow() {
     eyebrow: `步骤 ${levelStep()} · 音量余量`,
     title: resultTitle.value,
     instruction: resultMessage.value,
-    placementHint: '手机放在主听音位的耳朵高度，麦克风朝上。测试通过后保持系统和音响音量不变。',
+    placementHint: config.hasKnobs && !knobsConfirmed.value
+      ? '请先把音响本体高低音旋钮恢复到中点 / 0，再开始测试。'
+      : '手机放在主听音位的耳朵高度，麦克风朝上。测试通过后保持系统和音响音量不变。',
     levelMode: 'signal',
     levelReference: {
       noiseRmsDbfs: noiseFloorRmsDb.value,
@@ -286,7 +299,9 @@ function publishMobileWorkflow() {
       {
         id: 'primary',
         label: resultStatus.value === 'idle' ? '开始音量测试' : '重新测试音量',
-        enabled: mobileSignalReady && !testing.value,
+        enabled: mobileSignalReady
+          && !testing.value
+          && (!config.hasKnobs || knobsConfirmed.value),
       },
       {
         id: 'next',
@@ -346,9 +361,12 @@ p { margin: 0; color: #6e6e73; line-height: 1.5; }
 .volume-targets span, .result-metrics span { min-width: 0; padding: 8px 9px; border-radius: 9px; background: #f5f5f7; color: #6e6e73; font-size: 9px; }
 .volume-targets strong, .result-metrics strong { display: block; margin-bottom: 2px; color: #1d1d1f; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .result-metrics strong { font-size: 14px; }
+.knob-gate { display: flex; align-items: flex-start; gap: 7px; margin-top: 12px; padding: 9px 10px; border-radius: 9px; background: #fff4df; color: #7a5200; font-size: 11px; line-height: 1.4; }
+.knob-gate input { flex: none; margin-top: 2px; }
 .action-area { display: grid; gap: 8px; align-content: center; }
 .action-area .btn { width: 100%; }
 .action-area small { color: #6e6e73; font-size: 10px; line-height: 1.45; text-align: center; }
+.action-area .knob-hint { color: #9a6700; }
 .status-card.running { border-color: #9bc5ee; background: #f5f9fe; }
 .status-card.passed { border-color: #80c990; background: #f7fcf8; }
 .status-card.low, .status-card.high, .status-card.noisy, .status-card.failed { border-color: #efc27a; background: #fffaf2; }

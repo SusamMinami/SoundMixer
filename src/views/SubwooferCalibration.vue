@@ -1,11 +1,11 @@
 <template>
   <WizardLayout
     title="调节模拟 2.1 低音炮"
-    :current-step="subwooferStep()"
+    :current-step="subwooferStep(config.deviceType, config.listeningMode)"
     :total-steps="wizardTotalSteps(config.deviceType, config.listeningMode)"
-    :can-proceed="!!subwooferIntegration && !testing"
+    :can-proceed="!!subwooferIntegration && subwooferHardwareValidated && !testing"
     :next-text="subwooferIntegration ? nextLabel : '完成三次测试后继续'"
-    :show-skip="!subwooferIntegration"
+    :show-skip="canSkip"
     @next="next"
     @back="back"
     @skip="next"
@@ -42,6 +42,10 @@
             <strong>{{ item.value }}</strong>
           </div>
         </div>
+        <label v-if="stage === 'baseline'" class="center-gate">
+          <input v-model="centerConfirmed" type="checkbox" @change="publishMobileWorkflow">
+          <span>{{ baselineConfirmation }}</span>
+        </label>
 
         <SpeakerLayout3D
           class="layout-model"
@@ -79,19 +83,37 @@
         <div v-if="subwooferIntegration" class="result-note">
           <strong>{{ confidenceTitle }}</strong>
           <p>{{ confidenceMessage }}</p>
+          <p v-if="!verificationComplete" class="verification-required">
+            请按建议实际调整低音炮旋钮，再运行一次完整三轮测试；验证通过后才会进入后续校正。
+          </p>
+          <p v-else-if="!subwooferHardwareValidated" class="verification-required">
+            第二轮实测已完成。请把测试中切换过的相位恢复到最终建议值，并确认旋钮已经固定。
+          </p>
         </div>
+
+        <label v-if="subwooferIntegration && verificationComplete" class="final-gate">
+          <input
+            v-model="subwooferHardwareValidated"
+            type="checkbox"
+            @change="publishMobileWorkflow"
+          >
+          <span>
+            我已将分频设为约 {{ Math.round(subwooferIntegration.recommended_crossover_hz) }} Hz、
+            相位设为 {{ subwooferIntegration.recommended_phase_deg }}°，并完成最终音量调整
+          </span>
+        </label>
 
         <button
           type="button"
           class="btn btn-primary"
-          :disabled="testing"
-          @click="subwooferIntegration ? resetTests() : runCurrentTest()"
+          :disabled="testing || (stage === 'baseline' && !centerConfirmed)"
+          @click="subwooferIntegration ? startVerification() : runCurrentTest()"
         >
           {{
             testing
               ? phaseText
               : subwooferIntegration
-                ? '按当前旋钮重新测试'
+                ? verificationComplete ? '重新运行验证' : '按建议调整后重新验证'
                 : stageButtonLabel
           }}
         </button>
@@ -109,6 +131,7 @@ import SpeakerLayout3D from '../components/SpeakerLayout3D.vue'
 import WizardLayout from '../components/WizardLayout.vue'
 import {
   routeAfterSubwoofer,
+  routeBeforeSubwoofer,
   subwooferStep,
   wizardTotalSteps,
 } from '../models/workflow'
@@ -118,11 +141,13 @@ import {
   playSubwooferTestSignal,
   submitAuxiliaryMeasurementRecording,
   type MeasurementResult,
+  type SubwooferIntegrationResult,
 } from '../services/backend'
 import { measurementPeer } from '../services/webrtc'
 import {
   config,
   measurementSession,
+  subwooferHardwareValidated,
   subwooferIntegration,
 } from '../stores/tuning'
 import type { SpeakerChannelId } from '../models/speakerLayouts'
@@ -133,6 +158,10 @@ const router = useRouter()
 const testing = ref(false)
 const phaseText = ref('准备测试')
 const errorMessage = ref('')
+const centerConfirmed = ref(false)
+const verificationRound = ref(false)
+const verificationComplete = ref(subwooferHardwareValidated.value)
+const initialRecommendation = ref<SubwooferIntegrationResult | null>(null)
 const suggestedCrossover = ref<number | null>(
   subwooferIntegration.value?.recommended_crossover_hz ?? null,
 )
@@ -158,42 +187,75 @@ const stage = computed<TestStage>(() => {
 const completedTests = computed(() => (
   Number(!!baseline.value) + Number(!!phaseZero.value) + Number(!!phaseInverted.value)
 ))
+const canSkip = computed(() => (
+  !verificationRound.value
+  && !subwooferIntegration.value
+  && completedTests.value === 0
+))
 const stageEyebrow = computed(() => ({
   baseline: '测试 1 · 主音箱基线',
   'phase-zero': '测试 2 · 相位 0°',
   'phase-inverted': '测试 3 · 相位 180°',
-  complete: '旋钮建议已生成',
+  complete: verificationComplete.value ? '第二轮验证已完成' : '旋钮建议已生成',
 }[stage.value]))
 const stageTitle = computed(() => ({
   baseline: '关闭低音炮，测量左右音箱的低频下潜',
   'phase-zero': '开启低音炮并将相位设为 0°',
   'phase-inverted': '只把相位按钮切换到 180°',
-  complete: '按建议固定低音炮旋钮',
+  complete: verificationComplete.value ? '恢复并固定最终旋钮设置' : '按建议固定低音炮旋钮',
 }[stage.value]))
-const stageInstruction = computed(() => ({
-  baseline: '确认低音炮电源关闭，而左右音箱仍能正常播放。手机保持在主听音位耳朵高度。',
-  'phase-zero': `开启低音炮，将分频旋钮设到约 ${Math.round(suggestedCrossover.value ?? 80)} Hz，音量先放在中低档，再把相位设为 0°。`,
-  'phase-inverted': '不要改动分频、低音炮音量或手机位置，只将相位按钮从 0° 切换到 180°。',
-  complete: '下面的数值来自同一位置三次实测。调好后保持这些硬件旋钮不变，再继续后续校准。',
-}[stage.value]))
-const physicalSettings = computed(() => ({
-  baseline: [
-    { label: '低音炮电源', value: '关闭' },
-    { label: '左右音箱', value: '保持播放' },
-    { label: '手机', value: '主听音位不动' },
-  ],
-  'phase-zero': [
-    { label: '低音炮电源', value: '开启' },
-    { label: '分频', value: `约 ${Math.round(suggestedCrossover.value ?? 80)} Hz` },
-    { label: '相位', value: '0°' },
-  ],
-  'phase-inverted': [
-    { label: '分频与音量', value: '保持不动' },
-    { label: '相位', value: '180°' },
-    { label: '手机', value: '主听音位不动' },
-  ],
-  complete: [],
-}[stage.value]))
+const stageInstruction = computed(() => {
+  if (stage.value === 'baseline') {
+    return verificationRound.value
+      ? '保持上一轮建议的分频和音量，关闭低音炮建立验证基线。不要把旋钮重新拨回中点。'
+      : '先把分频和音量置于中点、相位设为 0°，确认后关闭低音炮建立左右音箱基线。手机保持在主听音位耳朵高度。'
+  }
+  if (stage.value === 'phase-zero') {
+    return verificationRound.value
+      ? `开启低音炮，保持约 ${Math.round(suggestedCrossover.value ?? 80)} Hz 和上一轮建议音量，只把相位设为 0°。`
+      : `开启低音炮，将分频旋钮设到约 ${Math.round(suggestedCrossover.value ?? 80)} Hz，音量先放在中低档，再把相位设为 0°。`
+  }
+  if (stage.value === 'phase-inverted') {
+    return '不要改动分频、低音炮音量或手机位置，只将相位按钮从 0° 切换到 180°。'
+  }
+  return verificationComplete.value
+    ? '下面是第二轮实测结果。请恢复最终建议的相位和音量设置，再确认继续。'
+    : '下面的数值来自同一位置三次实测。按建议调整后还需要完整复测一次。'
+})
+const baselineConfirmation = computed(() => {
+  const result = initialRecommendation.value
+  if (verificationRound.value && result) {
+    return `我已保持约 ${Math.round(result.recommended_crossover_hz)} Hz、相位 ${result.recommended_phase_deg}° 和建议音量，并关闭低音炮准备验证`
+  }
+  return '我已先将低音炮分频和音量置于中点、相位设为 0°；基线测试前会关闭低音炮'
+})
+const physicalSettings = computed(() => {
+  if (stage.value === 'baseline' && verificationRound.value) {
+    return [
+      { label: '低音炮电源', value: '关闭' },
+      { label: '分频 / 音量', value: '保持建议值' },
+      { label: '相位', value: `${initialRecommendation.value?.recommended_phase_deg ?? 0}°` },
+    ]
+  }
+  return {
+    baseline: [
+      { label: '低音炮电源', value: '关闭' },
+      { label: '分频 / 音量', value: '先置中点' },
+      { label: '相位', value: '0°' },
+    ],
+    'phase-zero': [
+      { label: '低音炮电源', value: '开启' },
+      { label: '分频', value: `约 ${Math.round(suggestedCrossover.value ?? 80)} Hz` },
+      { label: '相位', value: '0°' },
+    ],
+    'phase-inverted': [
+      { label: '分频与音量', value: '保持不动' },
+      { label: '相位', value: '180°' },
+      { label: '手机', value: '主听音位不动' },
+    ],
+    complete: [],
+  }[stage.value]
+})
 const stageButtonLabel = computed(() => ({
   baseline: '低音炮已关闭，开始基线测试',
   'phase-zero': '已设为 0°，开始测试',
@@ -201,7 +263,7 @@ const stageButtonLabel = computed(() => ({
   complete: '重新测试',
 }[stage.value]))
 const nextLabel = computed(() => (
-  config.listeningMode === 'whole-room' ? '继续全屋覆盖扫描' : '继续自动摆位检查'
+  config.listeningMode === 'whole-room' ? '继续全屋覆盖扫描' : '继续正式测量'
 ))
 const levelRecommendation = computed(() => {
   const adjustment = subwooferIntegration.value?.level_adjustment_db ?? 0
@@ -229,6 +291,12 @@ const confidenceMessage = computed(() => {
 
 async function runCurrentTest() {
   if (testing.value) return
+  if (stage.value === 'baseline' && !centerConfirmed.value) {
+    errorMessage.value = verificationRound.value
+      ? '请先确认已经保持上一轮建议设置并关闭低音炮'
+      : '请先确认低音炮分频、音量在中点且相位为 0°'
+    return
+  }
   if (!config.outputDeviceId || !measurementSession.value) {
     errorMessage.value = '测量会话或输出设备不存在，请返回环境噪声步骤后重试'
     return
@@ -277,6 +345,8 @@ async function runCurrentTest() {
       )
       phaseInverted.value = measurement
       subwooferIntegration.value = result
+      verificationComplete.value = verificationRound.value
+      subwooferHardwareValidated.value = false
     }
   } catch (error) {
     if (activeCaptureId !== null) {
@@ -291,14 +361,23 @@ async function runCurrentTest() {
   }
 }
 
-function resetTests() {
+function resetTests(preserveRecommendation = false) {
   subwooferIntegration.value = null
-  suggestedCrossover.value = null
+  if (!preserveRecommendation) suggestedCrossover.value = null
   baseline.value = null
   phaseZero.value = null
   phaseInverted.value = null
   errorMessage.value = ''
   publishMobileWorkflow()
+}
+
+function startVerification() {
+  initialRecommendation.value = subwooferIntegration.value
+  verificationRound.value = true
+  verificationComplete.value = false
+  subwooferHardwareValidated.value = false
+  centerConfirmed.value = false
+  resetTests(true)
 }
 
 function setPhase(value: string) {
@@ -309,12 +388,16 @@ function setPhase(value: string) {
 function publishMobileWorkflow() {
   measurementPeer.publishWorkflow({
     stage: 'subwoofer',
-    eyebrow: `步骤 ${subwooferStep()} · 模拟 2.1 低音炮`,
+    eyebrow: `步骤 ${subwooferStep(config.deviceType, config.listeningMode)} · 模拟 2.1 低音炮`,
     title: testing.value ? phaseText.value : stageTitle.value,
     instruction: stageInstruction.value,
     placementHint: subwooferIntegration.value
-      ? `分频约 ${Math.round(subwooferIntegration.value.recommended_crossover_hz)} Hz，相位 ${subwooferIntegration.value.recommended_phase_deg}°；${levelRecommendation.value}。`
-      : '按页面要求切换低音炮电源或相位。每次扫频期间保持手机、总音量和其他旋钮不动。',
+      ? verificationComplete.value
+        ? `第二轮实测完成：请恢复分频约 ${Math.round(subwooferIntegration.value.recommended_crossover_hz)} Hz、相位 ${subwooferIntegration.value.recommended_phase_deg}°；${levelRecommendation.value}，然后确认。`
+        : `先按建议调整分频约 ${Math.round(subwooferIntegration.value.recommended_crossover_hz)} Hz、相位 ${subwooferIntegration.value.recommended_phase_deg}°，${levelRecommendation.value}，然后重新验证。`
+      : centerConfirmed.value
+        ? '基线测试前关闭低音炮；其他旋钮保持页面要求的值。'
+        : baselineConfirmation.value,
     levelMode: 'signal',
     busy: testing.value,
     progress: {
@@ -325,17 +408,17 @@ function publishMobileWorkflow() {
     actions: [
       {
         id: 'primary',
-        label: subwooferIntegration.value ? '重新测试低音炮' : stageButtonLabel.value,
-        enabled: !testing.value,
+        label: subwooferIntegration.value ? '重新验证低音炮' : stageButtonLabel.value,
+        enabled: !testing.value && (stage.value !== 'baseline' || centerConfirmed.value),
       },
       {
         id: 'next',
-        label: subwooferIntegration.value ? nextLabel.value : '暂时跳过此步骤',
-        enabled: !testing.value,
+        label: canSkip.value ? '暂时跳过此步骤' : nextLabel.value,
+        enabled: !testing.value && (canSkip.value || subwooferHardwareValidated.value),
       },
       {
         id: 'back',
-        label: '返回音量测试',
+        label: config.listeningMode === 'whole-room' ? '返回音量测试' : '返回距离补偿',
         enabled: !testing.value,
         kind: 'secondary',
       },
@@ -347,7 +430,7 @@ const wait = (milliseconds: number) => new Promise(
   (resolve) => window.setTimeout(resolve, milliseconds),
 )
 const next = () => router.push(routeAfterSubwoofer(config.listeningMode))
-const back = () => router.push('/level')
+const back = () => router.push(routeBeforeSubwoofer(config.deviceType, config.listeningMode))
 
 onMounted(() => {
   if (config.deviceType !== '2.1') {
@@ -361,10 +444,14 @@ onMounted(() => {
   })
   disposeRemoteAction = measurementPeer.onRemoteAction((action) => {
     if (action === 'primary' && !testing.value) {
-      if (subwooferIntegration.value) resetTests()
+      if (subwooferIntegration.value) startVerification()
       else void runCurrentTest()
     }
-    if (action === 'next' && !testing.value) next()
+    if (
+      action === 'next'
+      && !testing.value
+      && (canSkip.value || subwooferHardwareValidated.value)
+    ) next()
     if (action === 'back' && !testing.value) back()
   })
   disposeStatus = measurementPeer.onStatus((status) => {
@@ -411,6 +498,10 @@ p { margin: 0; color: #6e6e73; line-height: 1.5; }
 .result-note { margin-top: 12px; padding: 11px 12px; background: rgba(255,255,255,.82); }
 .result-note strong { display: block; margin-bottom: 4px; color: #187a31; font-size: 12px; }
 .result-note p { font-size: 11px; }
+.center-gate, .final-gate { display: flex; align-items: flex-start; gap: 7px; margin-top: 12px; padding: 9px 10px; border-radius: 9px; background: #fff4df; color: #7a5200; font-size: 11px; line-height: 1.45; }
+.center-gate input, .final-gate input { flex: none; margin-top: 2px; }
+.final-gate { border: 1px solid #80c990; background: #f4fbf6; color: #187a31; }
+.verification-required { margin-top: 6px; color: #9a6700; }
 .btn { margin-top: 15px; }
 .error { margin-top: 10px; color: #b42318; font-size: 12px; }
 @media (max-width: 680px) {

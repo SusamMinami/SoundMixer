@@ -191,6 +191,7 @@ import {
   calibrationResult,
   channelVerificationDeviceId,
   config,
+  correctionEnabled,
   distanceCompensation,
   microphoneLevelCalibration,
   measurementResults,
@@ -199,6 +200,7 @@ import {
   loadedProfileId,
   loadedProfileName,
   roomScanResults,
+  subwooferHardwareValidated,
   subwooferIntegration,
   verifiedOutputChannels,
   verificationResults,
@@ -366,8 +368,10 @@ const next = () => {
   measurementResults.value = []
   roomScanResults.value = []
   subwooferIntegration.value = null
+  subwooferHardwareValidated.value = false
   calibrationResult.value = null
   verificationResults.value = []
+  correctionEnabled.value = false
   router.push('/channels')
 }
 

@@ -114,6 +114,9 @@
                     : '开始测量'
             }}
           </button>
+          <p v-if="nextPointNotice" class="next-point-notice" aria-live="polite">
+            {{ nextPointNotice }}
+          </p>
           <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
         </div>
 
@@ -236,6 +239,7 @@ const currentRoomChannel = ref(0)
 const measuring = ref(false)
 const phaseText = ref('')
 const errorMessage = ref('')
+const nextPointNotice = ref('')
 const chartCanvas = ref<HTMLCanvasElement | null>(null)
 const activeChannels = ref<SpeakerChannelId[]>([])
 const captured: number[] = []
@@ -335,6 +339,7 @@ function selectRoomChannel(index: number) {
 
 async function measurePoint() {
   errorMessage.value = ''
+  nextPointNotice.value = ''
   measuring.value = true
   captured.length = 0
   publishMobileWorkflow()
@@ -403,8 +408,13 @@ async function measurePoint() {
       await restoreMeasurementSession()
       errorMessage.value = `以下声道未完成，可单独重测：${failures.join('；')}`
     }
-    const nextIncomplete = measurementResults.value.findIndex((value) => !value)
-    if (nextIncomplete >= 0) currentPoint.value = nextIncomplete + 1
+    const nextIncomplete = pointNames.findIndex(
+      (_, index) => !measurementResults.value[index] || pointFailures(index + 1).length > 0,
+    )
+    if (!failures.length && nextIncomplete >= 0) {
+      currentPoint.value = nextIncomplete + 1
+      nextPointNotice.value = `当前位置完成，下一步：${pointNames[nextIncomplete]}`
+    }
     await nextTick()
     if (allComplete.value) drawChart()
   } catch (error) {
@@ -756,6 +766,7 @@ p { color: #6e6e73; line-height: 1.55; }
 .scan-guidance { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin: 16px 0; }
 .scan-guidance span { padding: 9px; background: #f5f5f7; color: #6e6e73; font-size: 9px; }
 .scan-guidance strong { display: block; margin-bottom: 3px; color: #1d1d1f; font-size: 11px; }
+.next-point-notice { margin-top: 10px; color: #187a31; font-size: 12px; font-weight: 600; }
 .error { margin-top: 14px; color: #b42318; }
 canvas { width: 100%; height: auto; margin-top: 20px; border-radius: 10px; background: #071521; }
 .result-legend { display: flex; justify-content: center; gap: 20px; margin-top: 10px; color: #6e6e73; font-size: 10px; }
