@@ -2,10 +2,13 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 
 export interface ServerInfo {
   transport: 'webrtc-datachannel'
-  secure_mobile_url: string
-  local_api_url: string
-  local_ca_url: string
-  lan_address: string
+  secure_mobile_url: string | null
+  local_api_url: string | null
+  local_ca_url: string | null
+  lan_address: string | null
+  local_error: string | null
+  cloud_mobile_url: string
+  cloud_api_url: string
 }
 
 export type AppPlatform = 'windows' | 'macos' | 'unsupported'
@@ -353,13 +356,16 @@ export interface UpmixPreview {
 
 const defaultServerInfo: ServerInfo = {
   transport: 'webrtc-datachannel',
-  secure_mobile_url: import.meta.env.VITE_MOBILE_URL
-    || 'https://tuning-expert-mobile.soundmixer-lab.workers.dev',
-  local_api_url: import.meta.env.VITE_SIGNALING_URL
+  secure_mobile_url: null,
+  local_api_url: null,
+  local_ca_url: null,
+  lan_address: null,
+  local_error: null,
+  cloud_mobile_url: import.meta.env.VITE_MOBILE_URL
+    || 'https://mobile.samluo.top',
+  cloud_api_url: import.meta.env.VITE_SIGNALING_URL
     || import.meta.env.VITE_MOBILE_URL
-    || 'https://tuning-expert-mobile.soundmixer-lab.workers.dev',
-  local_ca_url: '',
-  lan_address: '',
+    || 'https://mobile.samluo.top',
 }
 
 export async function getServerInfo(): Promise<ServerInfo> {

@@ -162,6 +162,7 @@ impl AuthService {
             "TUNING_EXPERT_API_URL",
             option_env!("TUNING_EXPERT_API_URL"),
         )
+        .or_else(|| Some("https://api.samluo.top".to_string()))
         .map(|value| value.trim_end_matches('/').to_string());
         let verifying_key = configured_value(
             "TUNING_EXPERT_LICENSE_PUBLIC_KEY",

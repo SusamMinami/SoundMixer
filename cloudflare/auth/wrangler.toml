@@ -1,6 +1,9 @@
 name = "tuning-expert-auth"
 main = "src/index.ts"
 compatibility_date = "2026-07-01"
+routes = [
+  { pattern = "api.samluo.top", custom_domain = true }
+]
 
 [[d1_databases]]
 binding = "DB"
@@ -11,4 +14,4 @@ migrations_dir = "migrations"
 [vars]
 PRO_PRICE_CNY_FEN = "29900"
 OFFLINE_LICENSE_DAYS = "90"
-SOCIAL_CALLBACK_BASE_URL = "https://tuning-expert-auth.soundmixer-lab.workers.dev"
+SOCIAL_CALLBACK_BASE_URL = "https://api.samluo.top"

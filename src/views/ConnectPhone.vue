@@ -23,19 +23,48 @@
         </button>
       </div>
 
+      <div v-if="config.connectionMode === 'web'" class="pairing-mode-switch">
+        <button
+          type="button"
+          :class="{ active: pairingMode === 'cloud' }"
+          @click="selectPairingMode('cloud')"
+        >
+          <strong>公网域名</strong>
+          <span>mobile.samluo.top，无需安装证书</span>
+        </button>
+        <button
+          type="button"
+          :class="{ active: pairingMode === 'lan' }"
+          @click="selectPairingMode('lan')"
+        >
+          <strong>局域网直连</strong>
+          <span>完全本地，首次需信任 CA</span>
+        </button>
+      </div>
+
       <template v-if="config.connectionMode === 'web'">
         <section class="panel">
           <div class="qr-shell">
             <canvas ref="qrcodeCanvas" width="240" height="240"></canvas>
           </div>
           <div class="pairing-copy">
-            <span class="eyebrow">{{ showingCaQr ? '首次信任本地 CA' : 'LAN HTTPS + WEBRTC' }}</span>
+            <span class="eyebrow">
+              {{
+                showingCaQr
+                  ? '首次信任本地 CA'
+                  : pairingMode === 'cloud'
+                    ? 'SAMLUO.TOP + WEBRTC'
+                    : 'LAN HTTPS + WEBRTC'
+              }}
+            </span>
             <h3>{{ showingCaQr ? '先扫描并安装证书' : '用手机浏览器扫描' }}</h3>
             <p>
               {{
                 showingCaQr
                   ? '证书只用于本机局域网 HTTPS。安装后需在系统设置中开启完全信任，再返回配对二维码。'
-                  : '页面由电脑内置 HTTPS 服务提供；配对信令和音频都不经过云端。'
+                  : pairingMode === 'cloud'
+                    ? '手机页面和一次性配对信令使用自有域名；音频仍通过 WebRTC 点对点传输，不经过云端。'
+                    : '页面由电脑内置 HTTPS 服务提供；配对信令和音频都不经过云端。'
               }}
             </p>
             <div
@@ -203,6 +232,7 @@ import {
   getServerInfo,
   importMicrophoneCalibration,
   type AudioInputDevice,
+  type ServerInfo,
 } from '../services/backend'
 import { measurementPeer } from '../services/webrtc'
 import {
@@ -227,6 +257,8 @@ const microphoneReady = ref(false)
 const inputDevices = ref<AudioInputDevice[]>([])
 const inputDeviceError = ref('')
 const calibrationError = ref('')
+const pairingMode = ref<'cloud' | 'lan'>('cloud')
+const pairingServerInfo = ref<ServerInfo | null>(null)
 const loadingInputDevices = ref(false)
 const importingCalibration = ref(false)
 const calibrationFileInput = ref<HTMLInputElement | null>(null)
@@ -258,11 +290,21 @@ async function createPairing() {
   microphoneReady.value = false
   monitorActive = false
   try {
-    if (!signalingBase.value) {
-      const serverInfo = await getServerInfo()
-      signalingBase.value = serverInfo.local_api_url
-      mobilePageBase.value = serverInfo.secure_mobile_url
-      caDownloadUrl.value = serverInfo.local_ca_url
+    if (!pairingServerInfo.value) {
+      pairingServerInfo.value = await getServerInfo()
+    }
+    const info = pairingServerInfo.value
+    if (pairingMode.value === 'cloud') {
+      signalingBase.value = info.cloud_api_url
+      mobilePageBase.value = info.cloud_mobile_url
+      caDownloadUrl.value = ''
+    } else {
+      if (!info.local_api_url || !info.secure_mobile_url) {
+        throw new Error(info.local_error || '电脑未能启动局域网配对服务')
+      }
+      signalingBase.value = info.local_api_url
+      mobilePageBase.value = info.secure_mobile_url
+      caDownloadUrl.value = info.local_ca_url || ''
     }
     const pairing = await measurementPeer.createPairing(
       signalingBase.value,
@@ -277,6 +319,17 @@ async function createPairing() {
     errorMessage.value = error instanceof Error ? error.message : String(error)
     statusText.value = '无法创建配对'
   }
+}
+
+async function selectPairingMode(mode: 'cloud' | 'lan') {
+  if (pairingMode.value === mode) return
+  pairingMode.value = mode
+  showingCaQr.value = false
+  signalingBase.value = ''
+  mobilePageBase.value = ''
+  caDownloadUrl.value = ''
+  measurementPeer.close()
+  await createPairing()
 }
 
 async function toggleCertificateQr() {
@@ -429,6 +482,12 @@ const formatSignedDb = (value: number) => `${value > 0 ? '+' : ''}${value.toFixe
 .method strong, .method span { display: block; }
 .method strong { margin-bottom: 3px; font-size: 14px; }
 .method span { color: #6e6e73; font-size: 12px; }
+.pairing-mode-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-bottom: 12px; }
+.pairing-mode-switch button { padding: 9px 11px; border: 1px solid #d2d2d7; border-radius: 9px; background: #fff; color: #1d1d1f; text-align: left; cursor: pointer; }
+.pairing-mode-switch button.active { border-color: #0066cc; background: #f2f8ff; }
+.pairing-mode-switch strong, .pairing-mode-switch span { display: block; }
+.pairing-mode-switch strong { font-size: 12px; }
+.pairing-mode-switch span { margin-top: 3px; color: #6e6e73; font-size: 9px; }
 .panel {
   display: grid;
   grid-template-columns: 272px 1fr;
@@ -497,7 +556,7 @@ code { display: block; width: 100%; padding: 9px 10px; border-radius: 8px; backg
 .usb-boundary { margin: 14px 0 0; padding-top: 12px; border-top: 1px solid #ececf0; font-size: 11px; }
 @media (max-width: 640px) {
   .panel { grid-template-columns: 1fr; }
-  .method-switch { grid-template-columns: 1fr; }
+  .method-switch, .pairing-mode-switch { grid-template-columns: 1fr; }
   .usb-controls, .calibration-summary dl { grid-template-columns: 1fr; }
   .usb-heading { display: block; }
   .engineering-status { display: inline-block; margin-top: 10px; }

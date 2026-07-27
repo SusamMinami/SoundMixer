@@ -27,7 +27,7 @@ use calibration::{
     DistanceCompensationResult, ListeningMode, MeasurementChannel, NoiseProfileSummary,
     SubwooferIntegrationResult, VerificationChannelResult,
 };
-use local_pairing::{LocalPairingServer, ServerInfo};
+use local_pairing::{LocalPairingServer, ServerInfo as LocalServerInfo};
 use measurement_store::{
     FailedMeasurementInfo, MeasurementSessionContext, MeasurementStore, RawRecordingInfo,
     RawRecordingKind,
@@ -58,6 +58,18 @@ struct AppState {
     measurement_store: MeasurementStore,
     profiles: ProfileStore,
     local_pairing: Result<LocalPairingServer, String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ServerInfo {
+    transport: String,
+    secure_mobile_url: Option<String>,
+    local_api_url: Option<String>,
+    local_ca_url: Option<String>,
+    lan_address: Option<String>,
+    local_error: Option<String>,
+    cloud_mobile_url: String,
+    cloud_api_url: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -113,12 +125,48 @@ fn measurement_session_info(
 }
 
 #[tauri::command]
-fn get_server_info(state: State<'_, Arc<AppState>>) -> Result<ServerInfo, String> {
-    state
+fn get_server_info(state: State<'_, Arc<AppState>>) -> ServerInfo {
+    let local = state
         .local_pairing
         .as_ref()
-        .map(LocalPairingServer::info)
-        .map_err(Clone::clone)
+        .ok()
+        .map(LocalPairingServer::info);
+    let cloud_mobile_url = configured_url(
+        "TUNING_EXPERT_MOBILE_URL",
+        option_env!("TUNING_EXPERT_MOBILE_URL"),
+        "https://mobile.samluo.top",
+    );
+    let cloud_api_url = configured_url(
+        "TUNING_EXPERT_SIGNALING_URL",
+        option_env!("TUNING_EXPERT_SIGNALING_URL"),
+        &cloud_mobile_url,
+    );
+    ServerInfo {
+        transport: "webrtc-datachannel".to_string(),
+        secure_mobile_url: local
+            .as_ref()
+            .map(|info: &LocalServerInfo| info.secure_mobile_url.clone()),
+        local_api_url: local.as_ref().map(|info| info.local_api_url.clone()),
+        local_ca_url: local.as_ref().map(|info| info.local_ca_url.clone()),
+        lan_address: local.as_ref().map(|info| info.lan_address.clone()),
+        local_error: state.local_pairing.as_ref().err().cloned(),
+        cloud_mobile_url,
+        cloud_api_url,
+    }
+}
+
+fn configured_url(name: &str, compiled: Option<&str>, fallback: &str) -> String {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            compiled
+                .map(str::to_string)
+                .filter(|value| !value.trim().is_empty())
+        })
+        .unwrap_or_else(|| fallback.to_string())
+        .trim_end_matches('/')
+        .to_string()
 }
 
 #[tauri::command]

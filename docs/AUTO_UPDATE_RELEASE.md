@@ -51,16 +51,20 @@ APPLE_SIGNING_IDENTITY
 APPLE_ID
 APPLE_PASSWORD
 APPLE_TEAM_ID
-TUNING_EXPERT_AUTH_URL
+TUNING_EXPERT_API_URL
 TUNING_EXPERT_LICENSE_PUBLIC_KEY
 TUNING_EXPERT_MOBILE_URL
+TUNING_EXPERT_SIGNALING_URL
 ```
 
 - `TAURI_SIGNING_PRIVATE_KEY`：`.tooling/updater/soundmixer.key` 的完整内容。
 - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：生成密钥时设置的密码；无密码时留空。
 - `APPLE_CERTIFICATE`：Developer ID Application `.p12` 的 base64 内容。
 - `APPLE_PASSWORD`：用于公证的 App Store Connect app-specific password。
-- 三个 `TUNING_EXPERT_*` 值会在 Rust 编译时写入正式包。
+- `TUNING_EXPERT_API_URL` 使用 `https://api.samluo.top`。
+- `TUNING_EXPERT_MOBILE_URL` 和 `TUNING_EXPERT_SIGNALING_URL` 使用
+  `https://mobile.samluo.top`。
+- 这些 `TUNING_EXPERT_*` 值会在编译时写入正式包。
 
 ## 发布步骤
 

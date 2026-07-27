@@ -84,6 +84,9 @@ export default {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors() })
     const url = new URL(request.url)
     try {
+      if (request.method === 'GET' && url.pathname === '/health') {
+        return json({ ok: true, service: 'tuning-expert-auth' })
+      }
       if (request.method === 'POST' && url.pathname === '/v1/auth/register') {
         return json(await register(request, env), 201)
       }

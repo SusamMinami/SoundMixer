@@ -72,10 +72,10 @@ cloudflare/auth/
 - `POST /v1/payments/orders`
 - `GET /v1/payments/orders/:id`
 
-当前授权基线部署在：
+当前正式授权域名：
 
 ```text
-https://tuning-expert-auth.soundmixer-lab.workers.dev
+https://api.samluo.top
 ```
 
 密码使用 PBKDF2-SHA256、随机 salt 和 Cloudflare Web Crypto 允许的 100,000 次迭代保存。访问令牌在 D1 中只保存加 pepper 的 SHA-256。生产上线前仍应评估迁移到专用身份服务或支持内存困难算法的密码服务。
@@ -214,7 +214,7 @@ npx wrangler secret put ALIPAY_NOTIFY_URL
 授权地址和公钥必须在 Rust 编译时提供，生产包不应依赖用户自行设置环境变量：
 
 ```powershell
-$env:TUNING_EXPERT_API_URL = 'https://api.example.com'
+$env:TUNING_EXPERT_API_URL = 'https://api.samluo.top'
 $env:TUNING_EXPERT_LICENSE_PUBLIC_KEY = '<base64url raw Ed25519 public key>'
 scripts\tauri-local.ps1 --bundles nsis
 ```
@@ -226,7 +226,7 @@ scripts\tauri-local.ps1 --bundles nsis
 1. 在微信开放平台创建并审核网站应用，申请微信登录并登记正式回调域名。
 2. 在支付宝开放平台开通会员授权能力并登记正式 HTTPS 回调地址。
 3. 注册并认证微信支付与支付宝商户，申请 Native/当面付产品权限。
-4. 将当前 Workers 测试域名切换为正式品牌域名，并复核 D1、迁移和 Secret。
+4. 完成 `api.samluo.top` Custom Domain 部署，并复核 D1、迁移、Secret 和开放平台回调白名单。
 5. 将专业版最终价格写入 `PRO_PRICE_CNY_FEN`，单位为人民币分。
 6. 增加支付回调验签、幂等处理、退款和对账。
 7. 为旧邮箱账户增加邮箱验证、密码重置、验证码和速率限制。

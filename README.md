@@ -129,17 +129,17 @@ src-tauri/target/release/bundle/nsis/调音专家_0.2.0_x64-setup.exe
 NSIS SHA-256：
 
 ```text
-B7D9BF9EF3C59AE7254EB45E160AB9B8A7F46AD8AD415D7585EC5C22E7E1E8DB
+E235A8C0B844BBB2D48C0F56C8446D8C860E025A1578B0EF9698FBBB141251A3
 ```
 
-本轮自动验证包括 Python DSP 5 项、Rust DSP 13 项、Tauri 后端 27 项、严格 Clippy、4×4/6×6 VST2 host smoke、Vue 生产构建、两个 Worker dry-run 和手机脚本语法检查。
+本轮自动验证包括 Python DSP 5 项、Rust DSP 15 项、Windows Tauri 后端 36 项、严格 Clippy、4×4/6×6 VST2 host smoke、Vue 生产构建、两个 Worker dry-run 和手机脚本语法检查。
 
-该开发构建未写入生产授权服务地址和许可证公钥，只用于构建验证。发布包必须按商业授权说明设置编译环境变量后重新构建。
+该开发构建已写入 `samluo.top` 默认服务地址，但未写入生产许可证公钥，只用于构建验证。发布包必须按商业授权说明注入公钥、签名并重新构建。
 
 macOS 首轮测量链路测试使用：
 
 ```sh
-TUNING_EXPERT_MOBILE_URL='https://tuning-expert-mobile.soundmixer-lab.workers.dev' \
+TUNING_EXPERT_MOBILE_URL='https://mobile.samluo.top' \
   scripts/build-macos-test.sh
 ```
 
@@ -175,28 +175,29 @@ npm run check
 npm run deploy
 ```
 
-当前测试部署：
+当前正式自有域名：
 
 ```text
-https://tuning-expert-mobile.soundmixer-lab.workers.dev
+https://mobile.samluo.top
 ```
 
-正式发布前可把 Worker 绑定到 `mobile.tuning-expert.app`。覆盖默认地址时，在构建或启动桌面端前设置：
+覆盖默认地址时，在构建或启动桌面端前设置：
 
 ```powershell
-$env:TUNING_EXPERT_MOBILE_URL = 'https://tuning-expert-mobile.soundmixer-lab.workers.dev'
+$env:TUNING_EXPERT_MOBILE_URL = 'https://mobile.samluo.top'
+$env:TUNING_EXPERT_SIGNALING_URL = 'https://mobile.samluo.top'
 ```
 
 桌面二维码只携带 24 字节随机配对码。Worker 保存 offer/answer 十分钟；PCM 通过 WebRTC DataChannel 在手机和桌面之间传输。
 
-桌面应用默认使用内置局域网 HTTPS，不依赖 `workers.dev`。手机首次使用需要安装并信任应用生成的本地 CA；完整步骤见 [本地局域网配对](docs/LOCAL_PAIRING.md)。
+连接页可在自有公网域名和内置局域网 HTTPS 之间切换。公网域名无需安装证书；公网不可达时可切换到完全本地的 LAN 模式。域名接入见 [samluo.top 服务域名接入](docs/CUSTOM_DOMAIN.md)，本地证书步骤见 [内置局域网配对](docs/LOCAL_PAIRING.md)。
 
 ## 使用流程
 
 1. 选择电脑实际连接的音响类型和输出设备，在 3D 模型中检查推荐布局与角度。
 2. 逐声道播放短提示音，确认高亮模型与物理音箱一致。
-3. 首次使用先安装本地 CA，再扫描 HTTPS 配对二维码并在手机上允许麦克风。
-4. 在 Mac 实时波形中确认手机 PCM、采样率和输入电平持续更新。
+3. 优先扫描 `mobile.samluo.top` 公网二维码；无法访问时切换局域网直连，首次使用需安装本地 CA。
+4. 在桌面实时波形中确认手机 PCM、采样率和输入电平持续更新。
 5. 保持音响静音，在主听音位录制 3 秒环境声；突发说话或移动噪声出现时重新录制。
 6. 用粉红噪声校准录音余量。
 7. 若音响本体带高低音旋钮，先把它们恢复到中点 / 0，再通过手机相对音量测试。
@@ -210,8 +211,7 @@ $env:TUNING_EXPERT_MOBILE_URL = 'https://tuning-expert-mobile.soundmixer-lab.wor
 
 ## 尚未完成
 
-- Cloudflare Workers 已部署到 `soundmixer-lab.workers.dev`；正式品牌域名仍待绑定。
-- `0.2.0` 手机控制台已通过 Worker dry-run；当前线上仍是旧录音页，需要配置 `CLOUDFLARE_API_TOKEN` 后重新部署静态资源。
+- Cloudflare Workers 已部署到 `mobile.samluo.top` 和 `api.samluo.top` Custom Domain；仍需从中国大陆不同运营商网络完成真实手机可达性验收。
 - 微信/支付宝开放平台登录和支付接口已接线；尚未配置已审核应用、回调域名和真实商户资料，因此不能生产登录或下单。
 - 真实手机到 Windows 的完整 10 次测量验收；本地双浏览器已验证信令和 DataChannel。
 - Equalizer APO 自动安装和安装器集成。

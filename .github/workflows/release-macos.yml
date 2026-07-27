@@ -37,9 +37,10 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          TUNING_EXPERT_AUTH_URL: ${{ secrets.TUNING_EXPERT_AUTH_URL }}
+          TUNING_EXPERT_API_URL: ${{ secrets.TUNING_EXPERT_API_URL }}
           TUNING_EXPERT_LICENSE_PUBLIC_KEY: ${{ secrets.TUNING_EXPERT_LICENSE_PUBLIC_KEY }}
           TUNING_EXPERT_MOBILE_URL: ${{ secrets.TUNING_EXPERT_MOBILE_URL }}
+          TUNING_EXPERT_SIGNALING_URL: ${{ secrets.TUNING_EXPERT_SIGNALING_URL }}
         with:
           args: --target universal-apple-darwin
           tagName: v__VERSION__

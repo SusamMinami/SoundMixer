@@ -33,7 +33,21 @@ export class PairSession extends DurableObject<Env> {
       return json({ error: 'method not allowed' }, 405)
     }
 
-    const patch = await request.json<Partial<PairRecord>>()
+    let patch: Partial<PairRecord>
+    try {
+      patch = await request.json<Partial<PairRecord>>()
+    } catch {
+      return json({ error: 'invalid JSON' }, 400)
+    }
+    if (!patch.offer && !patch.answer) {
+      return json({ error: 'offer or answer is required' }, 400)
+    }
+    if (patch.offer && !validDescription(patch.offer, 'offer')) {
+      return json({ error: 'invalid offer' }, 400)
+    }
+    if (patch.answer && !validDescription(patch.answer, 'answer')) {
+      return json({ error: 'invalid answer' }, 400)
+    }
     const next: PairRecord = {
       ...record,
       ...patch,
@@ -52,6 +66,9 @@ export class PairSession extends DurableObject<Env> {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url)
+    if (request.method === 'GET' && url.pathname === '/health') {
+      return json({ ok: true, service: 'tuning-expert-mobile' })
+    }
     if (url.pathname.startsWith('/api/pair/')) {
       if (request.method === 'OPTIONS') {
         return new Response(null, { status: 204, headers: corsHeaders() })
@@ -75,6 +92,15 @@ export default {
     })
   },
 } satisfies ExportedHandler<Env>
+
+function validDescription(
+  description: SessionDescription,
+  expectedType: 'offer' | 'answer',
+): boolean {
+  return description.type === expectedType
+    && typeof description.sdp === 'string'
+    && description.sdp.length <= 128 * 1024
+}
 
 function json(value: unknown, status = 200): Response {
   return Response.json(value, {

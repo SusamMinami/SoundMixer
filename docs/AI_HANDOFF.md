@@ -105,7 +105,9 @@
   - Durable Object 保存 offer/answer 十分钟。
   - CORS、CSP、无缓存和自动过期。
   - 音频不经过 Worker。
-- 测试部署 `https://tuning-expert-mobile.soundmixer-lab.workers.dev` 已上线：
+- 手机 Worker 已部署到 `https://mobile.samluo.top`，当前版本
+  `488afef1-d7c1-4840-bd8f-d20525bb174a`；原
+  `workers.dev` 地址只保留为 Cloudflare 部署底层入口：
   - HTTPS 静态页返回 200。
   - Durable Object 配对 PUT/GET 冒烟测试通过。
   - `0.2.0` 新手机控制台已通过 Worker dry-run，但当前环境缺少 `CLOUDFLARE_API_TOKEN`，线上仍是旧录音页，尚未部署本轮静态资源。
@@ -114,6 +116,9 @@
   - Rust 原生生成并持久化本地 CA，按当前 IP 签发一年期服务器证书；连接页可切换 CA 与配对二维码。
   - 桌面只通过 HTTP 回环地址访问配对 API；LAN 普通 HTTP API 返回 `403`，手机使用同源 HTTPS。
   - 本地模式不使用 STUN，offer/answer 与 PCM 均不经过云端。
+- 桌面连接页支持“公网域名 / 局域网直连”切换：公网模式使用
+  `mobile.samluo.top` 且无需安装本地 CA；公网不可达时切回内置 LAN。两种模式的
+  PCM 都走 WebRTC DataChannel。
 - 本机双浏览器验证结果：
   - OPTIONS、PUT offer、GET offer、PUT answer 成功。
   - DataChannel 成功打开。
@@ -206,10 +211,10 @@ src-tauri/target/release/bundle/nsis/调音专家_0.2.0_x64-setup.exe
 
 ```text
 tuning-expert.exe
-CA0E480D4714EB0F59E9F407E71994586BF012CAE6D0AB87156E26F949BECDEB
+8FE87ED27D837938EE45CC6643FC827A5BB8EF5FFE331152CEDF72C8F82212E3
 
 调音专家_0.2.0_x64-setup.exe
-B7D9BF9EF3C59AE7254EB45E160AB9B8A7F46AD8AD415D7585EC5C22E7E1E8DB
+E235A8C0B844BBB2D48C0F56C8446D8C860E025A1578B0EF9698FBBB141251A3
 
 tuning_expert_upmix.dll（6×6）
 4FABC846642CCD1FF00D8B0476C4E49B6D9DCDF1364B078D42E629F7C9CC21FA
@@ -218,7 +223,7 @@ tuning_expert_upmix_40.dll（4×4）
 6C4A15FBCCFA2039CE7EA2A525BC296B3324E620954743C49362B31937EFF2E8
 ```
 
-该构建使用 `--no-sign` 完成本地 release/NSIS 打包，安装包大小为 `6,168,036` 字节，未做 Authenticode 或 Updater 签名。打包暂存内容已确认包含最新 `mobile-web/index.html`、`plugins/tuning-expert-upmix-40.dll` 和 `plugins/tuning-expert-upmix-51.dll`。生产发布前必须配置授权环境变量、代码签名证书和 `TAURI_SIGNING_PRIVATE_KEY` 后重新构建并重算哈希。
+该构建使用 `--no-sign` 完成本地 release/NSIS 打包，安装包大小为 `6,981,603` 字节，未做 Authenticode 或 Updater 签名。打包内容包含最新 `mobile-web/index.html`、内置 LAN HTTPS 服务、`mobile.samluo.top` / `api.samluo.top` 默认入口，以及 `plugins/tuning-expert-upmix-40.dll` 和 `plugins/tuning-expert-upmix-51.dll`。生产发布前必须配置许可证公钥、代码签名证书和 `TAURI_SIGNING_PRIVATE_KEY` 后重新构建并重算哈希。
 
 ### 2.6 账户与授权
 
@@ -234,7 +239,8 @@ tuning_expert_upmix_40.dll（4×4）
 - 授权 Worker 使用 D1 保存用户、会话和订单。
 - 微信使用 API v3 Native Pay；支付宝使用当面付预下单和订单查询。
 - debug 构建可通过 `TUNING_EXPERT_DEV_AUTH=free|pro` 启用本地实机测试授权；该路径由 `debug_assertions` 隔离，不会进入 release 构建。
-- 授权 Worker 已部署到 `https://tuning-expert-auth.soundmixer-lab.workers.dev`。
+- 授权 Worker 已部署到 `https://api.samluo.top`，当前版本
+  `1bf52172-76b3-4013-ac04-0328b2b82953`。
 - D1 位于 APAC，初始迁移、Ed25519/会话 Secret、注册和许可证验签冒烟测试已完成。
 - Cloudflare Web Crypto 的 PBKDF2 单次上限为 100,000，代码已按该平台限制修正；正式商用前仍需评估专用身份服务。
 
@@ -392,10 +398,10 @@ open_apo_device_selector
 
 ```text
 Python DSP              5 passed
-Rust dsp-core           14 passed
+Rust dsp-core           15 passed
 Rust VST2 host smoke    passed (4x4/6x6 center, ambience, native bypass)
 Tauri backend macOS     21 passed
-Tauri backend Windows   27 passed
+Tauri backend Windows   36 passed
 Windows-only APO        5 tests
 Vue typecheck/build     passed, Vite 8.1.5
 Auth Worker check       passed
@@ -464,7 +470,9 @@ Windows SDK NuGet 内容位于忽略目录 `.tooling/windows-sdk`。不要再放
 - 距离补偿已通过合成时钟漂移和反射测试，但仍需真实手机/房间验证直接声峰识别、三轮重复性阈值和 APO 延迟听感。
 - Updater 客户端和 draft release 工作流已实现；尚未配置 GitHub Actions 的 Developer ID、公证、授权服务和 Updater 私钥 Secrets。
 - WebRTC 只有 STUN，没有 TURN；设计目标仍是同一局域网。
-- Workers 当前使用 `soundmixer-lab.workers.dev` 测试域名，正式品牌域名尚未绑定。
+- Workers 已部署到 `mobile.samluo.top` / `api.samluo.top` Custom Domain，健康
+  检查、TLS、静态页、CORS 和 Durable Object 配对 PUT/GET 已通过。免费全球网络不
+  保证中国大陆各运营商稳定，仍需真实三网验收，内置 LAN 继续作为兜底。
 - 扫码登录代码已接入但未取得生产开放平台凭据；旧邮箱入口仍缺邮箱验证、密码重置、验证码和登录速率限制。
 
 ### P2
@@ -508,7 +516,8 @@ pub trait SystemEqBackend: Send + Sync {
 5. 配置 GitHub Actions 的 Updater、Developer ID、公证和生产服务 Secrets，发布首个带 `latest.json` 的 draft 并做升级测试。
 6. 在当前签名 Mac 包中完成手动 A/B、长时间播放、设备断开恢复和校正后真实复测验收。
 7. 配置微信/支付宝沙箱与生产商户资料，补齐支付回调和风控。
-8. 为 Workers 绑定正式品牌域名。
+8. 从中国大陆移动、联通、电信网络验证 `mobile.samluo.top` /
+   `api.samluo.top`，记录 DNS、TLS 和首屏耗时。
 9. 在临时 APO 配置验证通过后，再允许应用到 Windows 用户真实 endpoint。
 10. 在真实 4.0/5.1 endpoint 验证已封装的 VST2：Spotify/浏览器立体声、原生多声道自动旁路、2048 样本延迟、参数重载和 CPU 占用。
 11. 为 profile store 增加算法版本迁移和 endpoint 插拔监听，并补齐 Flutter 平台工程。
