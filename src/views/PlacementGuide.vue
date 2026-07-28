@@ -254,6 +254,7 @@ async function captureChannel(
   await wait(850)
   await measurementPeer.stopMeasurement(captureId)
   activeCaptureId = null
+  setPhase('录音已结束 · 正在分析左右摆位')
   if (!captured.length) throw new Error('没有收到手机 PCM，请检查实时波形')
   return submitAuxiliaryMeasurementRecording(
     capturedSampleRate,

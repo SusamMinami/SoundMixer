@@ -114,6 +114,7 @@ type ProfileStatus = 'idle' | 'recording' | 'passed' | 'warning' | 'failed'
 const router = useRouter()
 const latestLevel = ref<SignalLevel | null>(null)
 const recording = ref(false)
+const analyzing = ref(false)
 const elapsedSeconds = ref(0)
 const continueWithWarning = ref(false)
 const errorMessage = ref('')
@@ -145,20 +146,28 @@ const canProceed = computed(() => (
   || (profileStatus.value === 'warning' && continueWithWarning.value)
 ))
 const progressPercent = computed(() => Math.min(100, elapsedSeconds.value / 3 * 100))
-const statusTitle = computed(() => ({
-  idle: '准备建立房间噪声画像',
-  recording: '正在记录环境声',
-  passed: '环境噪声适合测量',
-  warning: '环境噪声偏高',
-  failed: '环境声记录失败',
-}[profileStatus.value]))
-const statusMessage = computed(() => ({
-  idle: '该画像用于降低稳定背景噪声的影响，不会声称删除突发说话声或移动声。',
-  recording: '请保持房间和手机静止，音响不要播放任何声音。',
-  passed: '后续每次扫频都会使用该噪声功率谱做保相位的最低增益抑制。',
-  warning: '建议关闭明显噪声源后重录；继续测量时低信噪比频段的可信度会降低。',
-  failed: '请检查手机音频连接后重新记录。',
-}[profileStatus.value]))
+const statusTitle = computed(() => (
+  analyzing.value
+    ? '录音已结束 · 正在分析环境声'
+    : {
+        idle: '准备建立房间噪声画像',
+        recording: '正在记录环境声',
+        passed: '环境噪声适合测量',
+        warning: '环境噪声偏高',
+        failed: '环境声记录失败',
+      }[profileStatus.value]
+))
+const statusMessage = computed(() => (
+  analyzing.value
+    ? '手机已停止本段 PCM 写入，电脑正在生成环境噪声画像。'
+    : {
+        idle: '该画像用于降低稳定背景噪声的影响，不会声称删除突发说话声或移动声。',
+        recording: '请保持房间和手机静止，音响不要播放任何声音。',
+        passed: '后续每次扫频都会使用该噪声功率谱做保相位的最低增益抑制。',
+        warning: '建议关闭明显噪声源后重录；继续测量时低信噪比频段的可信度会降低。',
+        failed: '请检查手机音频连接后重新记录。',
+      }[profileStatus.value]
+))
 
 async function recordAmbient() {
   if (!signalAvailable.value || recording.value) return
@@ -168,6 +177,7 @@ async function recordAmbient() {
   captured.length = 0
   elapsedSeconds.value = 0
   recording.value = true
+  analyzing.value = false
   publishMobileWorkflow()
   try {
     if (!measurementSession.value) {
@@ -205,6 +215,8 @@ async function recordAmbient() {
     await measurementPeer.stopMeasurement(captureId)
     activeCaptureId = null
     elapsedSeconds.value = 3
+    analyzing.value = true
+    publishMobileWorkflow()
     if (captured.length < capturedSampleRate * 2) {
       throw new Error('收到的环境声不足 2 秒，请保持连接后重试')
     }
@@ -218,6 +230,7 @@ async function recordAmbient() {
     if (progressTimer) window.clearInterval(progressTimer)
     progressTimer = 0
     recording.value = false
+    analyzing.value = false
     publishedProgressQuarter = -1
     publishMobileWorkflow()
   }

@@ -367,7 +367,7 @@ fn mobile_page_response() -> HttpResponse {
     let headers = response.headers_mut();
     headers.insert(
         CONTENT_SECURITY_POLICY,
-        "default-src 'self'; connect-src 'self' https://stun.cloudflare.com; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; worker-src blob:"
+        "default-src 'self'; connect-src 'self' https://stun.cloudflare.com https://tuning-expert-auth.soundmixer-lab.workers.dev; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; worker-src blob:"
             .parse()
             .expect("static CSP is valid"),
     );

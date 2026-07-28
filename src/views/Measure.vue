@@ -462,9 +462,9 @@ async function measureWholeRoomChannel() {
     measurementPeer.send({ type: 'start-measurement', captureId })
     setPhase(`播放${channel.label}粉红噪声 · 请缓慢走动`)
     await playRoomScanSignal(channel.output_channel, 12, config.outputDeviceId)
-    setPhase('正在汇总空间频谱')
     await measurementPeer.stopMeasurement(captureId)
     activeCaptureId = null
+    setPhase(`${channel.label}录音已结束 · 正在汇总空间频谱`)
     const result = await submitRoomScanRecording(
       currentRoomChannel.value,
       capturedSampleRate,
@@ -516,6 +516,7 @@ async function captureChannel(
   await wait(850)
   await measurementPeer.stopMeasurement(captureId)
   activeCaptureId = null
+  setPhase(`${channel.label}录音已结束 · 正在分析频响`)
   if (!captured.length) throw new Error('没有收到手机 PCM，请检查实时波形')
   return submitMeasurementRecording(
     key,

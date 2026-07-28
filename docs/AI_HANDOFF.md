@@ -1,19 +1,21 @@
 # AI Handoff：调音专家
 
-> 最后更新：2026-07-25
+> 最后更新：2026-07-28
 >
 > 当前平台：Windows APO 与 macOS Core Audio Process Tap 共享同一测量、校正和真实复测流程
 >
-> 状态：`0.2.0` 已接入平台能力表、自动声道核对、内置 LAN HTTPS、固定/全屋测量、距离补偿、2/4/6 声道校正、真实校正后复测、测量恢复/原始 WAV/失败声道重测、微信/支付宝扫码登录契约、命名方案库、Windows VST2 上混与 macOS Process Tap/AUHAL；真实手机、开放平台生产凭据、HDMI 多声道、长时间/热插拔和正式签名发布仍待人工验收
+> 状态：`0.2.0` 已接入游客浏览、手机邮箱登录同步、人工会员开通审计、平台能力表、自动声道核对、内置 LAN HTTPS、固定/全屋测量、距离补偿、2/4/6 声道校正、真实校正后复测、测量恢复/原始 WAV/失败声道重测、命名方案库、Windows VST2 与 macOS Process Tap 4.0/5.1 上混；真实手机、公开购买页、HDMI 多声道、长时间/热插拔和正式签名发布仍待人工验收
 
 ## 0. 商业模式与授权
 
-- 桌面端必须登录；新用户优先使用微信或支付宝开放平台扫码，邮箱仅作为旧账户兼容入口。
-- 免费版：摆位引导、测量、结果预览；不保存或应用配置。
+- 桌面端开屏不强制登录，所有功能入口可浏览；首页和向导右上角常驻账户入口。
+- 手机配对后可邮箱登录/注册并通过 DataChannel 同步桌面，也可选择本次运行有效的游客身份。
+- 游客与免费邮箱账户：摆位引导、测量、结果预览；不保存或应用配置。
 - 桌面专业版：一次性购买，解锁混合相位 FIR、系统 EQ、A/B，以及命名方案的保存与应用。
 - 不采用订阅或大版本升级费。
-- 支付只支持微信支付和支付宝。
-- 手机网页与伴侣 App 免费、不要求登录。
+- 当前采用站外个人收款码人工核款，管理员按注册邮箱和唯一付款参考号开通 `pro`。
+- 微信、支付宝、QQ 登录及自动支付代码保留但不配置凭据、不在主流程启用。
+- 手机网页与伴侣 App 免费，邮箱密码只提交给认证 Worker。
 - Ed25519 签名许可证支持离线使用；桌面包只持有公钥。
 - Cloudflare D1 授权服务位于 `cloudflare/auth/`。
 
@@ -38,11 +40,15 @@
 ### 2.1 桌面与测量
 
 - Vue 生产构建已修复，状态迁移到 `src/stores/tuning.ts`。
-- Tauri 2 托盘 API、命令和受限 CSP 已接通。
+- Tauri 2 动态状态栏已接通：工作中与旁路/未配置使用不同波形图标；右键菜单显示当前状态、校正勾选开关和全部本地方案，前端应用/保存/删除/旁路与托盘切换后都会重建菜单和 tooltip。
+- 首页改为紧凑双栏控制台：左侧集中输出/校正选择和测量入口，右侧由 `UpmixControlPanel.vue` 独占并作为主要操作；“先浏览，再决定是否注册”横幅已移除，账户入口仍固定在右上角。上混面板统一原生多声道 PCM 与 macOS HDMI 源码路径，不依赖测量，默认可使用中性 4.0/5.1 处理链；已有方案仅作为 PEQ/FIR、Delay 和用户 EQ 的可选叠加层。
+- `PageBackButton.vue` 统一所有非首页页面的左下角返回入口；向导第一页显示“返回首页”，其余步骤显示“上一步”，登录、账户和完成页复用同一组件。
+- `buttonFeedback.ts` 通过事件委托为全部桌面按钮提供按压缩放、亮度变化和低音量双音反馈；手机控制台同步实现相同反馈，减少动态效果模式只保留颜色反馈。
 - Rust 平台能力表统一隔离 Windows/macOS 文案、按钮和后端能力，不再用浏览器 UA 决定生产功能。
 - CPAL 枚举 Windows 输出设备，UI 选择结果会传入每次扫频。
 - Windows 输出设备使用 MMDevice endpoint GUID 稳定标识，并显示采样率、声道数和 APO 状态。
 - Windows 额外读取 endpoint form factor、共享模式扬声器掩码和位置；HDMI/DisplayPort 会明确标记，UI 不把驱动回报的声道数表述为已识别实体音箱。
+- HDMI 电视可能透传 AC-3/DTS/Atmos 压缩码流，但系统若只协商双声道 PCM，应用不能直接写入第 3–6 声道。日常上混与逐声道测量已在 UI 中明确拆开：双声道 HDMI 可从首页走 AC-3/DTS 源码上混，测量向导仍要求 4/6 声道 PCM，因为扫频必须逐个寻址音箱；不再显示“正式输出仍不发送 AC-3/DTS”的过时文案。macOS 设备不依赖 CPAL 的 `is_hdmi` 标记，而是自动探测 encoded physical format；合格 `cac3` 路径同时作为 AC-3 与 DTS Core 的 IEC 61937 候选，DTS 仍标记为依赖电视/功放兼容。
 - 桌面生成 5 秒、20 Hz–20 kHz ESS；立体声播放左右声道，4.0 按 `FL/FR/RL/RR` 播放四个离散声道，5.1 按 `L/R/C/LFE/SL/SR` 播放六个离散声道。
 - 输出设备断开、流错误或超时会终止扫频，不再无限等待。
 - 五个空间位置；2.0/2.1 共 10 个后端记录，4.0 共 20 个，5.1 共 30 个。
@@ -68,20 +74,23 @@
 - 所有向导页面的总步骤、当前步骤和返回路由已集中到 `src/models/workflow.ts`，2.0/4.0/5.1 保持原流程，2.1 自动增加一个步骤。
 - 4.0/5.1 只在输出设备当前混音格式精确报告四/六个声道时开放；已实现 20/30 次采集、逐声道 PEQ/FIR 和 Equalizer APO 通道映射。APO 使用数字通道 `1–4`/`1–6`，避免驱动将后置/侧环绕名称解释不一致时错绑；应用时后端再次检查方案与端点声道数一致，设备实际声道顺序和 bass management 仍需实机验证。
 - 正式连接手机前新增自动声道核对：逐声道播放三段安全短音、3D 高亮预期音箱并要求用户逐个确认；越界通道直接报错，不再静默映射到最后一个声道。
-- 校正应用后可执行真实复测。固定听音位逐声道重放 ESS，全屋模式逐声道重新移动扫描；后端将新录音与主听音位原始记录按同一频率网格和目标曲线计算 RMS 误差，明确显示真实改善或变差。
+- 校正应用后可执行真实复测。固定听音位逐声道重放 ESS，全屋模式逐声道重新移动扫描；后端将新录音与主听音位原始记录按同一频率网格和目标曲线计算 RMS 误差，明确显示真实改善或变差。复测必须调用 `play_verification_sweep` / `play_verification_room_scan_signal`，正式测量使用的未校正命令不能复用。
 - 测量会话按账户保存到 `app_data_dir/measurements/`。清单和结果原子替换，应用重启后恢复有效声道、环境画像、距离结果和失败清单。
 - 环境声、辅助测量、距离、正式测量、全屋扫描和校正后验证均先写入单声道 Float32 WAV；分析失败保留原始文件。正式测量失败会移除旧结果并阻止生成校正，UI 可只重测该声道。
-- macOS 原生桥使用 `CATapMutedWhenTapped`、排除本应用输出的 Process Tap、预分配 SPSC 环形缓冲和 AUHAL 物理输出。macOS 14/15 使用带物理输出时钟的 Aggregate Device，macOS 26 优先使用 Tap-only Aggregate；Rust 实时链提供逐声道 Biquad、分区 FIR、Delay、预衰减和等响度旁路。
+- macOS 原生桥使用 `CATapMutedWhenTapped`、排除本应用输出的 Process Tap、预分配 SPSC 环形缓冲和 AUHAL 物理输出。macOS 14/15 使用带物理输出时钟的 Aggregate Device，macOS 26 优先使用 Tap-only Aggregate；Rust 实时链提供逐声道 Biquad、分区 FIR、Delay、预衰减、等响度旁路和 4.0/5.1 上混。由于 Tap 排除当前进程，复测信号不能依赖系统 Tap 处理；`render_verification_channel` 会在应用内复用相同 `ChannelProcessor` 离线渲染 PEQ/FIR/Delay，再按所有声道共同峰值归一到安全数字峰值后直出，Windows 则继续由 APO 处理未渲染信号。
 - macOS 包含 `NSAudioCaptureUsageDescription`、`NSMicrophoneUsageDescription` 和 Hardened Runtime 音频输入 entitlement；首次应用必须由用户授予系统权限。
 - Windows 外观按 Metro 原则使用 Segoe UI、排版优先、平面信息块、Windows 蓝和快速动效；平台选择器保证 macOS 保留现有外观。
 - `AcousticResultChart.vue` 提供频率响应和时间衰减双视图；瀑布图由主听音位保存的 0.5 秒脉冲响应计算 16 个时间切片，不使用随机或装饰数据。
 - 结果图支持非 LFE 汇总和六个声道独立查看；LFE 使用 40–100 Hz 参考，并限制在 20–160 Hz 校正。
-- `measurementSummary.ts` 将每个位置按 300–1000 Hz 归一化，再汇总低/中/高频和 200 Hz–8 kHz 跨位置差异；这些文字只作为听感假设。完成页将预测图、上混、方案保存和真实复测折叠为次级区域，并用 `CalibrationResult.session_id` 阻止历史方案读取无关测量会话。
+- `measurementSummary.ts` 将每个位置按 300–1000 Hz 归一化，再汇总低/中/高频和 200 Hz–8 kHz 跨位置差异；这些文字只作为听感假设。完成页不再折叠主要模块，按概览、32 段 EQ、预测/实测图、上混、方案保存和真实复测连续滚动，并用 `CalibrationResult.session_id` 阻止历史方案读取无关测量会话。
+- `GraphicEqualizer.vue` 使用 32 个 1/3 倍频程附近频点同时显示基础校正和用户偏移；用户层限制每段 `±6 dB`、Q `4.32`，只叠加到非 LFE 声道。PEQ 模式按合并后整段响应重新计算 Preamp，FIR 模式在原 FIR 余量上追加用户提升余量，防止自定义音色导致削波。
+- `AcousticResultChart.vue` 在收到复测结果后提供“设计预测 / 真实复测”切换；真实视图按声道叠加主位校正前、目标和实际校正后曲线。`VerificationChannelResult` 额外返回校正前后的 200–1000 Hz 未归一化参考电平，以及 100–300 Hz、300 Hz–2 kHz 两段 RMS 误差；复测面板用前者显示左右前置真实电平差，用后两者直接检查中低频和中频保护，不能把左右全频 RMS 误差直接解释为偏响。
 - 音响本体高低音旋钮先在音量页归中。创建新测量会话或按曲线页建议调整硬件时，后端会调用 `SystemEqBackend.prepare_measurement`：Windows 写入不含 Preamp 的 0 dB APO 旁路，macOS 停止旧 Process Tap。随后 `clear_formal_measurements` 原子清除恢复清单中的正式结果和失败记录；2.1 还会返回低音炮步骤重新整合，防止重启后混入调整前数据。
 - ESS `MeasurementResult.residual_db` 是截断脉冲响应线性重建与录音的残差估计，前端标记为“失真 + 噪声残差估计”，不能当作实验室 THD；全屋移动粉红噪声结果为 `null`。校正后验证会返回 `before_residual_db` / `verified_residual_db`，越低表示残差更小。
-- 停止录音使用确认握手：手机先刷新 AudioWorklet 尾帧，再发送 `measurement-stopped`，防止左右串音。
+- PEQ 已从“独立计算所有候选后一次性叠加”改为迭代设计：每次加入滤波器后重算当前响应，并只接受能继续降低全校正频段 RMS 残差的候选，降低相邻中低频滤波器叠加后过度削弱 100–2000 Hz 的风险。
+- 手机麦克风 MediaStream 在校准会话中持续打开，用于实时电平并避免 iOS/Android 每个声道重复授权；系统麦克风指示灯不等于当前 PCM 正在计入测量。手机页明确显示“录音 / 收尾 / 分析 / 待命”。停止录音时先刷新 AudioWorklet 尾帧、同步切换为“本段录音已结束”，再发送 `measurement-stopped`；桌面只有收到相同 `captureId` 的确认后才提交分析，并立即发布“录音已结束 · 正在分析”阶段，防止状态误导和左右串音。
 - 反卷积包含扫频后 0.5 秒尾响。
-- 专业版支持最多 50 个命名方案；方案保存 endpoint GUID/名称、听音用途、逐声道距离 Delay、PEQ/FIR、上混参数和时间戳。同名保存更新原方案，首页可查看、启用和删除，完整系数的读取与应用仍由后端要求专业授权。
+- 专业版支持最多 50 个命名方案；方案保存 endpoint GUID/名称、听音用途、逐声道距离 Delay、PEQ/FIR、32 段用户 EQ、上混参数和时间戳。同名保存更新原方案，旧 schema 1 JSON 缺少 `user_eq` 时以空数组兼容。首页可按输出设备选择并启用方案，完整系数的读取与应用仍由后端要求专业授权。
 
 ### 2.2 HTTPS + WebRTC
 
@@ -149,10 +158,12 @@
   - FL/FR 扣除 ITU 回落所需的 C/环绕贡献，使 `FL + 0.707C + 0.707SL` 与右声道对应公式能重建带统一安全增益的原立体声。
   - LFE 默认关闭，可选八阶频率权重的保守低频输出；Music/Cinema/Ambient 三个预设可调。
   - `crates/upmix-vst-common` 复用实时处理；`upmix-vst`/`upmix-vst40` 分别输出 6×6 与 4×4 VST2，安装包按方案声道数选择资源。
+  - macOS `RealtimeUpmixRouter` 在 Process Tap 回调内复用同一 `StereoUpmixer`，预分配最大回调、FFT 残留和干湿延迟队列，再把 4/6 声道结果送入逐声道校正。
   - 4.0 将 C 的 ITU 回落贡献重新并入 FL/FR，形成前方虚拟中心；SL/SR 映射到第三、第四声道，不生成中置或 LFE。
-  - 插件为干湿链路提供相同 2048 样本算法延迟；辅助声道检测到能量后保持两秒原生多声道旁路。
+  - Windows 插件和 macOS Process Tap 都为干湿链路提供相同 2048 样本缓冲；辅助声道检测到能量后保持两秒原生多声道旁路。
   - Music/Cinema/Ambient 三个预设按中心稳定度与环境分离强度设计，不堆叠大量近似预设。
-  - 独立 Rust VST host 已验证 4×4/6×6 上混和原生辅助声道旁路；尚未在真实 HDMI/USB 多声道 endpoint 验收。
+  - 独立 Rust VST host 已验证 Windows 4×4/6×6；Tauri 测试已验证 macOS 5.1 中置信号、中置路由、4.0 反相信号后环绕路由和原生辅助声道旁路。
+  - macOS 上混要求 Core Audio 目标设备已经暴露精确 4/6 声道；软件不会把物理立体声设备伪装成多声道。真实 HDMI/USB endpoint 仍待验收。
 - `distance.rs` 提供固定听音位距离分析：
   - 90 ms、500–8000 Hz 短 ESS 按真实输出声道交错渲染，5.1 排除 LFE。
   - 首尾锚点最小二乘拟合固定偏移和采样时钟斜率，支持在连续录音中消除网络/启动偏移与采样率漂移。
@@ -227,27 +238,30 @@ tuning_expert_upmix_40.dll（4×4）
 
 ### 2.6 账户与授权
 
-- 新增登录、注册、退出、账户状态命令。
-- 登录页以微信/支付宝开放平台 OAuth 为主入口：Worker 保存哈希后的 `state` 与轮询密钥，系统浏览器完成授权，桌面领取并验证 Ed25519 许可证；邮箱入口折叠保留。
-- 路由守卫要求桌面端登录后才能进入校准流程。
+- 新增登录、注册、退出、游客会话、配对授权接收和账户状态命令。
+- 邮箱登录/注册是主入口；第三方登录按钮收进“暂未开放”区域，Worker 对应能力保持 `false`。
+- 已移除全局登录路由守卫，未登录用户可浏览首页、设备与声道页面。
+- 手机配对后先显示邮箱登录/注册和游客选择；Worker 令牌与许可证只经本次 WebRTC DataChannel 发送给桌面，Rust 验签后持久化，随后才开放麦克风按钮。
 - 免费账户可调用测量和低延迟 PEQ 预览。
 - 免费账户只收到频响和预测曲线，不返回或缓存可保存的 PEQ/FIR 系数。
 - 混合相位生成、APO 应用、A/B 和托盘开关由 Rust 后端强制要求专业许可证。
 - 专业版多命名 profile store 已实现，使用独立 JSON、临时文件替换、UUID 和 active profile 标记；删除本地方案不要求专业授权。
 - 本地许可证使用 Ed25519 验签，篡改或离线过期会被拒绝。
-- 新增微信/支付宝购买页，二维码和金额来自授权服务。
+- 账户页改为人工核款说明，不显示占位二维码；用户付款备注注册邮箱，管理员核对后执行 `npm run grant-pro`。
 - 授权 Worker 使用 D1 保存用户、会话和订单。
 - 微信使用 API v3 Native Pay；支付宝使用当面付预下单和订单查询。
 - debug 构建可通过 `TUNING_EXPERT_DEV_AUTH=free|pro` 启用本地实机测试授权；该路径由 `debug_assertions` 隔离，不会进入 release 构建。
-- 授权 Worker 已部署到 `https://api.samluo.top`，当前版本
-  `1bf52172-76b3-4013-ac04-0328b2b82953`。
-- D1 位于 APAC，初始迁移、Ed25519/会话 Secret、注册和许可证验签冒烟测试已完成。
+- 授权 Worker 已部署到 `https://api.samluo.top`；`workers.dev` 地址仅保留为底层服务地址。
+- D1 位于 APAC，`0001`–`0004` 迁移、Ed25519/会话 Secret、Owner 专业版账户、邮箱登录、人工会员审计和许可证验签冒烟测试已完成。
+- `/v1/auth/config` 当前返回邮箱登录 `true`，微信、支付宝、QQ 登录均为 `false`；只有对应 Worker Secrets 完整配置后，桌面按钮才会启用。
 - Cloudflare Web Crypto 的 PBKDF2 单次上限为 100,000，代码已按该平台限制修正；正式商用前仍需评估专用身份服务。
 
 ### 2.7 macOS 构建基线
 
 - 已在 Apple Silicon、macOS 15.7.7 上完成 Tauri arm64 debug `.app` 构建和启动。
 - 已在“外置耳机”目标设备上完成签名应用 Process Tap smoke：IOProc 收到非零 Float32 PCM，`say -a` 定向音频经 -12 dB 实时链和 AUHAL 正常回放，应用退出后原始定向输出立即恢复。
+- 已在 `LG TV SSCR2` 完成签名应用 Process Tap + HDMI hog mode 共存 smoke：3 秒 AC-3 独占阶段 callback 增量 102、非静音 callback 增量 11、最大停顿 208 ms，结束后 PCM physical format 与 hog mode 均恢复。
+- 2026-07-29 再次只读探测 `LG TV SSCR2`：当前格式为 48 kHz 双声道 PCM，同时公开 48 kHz `cac3`（6,144 bytes/1,536 frames）候选；产品能力返回 AC-3/DTS Core transport `true`、`safe_to_stream=true`。该结果允许首页源码上混，不会解锁需要逐声道寻址的测量向导。
 - bundle 与 Mach-O 最低系统版本均已锁定为 macOS 14.2。
 - 本地 ad-hoc 深度签名校验通过；Developer ID 签名与公证尚未配置。
 - debug 实测 `.app` 已嵌入真实手机 Worker URL；release 基线已嵌入授权 Worker、公钥和手机 Worker，且确认不含 debug 授权。
@@ -289,12 +303,15 @@ src/views/SubwooferCalibration.vue   模拟 2.1 分频、相位和音量两轮�
 src/views/ChannelVerification.vue    逐声道物理映射确认
 src/views/PlacementGuide.vue         左右声道自动摆位检查
 src/views/Measure.vue                布局驱动的 2/6 声道采集编排
+src/views/Welcome.vue                输出设备/方案/开关为主的日常调音控制台
+src/components/UpmixControlPanel.vue PCM/AC-3/DTS 统一上混启停、预填充和故障状态
+src/components/GraphicEqualizer.vue  自动校正 + 用户音色的 32 段 EQ
 src/services/appUpdater.ts           GitHub Releases 自动更新
 src-tauri/src/auth.rs                桌面账户与离线许可证
 src-tauri/src/audio_output.rs        CPAL 输出
 src-tauri/src/microphone.rs          CPAL 输入枚举与麦克风校准文件解析
 src-tauri/src/calibration.rs         环境噪声、10/30 次测量和逐声道校正
-src-tauri/src/profile_store.rs       命名方案 JSON、active 标记和设备绑定
+src-tauri/src/profile_store.rs       命名方案 JSON、active 标记、设备绑定和用户 EQ
 src-tauri/src/system_eq.rs           平台 EQ 接口与 APO
 src-tauri/src/local_pairing.rs       内置 LAN HTTP/HTTPS、CA 与配对记录
 src-tauri/src/macos_process_tap.rs   Rust 实时 DSP 与 macOS 后端状态
@@ -303,9 +320,11 @@ crates/dsp-core/src/measurement.rs   ESS 与反卷积
 crates/dsp-core/src/peq.rs           PEQ
 crates/dsp-core/src/fir.rs           混合相位 FIR
 crates/dsp-core/src/upmix.rs         流式 2.0→4.0/5.1 中心/环境上混
+crates/encoded-audio/                AC-3/DTS Core FFmpeg 原型、帧解析与 IEC 61937 自检
 crates/upmix-vst-common/             共享 VST2 实时处理适配层
 crates/upmix-vst/                    Equalizer APO 6 入 6 出 VST2 与 host smoke
 crates/upmix-vst40/                  Equalizer APO 4 入 4 出 VST2
+docs/REALTIME_DTS_ENCODING_DESIGN.md DTS Core、IEC 61937、独占输出与虚拟设备设计
 mobile-web/index.html                手机测量、提示与远程控制网页
 cloudflare/signaling/src/index.ts    信令 Worker
 cloudflare/auth/src/index.ts         扫码授权、许可证与微信/支付宝订单
@@ -364,6 +383,8 @@ play_room_scan_signal(channel, durationSeconds, deviceId)
 submit_room_scan_recording(channelIndex, sampleRate, samples)
 submit_ambient_recording(sampleRate, samples)
 play_measurement_sweep(channel, deviceId)
+play_verification_sweep(channel, deviceId)
+play_verification_room_scan_signal(channel, durationSeconds, deviceId)
 submit_measurement_recording(point, sampleRate, samples)
 submit_verification_recording(channelIndex, sampleRate, samples)
 generate_correction(request)
@@ -399,9 +420,10 @@ open_apo_device_selector
 ```text
 Python DSP              5 passed
 Rust dsp-core           15 passed
+Rust encoded-audio      17 passed
 Rust VST2 host smoke    passed (4x4/6x6 center, ambience, native bypass)
-Tauri backend macOS     21 passed
-Tauri backend Windows   36 passed
+Tauri backend macOS     47 passed, 2 ignored live tests
+Tauri backend Windows   36 passed（远端基线）
 Windows-only APO        5 tests
 Vue typecheck/build     passed, Vite 8.1.5
 Auth Worker check       passed
@@ -419,6 +441,13 @@ NSIS 0.2.0 build        generated, mobile page + 4x4/6x6 VST2 included
 Local WebRTC signaling  DataChannel connected
 Browser 3D/result UI     2.1/5.1 + five-point/response/waterfall passed
 ```
+
+2026-07-25 中频保护实测审计：
+
+- 新迭代 PEQ 在当前五点数据上只生成左 9、右 6 个滤波器，替代旧版邻近候选一次性叠加；合成宽带中低频峰值测试确认 80 Hz–2 kHz 最低校正值高于 `-4 dB`，且校正后 RMS 更低。
+- 首轮房间复测显示全频平均 `6.2 → 6.6 dB`。分段重算显示 300 Hz–2 kHz 左声道 `5.95 → 5.71 dB`、右声道 `6.54 → 7.20 dB`，100–300 Hz 两声道均恶化。
+- 该轮录音不能作为算法验收：实际前后差值与设计 PEQ 响应的相关性为左 `-0.06`、右 `-0.21`。根因是 macOS Process Tap 为避免回授而排除本应用，旧复测错误调用 `play_measurement_sweep`，测试信号从未进入 PEQ/FIR。
+- 已新增复测专用校正信号渲染和传递函数测试；单元测试中 1 kHz/4 kHz 实测增益差与设计 Biquad 偏差小于 `0.2 dB`，且峰值不超过 `SAFE_MEASUREMENT_PEAK`。真实手机房间复测仍待重新配对后执行。
 
 关键命令：
 
@@ -450,9 +479,9 @@ Windows SDK NuGet 内容位于忽略目录 `.tooling/windows-sdk`。不要再放
 ### P0
 
 1. 手机扫码已可用；需要在真实音响上验收环境声画像、远程控制、实时波形、音量校准、自动摆位检查和完整 10/20/30 次测量。
-2. macOS Process Tap/AUHAL 已在 macOS 15.7.7 完成非零 PCM、定向处理回放和退出恢复；等响度旁路由单元测试覆盖，仍需手动 A/B、长时间播放、输出设备断开和采样率变化验收。
-3. 微信/支付宝开放平台应用、正式回调域名和商户资料尚未配置，授权 Worker 不能生产扫码登录或下单。
-4. 微信/支付宝生产支付需补回调验签、退款、对账与风控。
+2. macOS Process Tap/AUHAL 已在 macOS 15.7.7 完成非零 PCM、定向处理回放和退出恢复；等响度旁路与复测专用校正渲染由单元测试覆盖。修复后的真实手机 PEQ/FIR 复测、手动 A/B、长时间播放、输出设备断开和采样率变化仍待验收。
+3. `samluo.top` 的公开购买页、真实收款码、价格、人工交付时效、退款政策和联系方式尚未接入；个人收款码的商业用途需先确认平台条款。
+4. 邮箱账户仍缺邮箱验证、密码重置、验证码和登录速率限制；公开推广前必须补齐。
 5. 需要在真实音响上应用 APO，验证左右 FIR、自动重载、无削波和 A/B 响度差。
 6. Windows 实测机当前活动的 `AB13X USB Audio` 与 `Realtek(R) Audio` endpoint 均未启用 APO；诊断已能识别，仍需启用并重启后验收。
 7. `0.2.0` 手机 Web 源码已完成，但线上 Worker 仍是旧页；需要配置 `CLOUDFLARE_API_TOKEN` 后执行 `cloudflare/signaling` 的 `npm run deploy`。
@@ -461,7 +490,9 @@ Windows SDK NuGet 内容位于忽略目录 `.tooling/windows-sdk`。不要再放
 
 - Equalizer APO 安装器未捆绑。
 - 命名方案库已保存校正结果和设备绑定，测量原始 PCM 已按会话归档；仍缺算法版本迁移和 endpoint 插拔后自动切换方案。
-- 4 入 4 出与 6 入 6 出 VST2、原生多声道自动旁路和固定延迟队列已实现；仍需真实 HDMI/USB 4.0/5.1 验收 Spotify、浏览器、格式切换、CPU 占用和驱动异常恢复。
+- Windows 4×4/6×6 VST2 与 macOS Process Tap 4.0/5.1 上混、原生多声道自动旁路和固定延迟队列已实现；仍需真实 HDMI/USB 验收 Spotify、浏览器、格式切换、声道顺序、CPU 占用和驱动异常恢复。
+- AC-3/DTS Phase 0B 已在 `LG TV SSCR2 -> 功放` 链路实测：AC-3 640 kbps 与 DTS Core 1411.2 kbps 均完成 60 秒独占 HDMI 输出，功放能稳定解码并产生不同方向的声音；每次停止后 PCM physical format 与 hog mode 都成功恢复。稳定签名应用下的 3 秒 Process Tap + HDMI hog mode 共存 smoke 已通过，外部 PCM 在独占阶段保持非静音捕获，最大 callback 停顿 208 ms。实时原型默认继续复用 Process Tap；精确 `FL/FR/C/LFE/SL/SR` 映射、直连 AVR、30 分钟运行及崩溃/热插拔/睡眠恢复仍未测试。DTS 1509.75 kbps 已通过本机 FFmpeg 编码和 IEC 61937 封装验证，但未实机播放。商业实现仍需要 Dolby 与 Xperi/DTS 书面授权。
+- AC-3/DTS Phase 1 工程链已贯通：`FfmpegPersistentEncoder` 在单次会话内保持一个 AC-3/DTS 进程，以独立 PCM submit 和 stdout 帧解析避免交叉背压；32 帧测试实测 AC-3 约保留 3 帧、DTS 约保留 8 帧内部 pipeline。统一 `EncodedStreamingController` 按真实 ring 水位预填充 AC-3 2 burst / DTS 6 burst，8 秒超时后才允许切换 HDMI；每 20 ms 监控 PCM 丢帧、编码器、provider 与 pause bytes，连续欠载超过 100 ms 自动停止 IOProc、恢复 PCM/hog、停止 capture/encoder 并进入 `Faulted`。首页控制台已接入显式 profile 启动、能力探测、安全确认、预填充和故障反馈；单元测试覆盖真实常驻编码预填充与 99/101 ms 欠载边界。尚缺 30 分钟硬件流、热插拔/睡眠/崩溃验收和获得授权的生产编码器；当前 FFmpeg/DCA 仍是 experimental/GPL 工程原型，不得随闭源商业包分发。
 - 校正后真实验证测量已实现；true peak 仍未实现。
 - USB 输入设备枚举和校准文件导入已完成；CPAL 实时输入流、USB 波形/采集编排、可独立寻址的 USB/多声道 2.1 低音炮校正和正式 ESS 反卷积的采样率漂移校正未完成。普通模拟 2.1 已通过手动切换电源/相位的三次整合测量覆盖。
 - 2.1 固定听音位路由和两轮硬件验证已完成；全屋模式仍需要区域低频平均方案。
@@ -473,7 +504,9 @@ Windows SDK NuGet 内容位于忽略目录 `.tooling/windows-sdk`。不要再放
 - Workers 已部署到 `mobile.samluo.top` / `api.samluo.top` Custom Domain，健康
   检查、TLS、静态页、CORS 和 Durable Object 配对 PUT/GET 已通过。免费全球网络不
   保证中国大陆各运营商稳定，仍需真实三网验收，内置 LAN 继续作为兜底。
-- 扫码登录代码已接入但未取得生产开放平台凭据；旧邮箱入口仍缺邮箱验证、密码重置、验证码和登录速率限制。
+- 当前本地 Worker、手机控制台和认证流程包含未部署更新，代码推送后仍需部署到上述 Custom Domain 并重跑线上冒烟。
+- 第三方登录代码保留但明确不接入；恢复前需要域名备案、主体资质、平台审核和回调白名单。
+- 邮箱入口仍缺邮箱验证、密码重置、验证码和登录速率限制。
 
 ### P2
 
@@ -511,7 +544,7 @@ pub trait SystemEqBackend: Send + Sync {
 
 1. 为五点校正增加跨位置一致性、深窄零点和低相干频段保护，避免把房间抵消当成可提升的音箱缺陷；为全屋 2.1 设计区域低频平均。
 2. 用真实手机完成环境声、音量校准、左右摆位和两轮低音炮验证，记录阈值是否适合不同手机。
-3. 在 Mac 音响完成一轮五点左右测量，先验证低延迟 PEQ，再验证 FIR。
+3. 手机重新配对当前 debug 包，用新的复测专用播放命令验证低延迟 PEQ；必须同时记录全频、100–300 Hz、300 Hz–2 kHz 和左右参考电平，再验证 FIR。
 4. 以真实 4.0/5.1 输出设备确认 CPAL 声道顺序、LFE bass management、独立距离补偿和 20/30 次测量，再把多声道流程标记为实测稳定。
 5. 配置 GitHub Actions 的 Updater、Developer ID、公证和生产服务 Secrets，发布首个带 `latest.json` 的 draft 并做升级测试。
 6. 在当前签名 Mac 包中完成手动 A/B、长时间播放、设备断开恢复和校正后真实复测验收。
@@ -519,8 +552,9 @@ pub trait SystemEqBackend: Send + Sync {
 8. 从中国大陆移动、联通、电信网络验证 `mobile.samluo.top` /
    `api.samluo.top`，记录 DNS、TLS 和首屏耗时。
 9. 在临时 APO 配置验证通过后，再允许应用到 Windows 用户真实 endpoint。
-10. 在真实 4.0/5.1 endpoint 验证已封装的 VST2：Spotify/浏览器立体声、原生多声道自动旁路、2048 样本延迟、参数重载和 CPU 占用。
+10. 在真实 4.0/5.1 endpoint 分别验证 Windows VST2 与 macOS Process Tap：Spotify/浏览器立体声、原生多声道自动旁路、2048 样本缓冲、参数重载和 CPU 占用。
 11. 为 profile store 增加算法版本迁移和 endpoint 插拔监听，并补齐 Flutter 平台工程。
+12. 从首页使用低音量确认启动实时源码上混，分别执行 AC-3/DTS 30 分钟欠载、CPU、A/V 延迟、停止恢复、热插拔和睡眠测试。
 
 ## 10. 不要回退的决策
 
@@ -531,8 +565,9 @@ pub trait SystemEqBackend: Send + Sync {
 - 不在混合模式重复应用全量 PEQ 与全量 FIR。
 - 不用更响的旁路做 A/B。
 - 不宣传“Dirac Live 级”。
-- 不用简单声道复制冒充频域上混；VST2 必须在检测到原生多声道内容时自动旁路。
+- 不用简单声道复制冒充频域上混；Windows VST2 与 macOS Process Tap 都必须在检测到原生多声道内容时自动旁路。
 - 全屋移动测量不生成 FIR 或相位校正。
 - 不把未经锚点拟合的手机录音时间戳换算为绝对音箱距离；全屋模式和 LFE 不应用几何距离补偿。
 - 不把听音位测量描述成音箱裸机校准，也不强制普通用户先做贴近单元的声学近场测量。
 - 不使用手机贴近单元的一次扫频生成全频音箱校正；高级音箱本体表征必须使用校准 USB 测量麦并合并低频近场与带时间窗的中高频结果。
+- 不用未校正的 `play_measurement_sweep` 或 `play_room_scan_signal` 执行校正后复测；macOS 应用自身输出不会经过排除当前进程的 Process Tap。

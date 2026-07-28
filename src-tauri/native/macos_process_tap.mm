@@ -31,16 +31,47 @@ struct SMDeviceInfo {
     char name[256];
 };
 
+struct SMEncodedFormatInfo {
+    uint32_t stream_id;
+    uint32_t format_id;
+    uint32_t format_flags;
+    double sample_rate_min;
+    double sample_rate_max;
+    uint32_t bytes_per_packet;
+    uint32_t frames_per_packet;
+    uint32_t bytes_per_frame;
+    uint32_t channels_per_frame;
+    uint32_t bits_per_channel;
+    uint32_t is_current;
+};
+
+struct SMEncodedProbeResult {
+    uint32_t device_id;
+    uint32_t stream_count;
+    uint32_t format_count;
+    uint32_t total_format_count;
+    uint32_t truncated;
+    char name[256];
+};
+
 bool sm_process_tap_available();
 bool sm_process_tap_probe(
     const char *device_name,
     SMDeviceInfo *info,
     char *error,
     size_t error_size);
+bool sm_encoded_audio_probe(
+    const char *device_name,
+    SMEncodedFormatInfo *formats,
+    size_t format_capacity,
+    SMEncodedProbeResult *result,
+    char *error,
+    size_t error_size);
 void *sm_process_tap_start(
     const char *device_name,
     void *processor_context,
     SMProcessCallback callback,
+    uint32_t replay_pcm_output,
     char *error,
     size_t error_size);
 void sm_process_tap_stop(void *opaque_handle);
@@ -79,6 +110,7 @@ struct SMProcessTapHandle {
     std::atomic<uint64_t> ring_read_frame{0};
     std::atomic<uint64_t> ring_write_frame{0};
     std::atomic<uint64_t> callback_count{0};
+    bool replay_pcm_output = true;
     std::atomic<uint32_t> uses_output_clock{0};
     std::atomic<uint32_t> input_buffer_count{0};
     std::atomic<uint32_t> input_channel_count{0};
@@ -319,6 +351,108 @@ bool resolve_output_device(
     info.device_id = selected;
     std::snprintf(info.name, sizeof(info.name), "%s", selected_name.c_str());
     return true;
+}
+
+bool output_streams(
+    AudioObjectID device_id,
+    std::vector<AudioObjectID> &streams,
+    std::string &error) {
+    AudioObjectPropertyAddress address = property_address(
+        kAudioDevicePropertyStreams,
+        kAudioDevicePropertyScopeOutput);
+    UInt32 size = 0;
+    OSStatus status = AudioObjectGetPropertyDataSize(
+        device_id,
+        &address,
+        0,
+        nullptr,
+        &size);
+    if (status != noErr) {
+        error = status_message("Core Audio output stream enumeration", status);
+        return false;
+    }
+    if (size == 0 || size % sizeof(AudioObjectID) != 0) {
+        error = "The selected Core Audio device exposes no output streams";
+        return false;
+    }
+    streams.resize(size / sizeof(AudioObjectID));
+    status = AudioObjectGetPropertyData(
+        device_id,
+        &address,
+        0,
+        nullptr,
+        &size,
+        streams.data());
+    if (status != noErr) {
+        error = status_message("Core Audio output stream enumeration", status);
+        return false;
+    }
+    return true;
+}
+
+bool current_physical_format(
+    AudioObjectID stream_id,
+    AudioStreamBasicDescription &format) {
+    AudioObjectPropertyAddress address =
+        property_address(kAudioStreamPropertyPhysicalFormat);
+    UInt32 size = sizeof(format);
+    return AudioObjectGetPropertyData(
+               stream_id,
+               &address,
+               0,
+               nullptr,
+               &size,
+               &format) == noErr;
+}
+
+bool available_physical_formats(
+    AudioObjectID stream_id,
+    std::vector<AudioStreamRangedDescription> &formats,
+    std::string &error) {
+    AudioObjectPropertyAddress address =
+        property_address(kAudioStreamPropertyAvailablePhysicalFormats);
+    UInt32 size = 0;
+    OSStatus status = AudioObjectGetPropertyDataSize(
+        stream_id,
+        &address,
+        0,
+        nullptr,
+        &size);
+    if (status != noErr) {
+        error = status_message("Core Audio physical format enumeration", status);
+        return false;
+    }
+    if (size == 0 || size % sizeof(AudioStreamRangedDescription) != 0) {
+        formats.clear();
+        return true;
+    }
+    formats.resize(size / sizeof(AudioStreamRangedDescription));
+    status = AudioObjectGetPropertyData(
+        stream_id,
+        &address,
+        0,
+        nullptr,
+        &size,
+        formats.data());
+    if (status != noErr) {
+        error = status_message("Core Audio physical format enumeration", status);
+        return false;
+    }
+    return true;
+}
+
+bool physical_format_matches(
+    const AudioStreamBasicDescription &current,
+    const AudioStreamRangedDescription &candidate) {
+    const AudioStreamBasicDescription &format = candidate.mFormat;
+    const bool sample_rate_matches =
+        current.mSampleRate >= candidate.mSampleRateRange.mMinimum - 0.5 &&
+        current.mSampleRate <= candidate.mSampleRateRange.mMaximum + 0.5;
+    return current.mFormatID == format.mFormatID &&
+        current.mFormatFlags == format.mFormatFlags &&
+        current.mChannelsPerFrame == format.mChannelsPerFrame &&
+        current.mBitsPerChannel == format.mBitsPerChannel &&
+        sample_rate_matches;
 }
 
 bool current_process_object(AudioObjectID &process_id, std::string &error) {
@@ -565,7 +699,9 @@ OSStatus process_audio(
                 static_cast<size_t>(chunk_frames) * handle->channels,
                 handle->output_scratch.data());
         }
-        ring_write(handle, handle->output_scratch.data(), chunk_frames);
+        if (handle->replay_pcm_output) {
+            ring_write(handle, handle->output_scratch.data(), chunk_frames);
+        }
     }
     handle->callback_count.fetch_add(1, std::memory_order_relaxed);
     return noErr;
@@ -811,10 +947,79 @@ extern "C" bool sm_process_tap_probe(
     }
 }
 
+extern "C" bool sm_encoded_audio_probe(
+    const char *device_name,
+    SMEncodedFormatInfo *formats,
+    size_t format_capacity,
+    SMEncodedProbeResult *result,
+    char *error,
+    size_t error_size) {
+    @autoreleasepool {
+        if (result == nullptr || (format_capacity > 0 && formats == nullptr)) {
+            set_error(error, error_size, "Encoded format probe output is missing");
+            return false;
+        }
+        *result = {};
+        std::string message;
+        SMDeviceInfo device = {};
+        if (!resolve_output_device(device_name, device, message)) {
+            set_error(error, error_size, message);
+            return false;
+        }
+        std::vector<AudioObjectID> streams;
+        if (!output_streams(device.device_id, streams, message)) {
+            set_error(error, error_size, message);
+            return false;
+        }
+
+        size_t written = 0;
+        size_t total = 0;
+        for (AudioObjectID stream_id : streams) {
+            AudioStreamBasicDescription current = {};
+            const bool has_current = current_physical_format(stream_id, current);
+            std::vector<AudioStreamRangedDescription> available;
+            if (!available_physical_formats(stream_id, available, message)) {
+                set_error(error, error_size, message);
+                return false;
+            }
+            total += available.size();
+            for (const AudioStreamRangedDescription &candidate : available) {
+                if (written >= format_capacity) {
+                    continue;
+                }
+                const AudioStreamBasicDescription &format = candidate.mFormat;
+                SMEncodedFormatInfo &destination = formats[written++];
+                destination = {};
+                destination.stream_id = stream_id;
+                destination.format_id = format.mFormatID;
+                destination.format_flags = format.mFormatFlags;
+                destination.sample_rate_min = candidate.mSampleRateRange.mMinimum;
+                destination.sample_rate_max = candidate.mSampleRateRange.mMaximum;
+                destination.bytes_per_packet = format.mBytesPerPacket;
+                destination.frames_per_packet = format.mFramesPerPacket;
+                destination.bytes_per_frame = format.mBytesPerFrame;
+                destination.channels_per_frame = format.mChannelsPerFrame;
+                destination.bits_per_channel = format.mBitsPerChannel;
+                destination.is_current =
+                    has_current && physical_format_matches(current, candidate) ? 1 : 0;
+            }
+        }
+
+        result->device_id = device.device_id;
+        result->stream_count = static_cast<uint32_t>(streams.size());
+        result->format_count = static_cast<uint32_t>(written);
+        result->total_format_count = static_cast<uint32_t>(total);
+        result->truncated = total > written ? 1 : 0;
+        std::snprintf(result->name, sizeof(result->name), "%s", device.name);
+        return true;
+    }
+}
+
 extern "C" void *sm_process_tap_start(
     const char *device_name,
     void *processor_context,
     SMProcessCallback callback,
+    uint32_t replay_pcm_output,
     char *error,
     size_t error_size) {
     @autoreleasepool {
@@ -845,6 +1050,7 @@ extern "C" void *sm_process_tap_start(
         auto *handle = new SMProcessTapHandle();
         handle->processor_context = processor_context;
         handle->callback = callback;
+        handle->replay_pcm_output = replay_pcm_output != 0;
 
         NSString *device_uid = [NSString stringWithUTF8String:device_uid_text.c_str()];
         CATapDescription *tap_description =
@@ -885,8 +1091,10 @@ extern "C" void *sm_process_tap_start(
             static_cast<size_t>(kMaximumFramesPerCallback) * handle->channels);
         handle->output_scratch.resize(
             static_cast<size_t>(kMaximumFramesPerCallback) * handle->channels);
-        handle->ring.resize(
-            static_cast<size_t>(kRingCapacityFrames) * handle->channels);
+        if (handle->replay_pcm_output) {
+            handle->ring.resize(
+                static_cast<size_t>(kRingCapacityFrames) * handle->channels);
+        }
         // macOS 14/15 need a physical output clock; macOS 26 supports tap-only aggregates.
         bool use_output_clock = true;
         if (@available(macOS 26.0, *)) {
@@ -916,7 +1124,8 @@ extern "C" void *sm_process_tap_start(
             destroy_handle(handle);
             return nullptr;
         }
-        if (!start_output_unit(handle, device.device_id, message)) {
+        if (handle->replay_pcm_output &&
+            !start_output_unit(handle, device.device_id, message)) {
             set_error(error, error_size, message);
             destroy_handle(handle);
             return nullptr;

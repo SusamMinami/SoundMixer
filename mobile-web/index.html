@@ -38,6 +38,31 @@
     .dot { width: 10px; height: 10px; border-radius: 50%; background: #ff9f0a; }
     .dot.connected { background: #34c759; }
     .dot.error { background: #ff3b30; }
+    .auth-panel {
+      margin-bottom: 16px;
+      padding: 16px;
+      border: 1px solid #d9e5f2;
+      border-radius: 12px;
+      background: #f8fbff;
+    }
+    .auth-panel h2 { margin-top: 0; font-size: 19px; }
+    .auth-panel p { font-size: 13px; }
+    .auth-panel label { display: block; margin-top: 12px; color: #515154; font-size: 12px; font-weight: 600; }
+    .auth-panel input {
+      width: 100%;
+      min-height: 42px;
+      margin-top: 6px;
+      padding: 9px 11px;
+      border: 1px solid #c9d4df;
+      border-radius: 9px;
+      background: #fff;
+      color: #1d1d1f;
+      font: inherit;
+    }
+    .auth-panel .secondary { border: 1px solid #b8c9d8; background: #fff; color: #31596b; }
+    .auth-panel .link { margin-top: 10px; padding: 4px; background: transparent; color: #0066cc; font-size: 12px; }
+    .auth-result { margin-bottom: 16px; padding: 10px 12px; border-radius: 10px; background: #edf8f0; color: #25663a; font-size: 13px; }
+    .auth-error { min-height: 18px; margin-top: 10px; color: #b42318; font-size: 12px; }
     .workflow {
       padding: 16px;
       border-left: 3px solid #0066cc;
@@ -64,6 +89,8 @@
       font-weight: 600;
     }
     .microphone.recording { background: #fff4e5; color: #c93400; }
+    .microphone.processing { background: #eef6ff; color: #0066cc; }
+    .capture-state { min-height: 20px; color: #6e6e73; font-size: 13px; line-height: 1.45; text-align: center; }
     .meter { height: 8px; margin: 14px 0 8px; overflow: hidden; border-radius: 99px; background: #e8e8ed; }
     .meter > div { width: 0; height: 100%; background: #0066cc; transition: width .08s linear; }
     .meter > div.good { background: #34c759; }
@@ -87,6 +114,12 @@
       font-weight: 600;
     }
     button:disabled { opacity: .45; }
+    button:active:not(:disabled) { transform: translateY(1px) scale(.975); filter: brightness(.88); }
+    button.tap-feedback { animation: tap-feedback 150ms cubic-bezier(.2, .8, .2, 1); }
+    @keyframes tap-feedback {
+      0%, 100% { transform: translateY(0) scale(1); filter: brightness(1); }
+      45% { transform: translateY(1px) scale(.965); filter: brightness(.86) saturate(1.12); }
+    }
     .remote-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 18px; }
     .remote-actions:empty { display: none; }
     .remote-actions button { margin: 0; }
@@ -100,6 +133,10 @@
       p, .level { color: #aeaeb2; }
       .microphone, .meter { background: #2c2c2e; }
       .workflow { background: #18202a; }
+      .auth-panel { border-color: #334251; background: #18202a; }
+      .auth-panel input { border-color: #4a4a4d; background: #2c2c2e; color: #f5f5f7; }
+      .auth-panel .secondary { border-color: #4a4a4d; background: #2c2c2e; color: #f5f5f7; }
+      .auth-result { background: #173521; color: #9fe0ae; }
       .placement-hint { border-color: #334251; color: #a9c9d8; }
       .remote-actions .secondary { border-color: #4a4a4d; background: #2c2c2e; color: #f5f5f7; }
     }
@@ -109,6 +146,7 @@
     }
     @media (prefers-reduced-motion: reduce) {
       .meter > div, .workflow-progress span { transition: none; }
+      button.tap-feedback { animation: none; filter: brightness(.88); }
     }
   </style>
 </head>
@@ -120,6 +158,25 @@
     </header>
     <section class="card">
       <div class="status"><span id="statusDot" class="dot"></span><span id="statusText">正在连接桌面端</span></div>
+      <section id="authPanel" class="auth-panel" hidden>
+        <h2 id="authTitle">登录或游客继续</h2>
+        <p id="authDescription">邮箱账户会同步到已配对电脑；也可选择游客完成本次测量预览。</p>
+        <form id="authForm">
+          <label>
+            邮箱
+            <input id="authEmail" type="email" autocomplete="email" required>
+          </label>
+          <label>
+            密码
+            <input id="authPassword" type="password" autocomplete="current-password" minlength="8" required>
+          </label>
+          <button id="authSubmit" type="submit">邮箱登录</button>
+        </form>
+        <button id="authToggle" type="button" class="link">没有账户？创建邮箱账户</button>
+        <button id="guestButton" type="button" class="secondary">游客继续</button>
+        <div id="authError" class="auth-error" role="alert"></div>
+      </section>
+      <div id="authResult" class="auth-result" hidden></div>
       <section class="workflow" aria-live="polite">
         <span id="workflowEyebrow" class="eyebrow">等待桌面端</span>
         <h2 id="workflowTitle">准备测量</h2>
@@ -131,6 +188,7 @@
         </div>
       </section>
       <div id="mic" class="microphone">MIC</div>
+      <div id="captureState" class="capture-state">尚未启用麦克风</div>
       <div class="meter"><div id="meterFill"></div></div>
       <div class="level"><span>输入电平</span><span id="levelValue">-∞ dBFS</span></div>
       <div id="levelAdvice" class="level-advice">尚未取得麦克风权限</div>
@@ -146,6 +204,7 @@
     const statusDot = document.querySelector('#statusDot')
     const statusText = document.querySelector('#statusText')
     const mic = document.querySelector('#mic')
+    const captureState = document.querySelector('#captureState')
     const meterFill = document.querySelector('#meterFill')
     const levelValue = document.querySelector('#levelValue')
     const levelAdvice = document.querySelector('#levelAdvice')
@@ -160,6 +219,17 @@
     const remoteActions = document.querySelector('#remoteActions')
     const permissionButton = document.querySelector('#permissionButton')
     const errorMessage = document.querySelector('#errorMessage')
+    const authPanel = document.querySelector('#authPanel')
+    const authTitle = document.querySelector('#authTitle')
+    const authDescription = document.querySelector('#authDescription')
+    const authForm = document.querySelector('#authForm')
+    const authEmail = document.querySelector('#authEmail')
+    const authPassword = document.querySelector('#authPassword')
+    const authSubmit = document.querySelector('#authSubmit')
+    const authToggle = document.querySelector('#authToggle')
+    const guestButton = document.querySelector('#guestButton')
+    const authError = document.querySelector('#authError')
+    const authResult = document.querySelector('#authResult')
     const pair = new URLSearchParams(location.search).get('pair')
 
     let connection
@@ -175,6 +245,10 @@
     let levelMode = 'inactive'
     let levelReference = null
     let smoothedDb = -90
+    let authApiUrl = ''
+    let authMode = 'login'
+    let authResolved = false
+    let authPending = false
 
     function setStatus(text, state = '') {
       statusText.textContent = text
@@ -184,6 +258,128 @@
     function fail(message) {
       errorMessage.textContent = message
       setStatus('连接失败', 'error')
+      setCaptureState('unavailable')
+    }
+
+    function setAuthPending(pending) {
+      authPending = pending
+      authSubmit.disabled = pending
+      authToggle.disabled = pending
+      guestButton.disabled = pending
+    }
+
+    function renderAuthContext(context) {
+      if (context.apiUrl) authApiUrl = context.apiUrl
+      if (context.error) {
+        authError.textContent = context.error
+        setAuthPending(false)
+        return
+      }
+      authResolved = Boolean(context.signedIn || context.isGuest)
+      authPanel.hidden = authResolved
+      authResult.hidden = !authResolved
+      if (authResolved) {
+        const identity = context.displayName || (context.isGuest ? '游客' : '邮箱账户')
+        const plan = context.plan === 'pro' ? '专业版' : context.isGuest ? '游客模式' : '免费版'
+        authResult.textContent = `${identity} · ${plan}，账户状态已同步到电脑`
+        permissionButton.disabled = Boolean(audioContext)
+        setStatus('账户已同步，等待麦克风', 'connected')
+        authError.textContent = ''
+        setAuthPending(false)
+      } else {
+        authResult.hidden = true
+        authPanel.hidden = false
+        permissionButton.disabled = true
+        authDescription.textContent = authApiUrl
+          ? '邮箱账户会同步到已配对电脑；也可选择游客完成本次测量预览。'
+          : '授权服务暂不可用，你仍可选择游客完成本次测量预览。'
+        authForm.hidden = !authApiUrl
+        authToggle.hidden = !authApiUrl
+        setStatus('已连接，请选择账户或游客', 'connected')
+      }
+    }
+
+    async function submitAuth(event) {
+      event.preventDefault()
+      if (!authApiUrl || authPending || channel?.readyState !== 'open') return
+      authError.textContent = ''
+      setAuthPending(true)
+      try {
+        const response = await fetch(`${authApiUrl}/v1/auth/${authMode}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            email: authEmail.value.trim(),
+            password: authPassword.value,
+            client: 'mobile',
+          }),
+        })
+        const body = await response.json()
+        if (!response.ok) throw new Error(body.message || `登录服务返回 ${response.status}`)
+        if (typeof body.access_token !== 'string' || typeof body.license_token !== 'string') {
+          throw new Error('登录服务没有返回完整授权')
+        }
+        authPassword.value = ''
+        channel.send(JSON.stringify({
+          type: 'paired-auth',
+          accessToken: body.access_token,
+          licenseToken: body.license_token,
+        }))
+        authSubmit.textContent = '正在同步到电脑…'
+      } catch (error) {
+        authError.textContent = error.message || String(error)
+        setAuthPending(false)
+      }
+    }
+
+    function toggleAuthMode() {
+      if (authPending) return
+      authMode = authMode === 'login' ? 'register' : 'login'
+      const registering = authMode === 'register'
+      authTitle.textContent = registering ? '创建邮箱账户' : '登录或游客继续'
+      authSubmit.textContent = registering ? '注册并同步到电脑' : '邮箱登录'
+      authToggle.textContent = registering ? '已有账户？返回邮箱登录' : '没有账户？创建邮箱账户'
+      authPassword.autocomplete = registering ? 'new-password' : 'current-password'
+      authError.textContent = ''
+    }
+
+    function requestGuestSession() {
+      if (authPending || channel?.readyState !== 'open') return
+      setAuthPending(true)
+      authError.textContent = ''
+      channel.send(JSON.stringify({ type: 'guest-session' }))
+      guestButton.textContent = '正在同步游客状态…'
+    }
+
+    function setCaptureState(state) {
+      const states = {
+        unavailable: {
+          label: 'MIC',
+          text: '尚未启用麦克风',
+        },
+        ready: {
+          label: '待命',
+          text: '麦克风保持就绪；系统指示灯可能点亮，但当前声音不会计入测量结果',
+        },
+        recording: {
+          label: '录音',
+          text: '正在写入本段测量 PCM',
+        },
+        stopping: {
+          label: '收尾',
+          text: '正在刷新本段录音的最后一帧',
+        },
+        processing: {
+          label: '分析',
+          text: '本段录音已结束，电脑正在分析',
+        },
+      }
+      const next = states[state] || states.unavailable
+      mic.textContent = next.label
+      captureState.textContent = next.text
+      mic.classList.toggle('recording', state === 'recording' || state === 'stopping')
+      mic.classList.toggle('processing', state === 'processing')
+      mic.setAttribute('aria-label', next.text)
     }
 
     function iceServers() {
@@ -213,8 +409,8 @@
         channel = event.channel
         channel.binaryType = 'arraybuffer'
         channel.onopen = () => {
-          setStatus('已连接桌面端', 'connected')
-          permissionButton.disabled = false
+          setStatus('已连接，等待账户状态', 'connected')
+          permissionButton.disabled = true
         }
         channel.onclose = () => setStatus('连接已断开', 'error')
         channel.onmessage = handleCommand
@@ -231,6 +427,10 @@
     }
 
     async function enableMicrophone() {
+      if (!authResolved) {
+        authError.textContent = '请先登录邮箱账户或选择游客继续'
+        return
+      }
       try {
         const stream = await getMicrophoneStream({
           audio: {
@@ -289,7 +489,8 @@
             if (data.samples.length) processAudio(data.samples)
             recording = false
             activeCaptureId = 0
-            mic.classList.remove('recording')
+            setCaptureState('processing')
+            pointText.textContent = '本段录音已结束，电脑正在分析'
             if (channel?.readyState === 'open') {
               channel.send(JSON.stringify({
                 type: 'measurement-stopped',
@@ -309,6 +510,7 @@
         permissionButton.textContent = '麦克风已就绪'
         permissionButton.disabled = true
         pointText.textContent = '麦克风已就绪，等待桌面端指令'
+        setCaptureState('ready')
         updateLevelAdvice(smoothedDb, -90)
       } catch (error) {
         fail(`无法使用麦克风：${error.message}`)
@@ -376,24 +578,30 @@
       if (command.type === 'start-measurement') {
         activeCaptureId = Number(command.captureId) || 0
         recording = true
-        mic.classList.add('recording')
+        setCaptureState('recording')
       } else if (command.type === 'start-monitor') {
         monitoring = true
       } else if (command.type === 'stop-monitor') {
         monitoring = false
       } else if (command.type === 'stop-measurement') {
         const captureId = Number(command.captureId) || activeCaptureId
+        setCaptureState('stopping')
         worklet?.port.postMessage({ type: 'flush', captureId })
       } else if (command.type === 'measurement-point') {
         pointText.textContent = `${command.name} · ${command.point}/${command.total}`
       } else if (command.type === 'workflow-state') {
         renderWorkflow(command)
+      } else if (command.type === 'auth-context') {
+        renderAuthContext(command)
       }
     }
 
     function renderWorkflow(command) {
       workflowRevision = Number(command.revision) || 0
       workflowBusy = Boolean(command.busy)
+      if (!recording && !workflowBusy && audioContext) {
+        setCaptureState('ready')
+      }
       levelMode = ['ambient', 'signal'].includes(command.levelMode)
         ? command.levelMode
         : 'inactive'
@@ -519,7 +727,39 @@
       })
     }
 
+    let clickAudioContext
+    function playButtonFeedback() {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext
+      if (!AudioContextClass) return
+      clickAudioContext ||= new AudioContextClass()
+      if (clickAudioContext.state === 'suspended') clickAudioContext.resume()
+      const now = clickAudioContext.currentTime
+      const oscillator = clickAudioContext.createOscillator()
+      const gain = clickAudioContext.createGain()
+      oscillator.frequency.setValueAtTime(520, now)
+      oscillator.frequency.exponentialRampToValueAtTime(760, now + 0.055)
+      gain.gain.setValueAtTime(0.0001, now)
+      gain.gain.exponentialRampToValueAtTime(0.024, now + 0.008)
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.06)
+      oscillator.connect(gain).connect(clickAudioContext.destination)
+      oscillator.start(now)
+      oscillator.stop(now + 0.065)
+    }
+
+    document.addEventListener('click', (event) => {
+      const button = event.target.closest?.('button')
+      if (!button || button.disabled) return
+      button.classList.remove('tap-feedback')
+      void button.offsetWidth
+      button.classList.add('tap-feedback')
+      setTimeout(() => button.classList.remove('tap-feedback'), 150)
+      playButtonFeedback()
+    }, true)
+
     permissionButton.addEventListener('click', enableMicrophone)
+    authForm.addEventListener('submit', submitAuth)
+    authToggle.addEventListener('click', toggleAuthMode)
+    guestButton.addEventListener('click', requestGuestSession)
     connect().catch((error) => fail(error.message))
   </script>
 </body>

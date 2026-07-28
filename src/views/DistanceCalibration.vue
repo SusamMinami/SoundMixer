@@ -188,7 +188,7 @@ async function runDistanceTest() {
     await wait(400)
     await measurementPeer.stopMeasurement(captureId)
     activeCaptureId = null
-    phaseText.value = '正在拟合时钟漂移与相对距离'
+    phaseText.value = '录音已结束 · 正在拟合时钟漂移与相对距离'
     publishMobileWorkflow()
     distanceCompensation.value = await submitDistanceRecording(
       capturedSampleRate,

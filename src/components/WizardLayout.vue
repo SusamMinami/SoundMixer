@@ -13,6 +13,10 @@
     </div>
 
     <div class="wizard-footer">
+      <PageBackButton
+        :label="currentStep > 1 ? '上一步' : '返回首页'"
+        @click="$emit('back')"
+      />
       <button 
         v-if="showSkip" 
         class="btn btn-secondary skip-btn"
@@ -21,13 +25,6 @@
         跳过此步骤
       </button>
       <div class="spacer"></div>
-      <button 
-        v-if="currentStep > 1" 
-        class="btn btn-secondary back-btn"
-        @click="$emit('back')"
-      >
-        上一步
-      </button>
       <button 
         class="btn btn-primary next-btn"
         :disabled="!canProceed"
@@ -41,6 +38,7 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
+import PageBackButton from './PageBackButton.vue'
 
 interface Props {
   title: string

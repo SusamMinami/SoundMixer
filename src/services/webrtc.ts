@@ -60,6 +60,26 @@ export interface AudioFrame {
   sampleRate: number
 }
 
+export type PairedAuthRequest =
+  | {
+      type: 'paired-auth'
+      accessToken: string
+      licenseToken: string
+    }
+  | {
+      type: 'guest-session'
+    }
+
+export interface PairedAuthContext {
+  apiUrl: string | null
+  signedIn: boolean
+  isGuest: boolean
+  displayName: string | null
+  plan: 'free' | 'pro'
+  message: string
+  error?: string
+}
+
 interface PairRecord {
   offer?: RTCSessionDescriptionInit
   answer?: RTCSessionDescriptionInit
@@ -77,6 +97,7 @@ export class DesktopMeasurementPeer {
   private readonly statusListeners = new Set<(status: PeerStatus) => void>()
   private readonly audioListeners = new Set<(frame: AudioFrame) => void>()
   private readonly remoteActionListeners = new Set<(action: RemoteActionId) => void>()
+  private readonly authRequestListeners = new Set<(request: PairedAuthRequest) => void>()
   private workflowRevision = 0
   private readonly pendingStops = new Map<number, {
     resolve: () => void
@@ -124,6 +145,20 @@ export class DesktopMeasurementPeer {
             && isRemoteActionId(message.action)
           ) {
             this.remoteActionListeners.forEach((listener) => listener(message.action))
+          } else if (
+            message.type === 'paired-auth'
+            && typeof message.accessToken === 'string'
+            && typeof message.licenseToken === 'string'
+          ) {
+            this.authRequestListeners.forEach((listener) => listener({
+              type: 'paired-auth',
+              accessToken: message.accessToken,
+              licenseToken: message.licenseToken,
+            }))
+          } else if (message.type === 'guest-session') {
+            this.authRequestListeners.forEach((listener) => listener({
+              type: 'guest-session',
+            }))
           }
         } catch {
           // Ignore malformed control messages.
@@ -170,6 +205,11 @@ export class DesktopMeasurementPeer {
     return () => this.remoteActionListeners.delete(listener)
   }
 
+  onPairedAuthRequest(listener: (request: PairedAuthRequest) => void): () => void {
+    this.authRequestListeners.add(listener)
+    return () => this.authRequestListeners.delete(listener)
+  }
+
   send(command: MeasurementCommand): void {
     if (this.channel?.readyState !== 'open') {
       throw new Error('手机测量端尚未连接')
@@ -185,6 +225,14 @@ export class DesktopMeasurementPeer {
       ...state,
     }
     this.channel.send(JSON.stringify(command))
+  }
+
+  publishAuthContext(context: PairedAuthContext): void {
+    if (this.channel?.readyState !== 'open') return
+    this.channel.send(JSON.stringify({
+      type: 'auth-context',
+      ...context,
+    }))
   }
 
   stopMeasurement(captureId: number, timeoutMs = 3000): Promise<void> {

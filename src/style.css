@@ -32,6 +32,35 @@ select {
   font: inherit;
 }
 
+button:not(:disabled) {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:active:not(:disabled) {
+  transform: translateY(1px) scale(.975);
+  filter: brightness(.9) saturate(1.08);
+}
+
+.button-feedback-pulse {
+  animation: button-feedback-pulse 150ms cubic-bezier(.2, .8, .2, 1);
+}
+
+@keyframes button-feedback-pulse {
+  0% {
+    transform: translateY(0) scale(1);
+    filter: brightness(1);
+  }
+  45% {
+    transform: translateY(1px) scale(.965);
+    filter: brightness(.88) saturate(1.12);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    filter: brightness(1);
+  }
+}
+
 button:focus-visible,
 input:focus-visible,
 select:focus-visible {
@@ -117,6 +146,12 @@ input[type="range"] {
     scroll-behavior: auto !important;
     animation-duration: .01ms !important;
     transition-duration: .01ms !important;
+  }
+  button:active:not(:disabled),
+  .button-feedback-pulse {
+    animation: none;
+    transform: none;
+    filter: brightness(.88);
   }
 }
 

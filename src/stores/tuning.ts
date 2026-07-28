@@ -3,6 +3,7 @@ import type {
   CalibrationResult,
   DistanceCompensationResult,
   FailedMeasurementInfo,
+  GraphicEqBand,
   MeasurementResult,
   MeasurementRecoveryInfo,
   MeasurementSessionInfo,
@@ -21,6 +22,13 @@ import { getMeasurementRecovery } from '../services/backend'
 export type DeviceType = 'wired' | 'bluetooth-pc' | 'bluetooth-phone' | '2.1' | '4.0' | '5.1'
 export type ConnectionMode = 'web' | 'app' | 'usb'
 export type TargetCurve = 'harman' | 'bk' | 'flat'
+
+export const GRAPHIC_EQ_FREQUENCIES = [
+  20, 25, 31.5, 40, 50, 63, 80, 100,
+  125, 160, 200, 250, 315, 400, 500, 630,
+  800, 1_000, 1_250, 1_600, 2_000, 2_500, 3_150, 4_000,
+  5_000, 6_300, 8_000, 10_000, 12_500, 16_000, 18_000, 20_000,
+] as const
 
 export interface MicrophoneLevelCalibration {
   noiseRmsDbfs: number
@@ -62,9 +70,9 @@ export const config = reactive<TuningConfig>({
   connectionMode: 'web',
   hasKnobs: false,
   hasOfficialApp: false,
-  eqBands: 5,
+  eqBands: 32,
   targetCurve: 'harman',
-  customCurve: [],
+  customCurve: GRAPHIC_EQ_FREQUENCIES.map(() => 0),
   measurementPoints: 5,
   useMixedPhase: true,
   bassAdjust: 0,
@@ -290,4 +298,20 @@ export function currentUpmixConfig(sampleRate = 48_000): UpmixConfig | null {
     lfe_cutoff_hz: 100,
     output_gain_db: modeDefaults.outputGain,
   }
+}
+
+export function currentGraphicEqBands(): GraphicEqBand[] {
+  return GRAPHIC_EQ_FREQUENCIES.map((frequency, index) => ({
+    frequency_hz: frequency,
+    gain_db: Number((config.customCurve[index] ?? 0).toFixed(1)),
+  }))
+}
+
+export function restoreGraphicEqBands(bands: GraphicEqBand[]): void {
+  config.customCurve = GRAPHIC_EQ_FREQUENCIES.map((frequency) => {
+    const band = bands.find(
+      (candidate) => Math.abs(candidate.frequency_hz - frequency) < 0.1,
+    )
+    return Number((band?.gain_db ?? 0).toFixed(1))
+  })
 }

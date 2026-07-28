@@ -8,6 +8,12 @@ use uuid::Uuid;
 const MAX_PROFILES: usize = 50;
 const SCHEMA_VERSION: u32 = 1;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GraphicEqBand {
+    pub frequency_hz: f32,
+    pub gain_db: f32,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct SaveProfileRequest {
     pub name: String,
@@ -15,6 +21,8 @@ pub struct SaveProfileRequest {
     pub output_device_name: String,
     pub device_type: String,
     pub upmix_config: Option<UpmixConfig>,
+    #[serde(default)]
+    pub user_eq: Vec<GraphicEqBand>,
     pub mark_active: bool,
 }
 
@@ -30,6 +38,8 @@ pub struct SavedProfile {
     pub device_type: String,
     pub listening_mode: ListeningMode,
     pub upmix_config: Option<UpmixConfig>,
+    #[serde(default)]
+    pub user_eq: Vec<GraphicEqBand>,
     pub channel_names: Vec<String>,
     pub correction: CalibrationResult,
 }
@@ -45,6 +55,7 @@ pub struct SavedProfileSummary {
     pub device_type: String,
     pub listening_mode: ListeningMode,
     pub upmix_config: Option<UpmixConfig>,
+    pub user_eq_enabled: bool,
     pub channel_count: usize,
     pub active: bool,
 }
@@ -85,6 +96,10 @@ impl ProfileStore {
                 device_type: profile.device_type,
                 listening_mode: profile.listening_mode,
                 upmix_config: profile.upmix_config,
+                user_eq_enabled: profile
+                    .user_eq
+                    .iter()
+                    .any(|band| band.gain_db.abs() >= 0.05),
                 channel_count: profile.correction.channel_results.len(),
                 active: active_id.as_deref() == Some(profile.id.as_str()),
             })
@@ -127,6 +142,7 @@ impl ProfileStore {
             device_type: request.device_type,
             listening_mode: correction.listening_mode,
             upmix_config: request.upmix_config,
+            user_eq: request.user_eq,
             channel_names,
             correction,
         };
@@ -280,6 +296,10 @@ mod tests {
             output_device_name: "HDMI".to_string(),
             device_type: "5.1".to_string(),
             upmix_config: Some(UpmixConfig::default()),
+            user_eq: vec![GraphicEqBand {
+                frequency_hz: 1_000.0,
+                gain_db: 1.5,
+            }],
             mark_active: true,
         };
         let saved = store
@@ -301,10 +321,12 @@ mod tests {
         let summaries = store.list().unwrap();
 
         assert_eq!(loaded.name, "客厅");
+        assert_eq!(loaded.user_eq.len(), 1);
         assert_eq!(updated.id, saved.id);
         assert_eq!(loaded.listening_mode, ListeningMode::WholeRoom);
         assert_eq!(summaries.len(), 1);
         assert!(summaries[0].active);
+        assert!(summaries[0].user_eq_enabled);
 
         store.delete(&saved.id).unwrap();
         assert!(store.list().unwrap().is_empty());

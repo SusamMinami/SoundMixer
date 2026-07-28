@@ -108,6 +108,18 @@ pub struct VerificationChannelResult {
     pub verified_error_db: f32,
     pub improvement_db: f32,
     #[serde(default)]
+    pub before_reference_level_db: f32,
+    #[serde(default)]
+    pub verified_reference_level_db: f32,
+    #[serde(default)]
+    pub low_mid_before_error_db: Option<f32>,
+    #[serde(default)]
+    pub low_mid_verified_error_db: Option<f32>,
+    #[serde(default)]
+    pub midrange_before_error_db: Option<f32>,
+    #[serde(default)]
+    pub midrange_verified_error_db: Option<f32>,
+    #[serde(default)]
     pub before_residual_db: Option<f32>,
     #[serde(default)]
     pub verified_residual_db: Option<f32>,
@@ -414,6 +426,18 @@ impl CalibrationSession {
         } else {
             (200.0, 1_000.0, 12_000.0)
         };
+        let before_reference_level = response_reference_level(
+            &baseline.frequencies_hz,
+            &baseline.magnitude_db,
+            reference_min,
+            reference_max,
+        );
+        let verified_reference_level = response_reference_level(
+            &verification.frequencies_hz,
+            &verification.magnitude_db,
+            reference_min,
+            reference_max,
+        );
         let before = normalize_response(
             &baseline.frequencies_hz,
             &baseline.magnitude_db,
@@ -438,6 +462,31 @@ impl CalibrationSession {
             &corrected.target_magnitude_db,
             maximum_hz,
         );
+        let band_error = |values: &[f32], minimum_hz: f32, maximum_hz: f32| {
+            response_rms_error_in_band(
+                &verification.frequencies_hz,
+                values,
+                &corrected.target_magnitude_db,
+                minimum_hz,
+                maximum_hz,
+            )
+        };
+        let (low_mid_before_error, low_mid_verified_error) = if channel.is_lfe {
+            (None, None)
+        } else {
+            (
+                Some(band_error(&before, 100.0, 300.0)),
+                Some(band_error(&verified, 100.0, 300.0)),
+            )
+        };
+        let (midrange_before_error, midrange_verified_error) = if channel.is_lfe {
+            (None, None)
+        } else {
+            (
+                Some(band_error(&before, 300.0, 2_000.0)),
+                Some(band_error(&verified, 300.0, 2_000.0)),
+            )
+        };
         Ok(VerificationChannelResult {
             id: channel.id.clone(),
             label: channel.label.clone(),
@@ -450,6 +499,12 @@ impl CalibrationSession {
             before_error_db: before_error,
             verified_error_db: verified_error,
             improvement_db: before_error - verified_error,
+            before_reference_level_db: before_reference_level,
+            verified_reference_level_db: verified_reference_level,
+            low_mid_before_error_db: low_mid_before_error,
+            low_mid_verified_error_db: low_mid_verified_error,
+            midrange_before_error_db: midrange_before_error,
+            midrange_verified_error_db: midrange_verified_error,
             before_residual_db: baseline.residual_db,
             verified_residual_db: verification.residual_db,
         })
@@ -1037,6 +1092,17 @@ fn normalize_response(
     reference_min_hz: f32,
     reference_max_hz: f32,
 ) -> Vec<f32> {
+    let reference =
+        response_reference_level(frequencies, values, reference_min_hz, reference_max_hz);
+    values.iter().map(|value| value - reference).collect()
+}
+
+fn response_reference_level(
+    frequencies: &[f32],
+    values: &[f32],
+    reference_min_hz: f32,
+    reference_max_hz: f32,
+) -> f32 {
     let reference_values: Vec<f32> = frequencies
         .iter()
         .zip(values)
@@ -1045,21 +1111,30 @@ fn normalize_response(
         })
         .map(|(_, value)| *value)
         .collect();
-    let reference = if reference_values.is_empty() {
+    if reference_values.is_empty() {
         0.0
     } else {
         reference_values.iter().sum::<f32>() / reference_values.len() as f32
-    };
-    values.iter().map(|value| value - reference).collect()
+    }
 }
 
 fn response_rms_error(frequencies: &[f32], values: &[f32], target: &[f32], maximum_hz: f32) -> f32 {
+    response_rms_error_in_band(frequencies, values, target, 40.0, maximum_hz)
+}
+
+fn response_rms_error_in_band(
+    frequencies: &[f32],
+    values: &[f32],
+    target: &[f32],
+    minimum_hz: f32,
+    maximum_hz: f32,
+) -> f32 {
     let errors: Vec<f32> = frequencies
         .iter()
         .zip(values)
         .zip(target)
         .filter(|((frequency, value), target)| {
-            **frequency >= 40.0
+            **frequency >= minimum_hz
                 && **frequency <= maximum_hz
                 && value.is_finite()
                 && target.is_finite()
@@ -1527,5 +1602,11 @@ mod tests {
         assert!(result.before_error_db > result.verified_error_db);
         assert!(result.improvement_db > 0.0);
         assert_eq!(result.label, "左前置音箱");
+        assert!(result.before_reference_level_db < 0.0);
+        assert_eq!(result.verified_reference_level_db, 0.0);
+        assert!(result.low_mid_before_error_db.is_some());
+        assert!(result.low_mid_verified_error_db.is_some());
+        assert!(result.midrange_before_error_db.is_some());
+        assert!(result.midrange_verified_error_db.is_some());
     }
 }

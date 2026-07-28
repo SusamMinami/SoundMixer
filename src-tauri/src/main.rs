@@ -3,6 +3,7 @@
 mod audio_output;
 mod auth;
 mod calibration;
+mod encoded_audio;
 mod local_pairing;
 #[cfg(target_os = "macos")]
 mod macos_process_tap;
@@ -18,14 +19,23 @@ use audio_output::{
     play_stereo_sweep, AudioOutputDevice,
 };
 use auth::{
-    AccountPlan, AuthService, AuthStatus, PaymentOrder, PaymentProvider, SocialLoginCheck,
-    SocialLoginStart,
+    AccountPlan, AuthCapabilities, AuthClientConfig, AuthService, AuthStatus, PaymentOrder,
+    PaymentProvider, SocialLoginCheck, SocialLoginStart, SocialProvider,
 };
 use calibration::{
     analyze_subwoofer_integration as analyze_subwoofer_response, estimate_subwoofer_crossover,
     CalibrationRequest, CalibrationResult, CalibrationSession, ChannelLayout,
     DistanceCompensationResult, ListeningMode, MeasurementChannel, NoiseProfileSummary,
     SubwooferIntegrationResult, VerificationChannelResult,
+};
+use encoded_audio::{
+    probe_encoded_audio_capabilities, EncodedAudioCapabilities, EncodedReceiverObservation,
+    EncodedReceiverTestArm, EncodedReceiverTestController, EncodedReceiverTestReport,
+    EncodedStreamingController, EncodedStreamingPhase, EncodedStreamingStatus,
+};
+use encoded_audio_core::{
+    probe_ffmpeg_encoders, run_encoder_self_test, EncodedAudioCodec, EncodedAudioSelfTestResult,
+    FfmpegPrototypeAvailability,
 };
 use local_pairing::{LocalPairingServer, ServerInfo as LocalServerInfo};
 use measurement_store::{
@@ -36,28 +46,37 @@ use microphone::{
     list_input_devices, parse_calibration_file, AudioInputDevice, MicrophoneCalibrationProfile,
 };
 use platform::{current_platform_capabilities, PlatformCapabilities};
-use profile_store::{ProfileStore, SaveProfileRequest, SavedProfile, SavedProfileSummary};
+use profile_store::{
+    GraphicEqBand, ProfileStore, SaveProfileRequest, SavedProfile, SavedProfileSummary,
+};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+#[cfg(all(debug_assertions, target_os = "macos"))]
+use std::time::Duration;
 use system_eq::{
     create_system_eq_backend, open_equalizer_apo_device_selector, EqBackendStatus, EqProfile,
-    SystemEqBackend,
+    EqRealtimeDiagnostics, SystemEqBackend,
 };
-use tauri::menu::{Menu, MenuItem};
+use tauri::image::Image;
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Manager, State};
+use tauri::{AppHandle, Manager, State};
 use tokio::sync::Mutex;
 
 struct AppState {
     auth: AuthService,
     calibration: Mutex<Option<CalibrationSession>>,
     correction: Mutex<Option<CalibrationResult>>,
+    user_eq: Mutex<Vec<GraphicEqBand>>,
+    runtime_profile_name: Mutex<String>,
     eq_backend: Box<dyn SystemEqBackend>,
     measurement_store: MeasurementStore,
     profiles: ProfileStore,
     local_pairing: Result<LocalPairingServer, String>,
+    encoded_receiver_test: EncodedReceiverTestController,
+    encoded_streaming: EncodedStreamingController,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -180,6 +199,207 @@ fn get_output_devices() -> Result<Vec<AudioOutputDevice>, String> {
 }
 
 #[tauri::command]
+fn get_encoded_audio_capabilities(
+    output_device_id: Option<String>,
+) -> Result<EncodedAudioCapabilities, String> {
+    probe_encoded_audio_capabilities(output_device_id.as_deref())
+}
+
+#[tauri::command]
+async fn probe_encoded_audio_encoders() -> Result<FfmpegPrototypeAvailability, String> {
+    tokio::task::spawn_blocking(probe_ffmpeg_encoders)
+        .await
+        .map_err(|error| format!("FFmpeg 能力探测任务失败: {error}"))
+}
+
+#[tauri::command]
+async fn run_encoded_audio_self_test(
+    codec: EncodedAudioCodec,
+) -> Result<EncodedAudioSelfTestResult, String> {
+    tokio::task::spawn_blocking(move || run_encoder_self_test(codec))
+        .await
+        .map_err(|error| format!("编码自检任务失败: {error}"))?
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn arm_encoded_receiver_test(
+    state: State<'_, Arc<AppState>>,
+    output_device_id: String,
+    codec: EncodedAudioCodec,
+) -> Result<EncodedReceiverTestArm, String> {
+    state.encoded_receiver_test.arm(output_device_id, codec)
+}
+
+#[tauri::command]
+async fn run_encoded_receiver_test(
+    state: State<'_, Arc<AppState>>,
+    token: String,
+    safety_confirmed: bool,
+) -> Result<EncodedReceiverTestReport, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.encoded_receiver_test.play(token, safety_confirmed))
+        .await
+        .map_err(|error| format!("功放锁定测试任务失败: {error}"))?
+}
+
+#[tauri::command]
+async fn record_encoded_receiver_observation(
+    state: State<'_, Arc<AppState>>,
+    test_id: String,
+    receiver_locked: bool,
+    observed_format: Option<String>,
+) -> Result<EncodedReceiverObservation, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        state
+            .encoded_receiver_test
+            .record_observation(test_id, receiver_locked, observed_format)
+    })
+    .await
+    .map_err(|error| format!("保存功放锁定测试结果失败: {error}"))?
+}
+
+#[tauri::command]
+fn get_encoded_streaming_status(state: State<'_, Arc<AppState>>) -> EncodedStreamingStatus {
+    state.encoded_streaming.status()
+}
+
+#[tauri::command]
+async fn start_pcm_upmix(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    profile_id: Option<String>,
+    output_device_id: String,
+    upmix_config: dsp_core::UpmixConfig,
+) -> Result<EqBackendStatus, String> {
+    state.auth.require_pro().await?;
+    match state.encoded_streaming.status().phase {
+        EncodedStreamingPhase::Idle => {}
+        EncodedStreamingPhase::Faulted => {
+            return Err("HDMI 源码输出处于故障状态，请先执行“恢复 PCM”".to_string());
+        }
+        _ => return Err("HDMI 源码上混正在运行或切换，不能同时启动 PCM 上混".to_string()),
+    }
+    let (profile, correction, user_eq, runtime_name) =
+        if let Some(profile_id) = profile_id.as_deref() {
+            let saved = state.profiles.load(profile_id)?;
+            if !matches!(saved.correction.channel_results.len(), 4 | 6) {
+                return Err("叠加校正的上混方案必须包含四声道或六声道".to_string());
+            }
+            let correction = saved.correction.clone();
+            let user_eq = saved.user_eq.clone();
+            let runtime_name = saved.name.clone();
+            let profile = eq_profile(
+                saved.name,
+                output_device_id.clone(),
+                &correction,
+                saved.channel_names,
+                Some(upmix_config),
+                &user_eq,
+            )?;
+            (profile, Some(correction), user_eq, runtime_name)
+        } else {
+            let output = list_output_devices()?
+                .into_iter()
+                .find(|output| output.id == output_device_id)
+                .ok_or_else(|| "找不到所选上混输出设备".to_string())?;
+            let channel_count = usize::from(output.channels);
+            if !matches!(channel_count, 4 | 6) {
+                return Err("纯 PCM 上混需要输出设备当前公开 4 或 6 个声道".to_string());
+            }
+            (
+                neutral_upmix_profile(
+                    "纯上混".to_string(),
+                    output_device_id.clone(),
+                    channel_count,
+                    upmix_config,
+                ),
+                None,
+                Vec::new(),
+                "纯上混".to_string(),
+            )
+        };
+    state.eq_backend.apply(&profile).await?;
+    *state.correction.lock().await = correction;
+    *state.user_eq.lock().await = user_eq;
+    *state.runtime_profile_name.lock().await = runtime_name;
+    if let Some(profile_id) = profile_id.as_deref() {
+        state.profiles.set_active(profile_id)?;
+    }
+    let _ = refresh_tray(&app).await;
+    Ok(state.eq_backend.status(Some(&output_device_id)).await)
+}
+
+#[tauri::command]
+async fn start_encoded_streaming(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    profile_id: Option<String>,
+    output_device_id: String,
+    codec: EncodedAudioCodec,
+    upmix_config: dsp_core::UpmixConfig,
+    safety_confirmed: bool,
+) -> Result<EncodedStreamingStatus, String> {
+    state.auth.require_pro().await?;
+    let (profile, correction, user_eq, runtime_name) =
+        if let Some(profile_id) = profile_id.as_deref() {
+            let saved = state.profiles.load(profile_id)?;
+            let correction = saved.correction.clone();
+            if correction.channel_results.len() != 6 {
+                return Err("AC-3/DTS 只能叠加六声道校正方案".to_string());
+            }
+            let user_eq = saved.user_eq.clone();
+            let runtime_name = saved.name.clone();
+            let profile = eq_profile(
+                format!("{} · 实时 AC-3/DTS", saved.name),
+                output_device_id,
+                &correction,
+                saved.channel_names,
+                Some(upmix_config),
+                &user_eq,
+            )?;
+            (profile, Some(correction), user_eq, runtime_name)
+        } else {
+            (
+                neutral_upmix_profile(
+                    "纯上混 · 实时 AC-3/DTS".to_string(),
+                    output_device_id,
+                    6,
+                    upmix_config,
+                ),
+                None,
+                Vec::new(),
+                "纯上混".to_string(),
+            )
+        };
+    *state.correction.lock().await = correction;
+    *state.user_eq.lock().await = user_eq;
+    *state.runtime_profile_name.lock().await = runtime_name;
+    state.eq_backend.prepare_measurement().await?;
+    let controller_state = state.inner().clone();
+    let status = tokio::task::spawn_blocking(move || {
+        controller_state
+            .encoded_streaming
+            .start(profile, codec, safety_confirmed)
+    })
+    .await
+    .map_err(|error| format!("启动实时码流任务失败: {error}"))??;
+    let _ = refresh_tray(&app).await;
+    Ok(status)
+}
+
+#[tauri::command]
+async fn stop_encoded_streaming(
+    state: State<'_, Arc<AppState>>,
+) -> Result<EncodedStreamingStatus, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.encoded_streaming.stop())
+        .await
+        .map_err(|error| format!("停止实时码流任务失败: {error}"))?
+}
+
+#[tauri::command]
 fn get_input_devices() -> Result<Vec<AudioInputDevice>, String> {
     list_input_devices()
 }
@@ -205,11 +425,9 @@ async fn play_level_calibration_signal(
 
 #[tauri::command]
 async fn play_channel_verification_signal(
-    state: State<'_, Arc<AppState>>,
     channel: usize,
     device_id: Option<String>,
 ) -> Result<(), String> {
-    state.auth.require_authenticated().await?;
     tokio::task::spawn_blocking(move || {
         play_channel_verification_tone(channel, device_id.as_deref())
     })
@@ -297,6 +515,18 @@ async fn get_auth_status(state: State<'_, Arc<AppState>>) -> Result<AuthStatus, 
 }
 
 #[tauri::command]
+fn get_auth_client_config(state: State<'_, Arc<AppState>>) -> AuthClientConfig {
+    state.auth.client_config()
+}
+
+#[tauri::command]
+async fn get_auth_capabilities(
+    state: State<'_, Arc<AppState>>,
+) -> Result<AuthCapabilities, String> {
+    state.auth.capabilities().await
+}
+
+#[tauri::command]
 async fn login(
     state: State<'_, Arc<AppState>>,
     email: String,
@@ -315,9 +545,26 @@ async fn register(
 }
 
 #[tauri::command]
+async fn start_guest_session(state: State<'_, Arc<AppState>>) -> Result<AuthStatus, String> {
+    Ok(state.auth.start_guest_session().await)
+}
+
+#[tauri::command]
+async fn accept_paired_auth(
+    state: State<'_, Arc<AppState>>,
+    access_token: String,
+    license_token: String,
+) -> Result<AuthStatus, String> {
+    state
+        .auth
+        .accept_paired_auth(access_token, license_token)
+        .await
+}
+
+#[tauri::command]
 async fn start_social_login(
     state: State<'_, Arc<AppState>>,
-    provider: PaymentProvider,
+    provider: SocialProvider,
 ) -> Result<SocialLoginStart, String> {
     state.auth.start_social_login(provider).await
 }
@@ -337,7 +584,7 @@ fn open_social_login_url(url: String) -> Result<(), String> {
     if parsed.scheme() != "https"
         || !matches!(
             parsed.host_str(),
-            Some("open.weixin.qq.com" | "openauth.alipay.com")
+            Some("open.weixin.qq.com" | "openauth.alipay.com" | "graph.qq.com")
         )
     {
         return Err("第三方登录 URL 不在允许的开放平台域名中".to_string());
@@ -361,11 +608,15 @@ fn open_social_login_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn logout(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+async fn logout(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
     let _ = state.eq_backend.set_enabled(false).await;
+    let _ = state.encoded_streaming.stop();
     state.auth.logout().await?;
     *state.calibration.lock().await = None;
     *state.correction.lock().await = None;
+    state.user_eq.lock().await.clear();
+    state.runtime_profile_name.lock().await.clear();
+    let _ = refresh_tray(&app).await;
     Ok(())
 }
 
@@ -658,6 +909,223 @@ async fn play_measurement_sweep(
     .map_err(|error| format!("扫频播放任务失败: {error}"))?
 }
 
+fn render_verification_signal(
+    correction: &CalibrationResult,
+    channel: usize,
+    samples: Vec<f32>,
+    sample_rate: u32,
+) -> Result<Vec<f32>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_process_tap::render_verification_channel(correction, channel, &samples, sample_rate)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (correction, channel, sample_rate);
+        Ok(samples)
+    }
+}
+
+fn graphic_eq_filters(bands: &[GraphicEqBand]) -> Result<Vec<dsp_core::BiquadFilter>, String> {
+    if bands.len() > 32 {
+        return Err("用户图示 EQ 最多支持 32 段".to_string());
+    }
+    let mut filters = Vec::new();
+    for band in bands {
+        if !band.frequency_hz.is_finite()
+            || !(20.0..=20_000.0).contains(&band.frequency_hz)
+            || !band.gain_db.is_finite()
+            || !(-6.0..=6.0).contains(&band.gain_db)
+        {
+            return Err("用户图示 EQ 包含无效频率或增益".to_string());
+        }
+        if band.gain_db.abs() < 0.05 {
+            continue;
+        }
+        filters.push(dsp_core::BiquadFilter {
+            filter_type: dsp_core::FilterType::Peak,
+            frequency_hz: band.frequency_hz,
+            gain_db: (band.gain_db * 10.0).round() / 10.0,
+            q: 4.32,
+        });
+    }
+    filters.sort_by(|left, right| left.frequency_hz.total_cmp(&right.frequency_hz));
+    Ok(filters)
+}
+
+fn effective_peq_and_preamp(
+    correction: &CalibrationResult,
+    user_eq: &[GraphicEqBand],
+) -> Result<(Vec<Vec<dsp_core::BiquadFilter>>, f32), String> {
+    let user_filters = graphic_eq_filters(user_eq)?;
+    if user_filters.is_empty() {
+        return Ok((correction.peq_channels.clone(), correction.preamp_db));
+    }
+    let mut channels = correction.peq_channels.clone();
+    channels.resize_with(correction.channel_results.len(), Vec::new);
+    for (index, channel) in correction.channel_results.iter().enumerate() {
+        if !channel.is_lfe {
+            channels[index].extend(user_filters.iter().cloned());
+        }
+    }
+    let preamp_db = if correction.fir_channels.is_empty() {
+        channels
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                correction
+                    .channel_results
+                    .get(*index)
+                    .is_some_and(|channel| !channel.is_lfe)
+            })
+            .map(|(_, filters)| dsp_core::calculate_preamp(filters, 48_000))
+            .fold(correction.preamp_db, f32::min)
+    } else {
+        let user_headroom = (dsp_core::calculate_preamp(&user_filters, 48_000) + 1.0).min(0.0);
+        correction.preamp_db + user_headroom
+    };
+    Ok((channels, preamp_db.max(-24.0)))
+}
+
+fn correction_with_user_target(
+    mut correction: CalibrationResult,
+    user_eq: &[GraphicEqBand],
+) -> Result<CalibrationResult, String> {
+    let filters = graphic_eq_filters(user_eq)?;
+    if filters.is_empty() {
+        return Ok(correction);
+    }
+    let response =
+        dsp_core::peq_magnitude_response_db(&filters, &correction.frequencies_hz, 48_000);
+    let reference_values = correction
+        .frequencies_hz
+        .iter()
+        .zip(&response)
+        .filter(|(frequency, _)| **frequency >= 200.0 && **frequency <= 1_000.0)
+        .map(|(_, value)| *value)
+        .collect::<Vec<_>>();
+    let reference = if reference_values.is_empty() {
+        0.0
+    } else {
+        reference_values.iter().sum::<f32>() / reference_values.len() as f32
+    };
+    let normalized = response
+        .iter()
+        .map(|value| value - reference)
+        .collect::<Vec<_>>();
+    for channel in &mut correction.channel_results {
+        if channel.is_lfe {
+            continue;
+        }
+        for (target, user_gain) in channel.target_magnitude_db.iter_mut().zip(&normalized) {
+            *target += user_gain;
+        }
+    }
+    for (target, user_gain) in correction.target_magnitude_db.iter_mut().zip(normalized) {
+        *target += user_gain;
+    }
+    Ok(correction)
+}
+
+fn eq_profile(
+    name: String,
+    output_device_id: String,
+    correction: &CalibrationResult,
+    channel_names: Vec<String>,
+    upmix_config: Option<dsp_core::UpmixConfig>,
+    user_eq: &[GraphicEqBand],
+) -> Result<EqProfile, String> {
+    let (peq_channels, preamp_db) = effective_peq_and_preamp(correction, user_eq)?;
+    Ok(EqProfile {
+        name,
+        output_device_id: Some(output_device_id),
+        preamp_db,
+        peq_channels,
+        fir_channels: correction.fir_channels.clone(),
+        channel_names,
+        delay_channels_ms: correction.delay_channels_ms.clone(),
+        upmix_config,
+    })
+}
+
+fn neutral_upmix_profile(
+    name: String,
+    output_device_id: String,
+    channel_count: usize,
+    upmix_config: dsp_core::UpmixConfig,
+) -> EqProfile {
+    EqProfile {
+        name,
+        output_device_id: Some(output_device_id),
+        preamp_db: 0.0,
+        peq_channels: vec![Vec::new(); channel_count],
+        fir_channels: Vec::new(),
+        channel_names: default_channel_names(channel_count),
+        delay_channels_ms: vec![0.0; channel_count],
+        upmix_config: Some(upmix_config),
+    }
+}
+
+#[tauri::command]
+async fn play_verification_sweep(
+    state: State<'_, Arc<AppState>>,
+    channel: usize,
+    device_id: Option<String>,
+) -> Result<(), String> {
+    state.auth.require_pro().await?;
+    let mut correction = state
+        .correction
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| "请先生成并应用校正".to_string())?;
+    let user_eq = state.user_eq.lock().await.clone();
+    (correction.peq_channels, correction.preamp_db) =
+        effective_peq_and_preamp(&correction, &user_eq)?;
+    let guard = state.calibration.lock().await;
+    let session = guard.as_ref().ok_or_else(|| "测量会话不存在".to_string())?;
+    let sample_rate = session.sweep.sample_rate;
+    let sweep = dsp_core::generate_log_sweep(session.sweep).map_err(|error| error.to_string())?;
+    drop(guard);
+    let signal = render_verification_signal(&correction, channel, sweep, sample_rate)?;
+    tokio::task::spawn_blocking(move || {
+        play_mono_sweep(signal, sample_rate, channel, device_id.as_deref())
+    })
+    .await
+    .map_err(|error| format!("校正后扫频播放任务失败: {error}"))?
+}
+
+#[tauri::command]
+async fn play_verification_room_scan_signal(
+    state: State<'_, Arc<AppState>>,
+    channel: usize,
+    duration_seconds: f32,
+    device_id: Option<String>,
+) -> Result<(), String> {
+    state.auth.require_pro().await?;
+    if !(8.0..=30.0).contains(&duration_seconds) {
+        return Err("全屋扫描噪声时长必须在 8 至 30 秒之间".to_string());
+    }
+    let mut correction = state
+        .correction
+        .lock()
+        .await
+        .clone()
+        .ok_or_else(|| "请先生成并应用校正".to_string())?;
+    let user_eq = state.user_eq.lock().await.clone();
+    (correction.peq_channels, correction.preamp_db) =
+        effective_peq_and_preamp(&correction, &user_eq)?;
+    const SAMPLE_RATE: u32 = 48_000;
+    let noise = dsp_core::generate_pink_noise(SAMPLE_RATE, duration_seconds)
+        .map_err(|error| error.to_string())?;
+    let signal = render_verification_signal(&correction, channel, noise, SAMPLE_RATE)?;
+    tokio::task::spawn_blocking(move || {
+        play_mono_sweep(signal, SAMPLE_RATE, channel, device_id.as_deref())
+    })
+    .await
+    .map_err(|error| format!("校正后全屋扫描播放任务失败: {error}"))?
+}
+
 #[tauri::command]
 async fn submit_measurement_recording(
     state: State<'_, Arc<AppState>>,
@@ -710,6 +1178,8 @@ async fn submit_verification_recording(
         .await
         .clone()
         .ok_or_else(|| "请先生成并应用校正".to_string())?;
+    let user_eq = state.user_eq.lock().await.clone();
+    let correction = correction_with_user_target(correction, &user_eq)?;
     let guard = state.calibration.lock().await;
     let session = guard.as_ref().ok_or_else(|| "测量会话不存在".to_string())?;
     let raw = state.measurement_store.save_raw_recording(
@@ -756,10 +1226,12 @@ async fn generate_correction(
     drop(guard);
     if claims.plan == AccountPlan::Pro {
         *state.correction.lock().await = Some(result.clone());
+        state.user_eq.lock().await.clear();
     } else {
         result.peq_channels.iter_mut().for_each(Vec::clear);
         result.fir_channels.clear();
         *state.correction.lock().await = None;
+        state.user_eq.lock().await.clear();
     }
     Ok(result)
 }
@@ -774,10 +1246,12 @@ async fn get_eq_status(
 
 #[tauri::command]
 async fn apply_correction(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     profile_name: String,
     output_device_id: Option<String>,
     upmix_config: Option<dsp_core::UpmixConfig>,
+    user_eq: Vec<GraphicEqBand>,
 ) -> Result<(), String> {
     state.auth.require_pro().await?;
     let output_device_id =
@@ -801,19 +1275,20 @@ async fn apply_correction(
                 .collect()
         })
         .unwrap_or_default();
-    state
-        .eq_backend
-        .apply(&EqProfile {
-            name: profile_name,
-            output_device_id: Some(output_device_id),
-            preamp_db: correction.preamp_db,
-            peq_channels: correction.peq_channels.clone(),
-            fir_channels: correction.fir_channels.clone(),
-            channel_names,
-            delay_channels_ms: correction.delay_channels_ms.clone(),
-            upmix_config,
-        })
-        .await
+    let runtime_name = profile_name.clone();
+    let profile = eq_profile(
+        profile_name,
+        output_device_id,
+        &correction,
+        channel_names,
+        upmix_config,
+        &user_eq,
+    )?;
+    state.eq_backend.apply(&profile).await?;
+    *state.user_eq.lock().await = user_eq;
+    *state.runtime_profile_name.lock().await = runtime_name;
+    let _ = refresh_tray(&app).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -826,6 +1301,7 @@ async fn list_saved_profiles(
 
 #[tauri::command]
 async fn save_current_profile(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     request: SaveProfileRequest,
 ) -> Result<SavedProfile, String> {
@@ -850,10 +1326,13 @@ async fn save_current_profile(
         })
         .unwrap_or_else(|| default_channel_names(correction.channel_results.len()));
     let mark_active = request.mark_active;
+    let user_eq = request.user_eq.clone();
     let profile = state.profiles.save(request, correction, channel_names)?;
+    *state.user_eq.lock().await = user_eq;
     if mark_active {
         state.profiles.set_active(&profile.id)?;
     }
+    let _ = refresh_tray(&app).await;
     Ok(profile)
 }
 
@@ -865,40 +1344,50 @@ async fn load_saved_profile(
     state.auth.require_pro().await?;
     let profile = state.profiles.load(&profile_id)?;
     *state.correction.lock().await = Some(profile.correction.clone());
+    *state.user_eq.lock().await = profile.user_eq.clone();
     Ok(profile)
+}
+
+async fn apply_saved_profile_internal(state: &AppState, profile_id: &str) -> Result<(), String> {
+    let profile = state.profiles.load(profile_id)?;
+    let runtime_name = profile.name.clone();
+    let eq_profile = eq_profile(
+        profile.name.clone(),
+        profile.output_device_id.clone(),
+        &profile.correction,
+        profile.channel_names.clone(),
+        profile.upmix_config,
+        &profile.user_eq,
+    )?;
+    state.eq_backend.apply(&eq_profile).await?;
+    *state.correction.lock().await = Some(profile.correction);
+    *state.user_eq.lock().await = profile.user_eq;
+    *state.runtime_profile_name.lock().await = runtime_name;
+    state.profiles.set_active(profile_id)
 }
 
 #[tauri::command]
 async fn apply_saved_profile(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     profile_id: String,
 ) -> Result<(), String> {
     state.auth.require_pro().await?;
-    let profile = state.profiles.load(&profile_id)?;
-    state
-        .eq_backend
-        .apply(&EqProfile {
-            name: profile.name.clone(),
-            output_device_id: Some(profile.output_device_id.clone()),
-            preamp_db: profile.correction.preamp_db,
-            peq_channels: profile.correction.peq_channels.clone(),
-            fir_channels: profile.correction.fir_channels.clone(),
-            channel_names: profile.channel_names.clone(),
-            delay_channels_ms: profile.correction.delay_channels_ms.clone(),
-            upmix_config: profile.upmix_config,
-        })
-        .await?;
-    *state.correction.lock().await = Some(profile.correction);
-    state.profiles.set_active(&profile_id)
+    apply_saved_profile_internal(&state, &profile_id).await?;
+    let _ = refresh_tray(&app).await;
+    Ok(())
 }
 
 #[tauri::command]
 async fn delete_saved_profile(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     profile_id: String,
 ) -> Result<(), String> {
     state.auth.require_authenticated().await?;
-    state.profiles.delete(&profile_id)
+    state.profiles.delete(&profile_id)?;
+    let _ = refresh_tray(&app).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -951,11 +1440,14 @@ async fn preview_upmix(
 
 #[tauri::command]
 async fn set_correction_enabled(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     enabled: bool,
 ) -> Result<(), String> {
     state.auth.require_pro().await?;
-    state.eq_backend.set_enabled(enabled).await
+    state.eq_backend.set_enabled(enabled).await?;
+    let _ = refresh_tray(&app).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -964,36 +1456,196 @@ async fn open_apo_device_selector(state: State<'_, Arc<AppState>>) -> Result<(),
     open_equalizer_apo_device_selector()
 }
 
+const TRAY_ID: &str = "soundmixer-status";
+
+fn tray_icon(active: bool) -> Image<'static> {
+    const SIZE: usize = 18;
+    let mut rgba = vec![0_u8; SIZE * SIZE * 4];
+    let color = if active {
+        [22, 163, 74, 255]
+    } else {
+        [100, 116, 139, 255]
+    };
+    let mut draw = |x: usize, y: usize, width: usize, height: usize| {
+        for row in y..(y + height).min(SIZE) {
+            for column in x..(x + width).min(SIZE) {
+                let offset = (row * SIZE + column) * 4;
+                rgba[offset..offset + 4].copy_from_slice(&color);
+            }
+        }
+    };
+    if active {
+        draw(2, 7, 3, 5);
+        draw(6, 3, 3, 12);
+        draw(10, 5, 3, 8);
+        draw(14, 1, 2, 16);
+    } else {
+        draw(2, 8, 14, 3);
+        draw(3, 4, 2, 3);
+        draw(13, 11, 2, 3);
+    }
+    Image::new_owned(rgba, SIZE as u32, SIZE as u32)
+}
+
+fn tray_menu(
+    app: &AppHandle,
+    profiles: &[SavedProfileSummary],
+    configured: bool,
+    enabled: bool,
+    runtime_name: &str,
+) -> tauri::Result<Menu<tauri::Wry>> {
+    let status_text = if enabled {
+        format!(
+            "状态：校正工作中 · {}",
+            if runtime_name.is_empty() {
+                "当前临时方案"
+            } else {
+                runtime_name
+            }
+        )
+    } else if configured {
+        "状态：已旁路，输出原始声音".to_string()
+    } else {
+        "状态：尚未应用调音方案".to_string()
+    };
+    let status = MenuItem::with_id(app, "status", status_text, false, None::<&str>)?;
+    let toggle = CheckMenuItem::with_id(
+        app,
+        "toggle-correction",
+        "启用系统校正",
+        configured,
+        enabled,
+        None::<&str>,
+    )?;
+    let profiles_menu = Submenu::with_id(app, "profiles", "快速切换方案", !profiles.is_empty())?;
+    if profiles.is_empty() {
+        profiles_menu.append(&MenuItem::with_id(
+            app,
+            "no-profiles",
+            "暂无已保存方案",
+            false,
+            None::<&str>,
+        )?)?;
+    } else {
+        for profile in profiles {
+            let label = format!("{} · {}", profile.name, profile.output_device_name);
+            profiles_menu.append(&CheckMenuItem::with_id(
+                app,
+                format!("profile:{}", profile.id),
+                label,
+                true,
+                profile.active,
+                None::<&str>,
+            )?)?;
+        }
+    }
+    let show = MenuItem::with_id(app, "show", "打开调音控制台", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出调音专家", true, None::<&str>)?;
+    let menu = Menu::new(app)?;
+    menu.append(&status)?;
+    menu.append(&toggle)?;
+    menu.append(&profiles_menu)?;
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    menu.append(&show)?;
+    menu.append(&quit)?;
+    Ok(menu)
+}
+
+async fn refresh_tray(app: &AppHandle) -> tauri::Result<()> {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return Ok(());
+    };
+    let state = app.state::<Arc<AppState>>();
+    let profiles = state.profiles.list().unwrap_or_default();
+    let active_output = profiles
+        .iter()
+        .find(|profile| profile.active)
+        .map(|profile| profile.output_device_id.as_str());
+    let active_status = state.eq_backend.status(active_output).await;
+    let status = if active_output.is_some() && !active_status.configured {
+        state.eq_backend.status(None).await
+    } else {
+        active_status
+    };
+    let runtime_name = state.runtime_profile_name.lock().await.clone();
+    tray.set_menu(Some(tray_menu(
+        app,
+        &profiles,
+        status.configured,
+        status.enabled,
+        &runtime_name,
+    )?))?;
+    tray.set_icon_with_as_template(Some(tray_icon(status.enabled)), cfg!(target_os = "macos"))?;
+    let tooltip = if status.enabled {
+        let profile = if runtime_name.is_empty() {
+            "当前临时方案"
+        } else {
+            runtime_name.as_str()
+        };
+        format!("调音专家 · 正在工作 · {profile}")
+    } else if status.configured {
+        "调音专家 · 已旁路".to_string()
+    } else {
+        "调音专家 · 未配置".to_string()
+    };
+    tray.set_tooltip(Some(tooltip))?;
+    Ok(())
+}
+
 fn create_tray(app: &tauri::App) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
-    let enable = MenuItem::with_id(app, "enable", "启用校正", true, None::<&str>)?;
-    let bypass = MenuItem::with_id(app, "bypass", "旁路校正", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &enable, &bypass, &quit])?;
-    TrayIconBuilder::new()
-        .tooltip("调音专家")
+    let profiles = app
+        .state::<Arc<AppState>>()
+        .profiles
+        .list()
+        .unwrap_or_default();
+    let menu = tray_menu(app.handle(), &profiles, false, false, "")?;
+    TrayIconBuilder::with_id(TRAY_ID)
+        .icon(tray_icon(false))
+        .icon_as_template(cfg!(target_os = "macos"))
+        .tooltip("调音专家 · 未配置")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "show" => show_main_window(app),
-            "enable" => {
-                let state = app.state::<Arc<AppState>>().inner().clone();
-                tauri::async_runtime::spawn(async move {
-                    if state.auth.require_pro().await.is_ok() {
-                        let _ = state.eq_backend.set_enabled(true).await;
-                    }
-                });
+        .on_menu_event(|app, event| {
+            let event_id = event.id().as_ref().to_string();
+            match event_id.as_str() {
+                "show" => show_main_window(app),
+                "toggle-correction" => {
+                    let app = app.clone();
+                    let state = app.state::<Arc<AppState>>().inner().clone();
+                    tauri::async_runtime::spawn(async move {
+                        if state.auth.require_pro().await.is_ok() {
+                            let profiles = state.profiles.list().unwrap_or_default();
+                            let active_output = profiles
+                                .iter()
+                                .find(|profile| profile.active)
+                                .map(|profile| profile.output_device_id.as_str());
+                            let status = state.eq_backend.status(active_output).await;
+                            if status.configured {
+                                let _ = state.eq_backend.set_enabled(!status.enabled).await;
+                            }
+                            let _ = refresh_tray(&app).await;
+                        }
+                    });
+                }
+                "quit" => app.exit(0),
+                _ if event_id.starts_with("profile:") => {
+                    let profile_id = event_id.trim_start_matches("profile:").to_string();
+                    let app = app.clone();
+                    let state = app.state::<Arc<AppState>>().inner().clone();
+                    tauri::async_runtime::spawn(async move {
+                        if state.auth.require_pro().await.is_ok() {
+                            if apply_saved_profile_internal(&state, &profile_id)
+                                .await
+                                .is_err()
+                            {
+                                show_main_window(&app);
+                            }
+                            let _ = refresh_tray(&app).await;
+                        }
+                    });
+                }
+                _ => {}
             }
-            "bypass" => {
-                let state = app.state::<Arc<AppState>>().inner().clone();
-                tauri::async_runtime::spawn(async move {
-                    if state.auth.require_pro().await.is_ok() {
-                        let _ = state.eq_backend.set_enabled(false).await;
-                    }
-                });
-            }
-            "quit" => app.exit(0),
-            _ => {}
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -1006,6 +1658,10 @@ fn create_tray(app: &tauri::App) -> tauri::Result<()> {
             }
         })
         .build(app)?;
+    let app_handle = app.handle().clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = refresh_tray(&app_handle).await;
+    });
     Ok(())
 }
 
@@ -1086,6 +1742,195 @@ fn run_macos_process_tap_smoke(state: Arc<AppState>, report_path: PathBuf) {
     });
 }
 
+#[cfg(all(debug_assertions, target_os = "macos"))]
+fn run_macos_tap_hog_coexistence_smoke(app: AppHandle, state: Arc<AppState>, report_path: PathBuf) {
+    if std::env::var("SOUNDMIXER_RUN_TAP_HOG_APP_SMOKE").as_deref() != Ok("1") {
+        return;
+    }
+    let _ = std::fs::remove_file(&report_path);
+    tauri::async_runtime::spawn(async move {
+        let tone_path = report_path.with_extension("wav");
+        let result = async {
+            let device_id = std::env::var("SOUNDMIXER_TEST_OUTPUT_DEVICE")
+                .map_err(|_| "SOUNDMIXER_TEST_OUTPUT_DEVICE is required".to_string())?;
+            let device = list_output_devices()?
+                .into_iter()
+                .find(|candidate| candidate.id == device_id)
+                .ok_or_else(|| format!("找不到共存测试输出设备: {device_id}"))?;
+            if !device.is_default {
+                return Err("共存测试要求目标 HDMI 是当前默认输出设备".to_string());
+            }
+            write_process_tap_smoke_tone(&tone_path, 20)?;
+            state
+                .eq_backend
+                .apply(&EqProfile {
+                    name: "Tap hog app coexistence".to_string(),
+                    output_device_id: Some(device.id.clone()),
+                    preamp_db: -24.0,
+                    peq_channels: vec![Vec::new(); 2],
+                    fir_channels: Vec::new(),
+                    channel_names: vec!["L".to_string(), "R".to_string()],
+                    delay_channels_ms: vec![0.0; 2],
+                    upmix_config: None,
+                })
+                .await?;
+            let mut source = tokio::process::Command::new("/usr/bin/afplay")
+                .args(["-v", "0.15"])
+                .arg(&tone_path)
+                .spawn()
+                .map_err(|error| format!("无法启动 afplay: {error}"))?;
+            let test = async {
+                let ready_seconds = std::env::var("SOUNDMIXER_TAP_READY_SECONDS")
+                    .ok()
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .filter(|value| (8..=120).contains(value))
+                    .unwrap_or(8);
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(ready_seconds);
+                let baseline = loop {
+                    let snapshot = state.eq_backend.realtime_diagnostics(Some(&device.id));
+                    if snapshot.is_some_and(|value| {
+                        value.non_silent_callback_count >= 5 && value.input_peak > 1e-6
+                    }) {
+                        break snapshot.unwrap();
+                    }
+                    if tokio::time::Instant::now() >= deadline {
+                        let status = state.eq_backend.status(Some(&device.id)).await;
+                        return Err(format!(
+                            "应用身份下 Process Tap 未收到非静音 PCM；\
+                             diagnostics={snapshot:?}；backend={}",
+                            status.message
+                        ));
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                };
+                std::env::set_var("SOUNDMIXER_TEST_SILENCE_MS", "3000");
+                let arm = state
+                    .encoded_receiver_test
+                    .arm(device.id.clone(), EncodedAudioCodec::Ac3)?;
+                let playback_state = state.clone();
+                let playback_task = tokio::task::spawn_blocking(move || {
+                    playback_state.encoded_receiver_test.play(arm.token, true)
+                });
+                let monitor_started = tokio::time::Instant::now();
+                let mut snapshots = Vec::<(u128, EqRealtimeDiagnostics)>::new();
+                while !playback_task.is_finished() {
+                    if let Some(diagnostics) =
+                        state.eq_backend.realtime_diagnostics(Some(&device.id))
+                    {
+                        snapshots.push((monitor_started.elapsed().as_millis(), diagnostics));
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                let playback = playback_task
+                    .await
+                    .map_err(|error| format!("encoded playback task failed: {error}"))??;
+                std::env::remove_var("SOUNDMIXER_TEST_SILENCE_MS");
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                let resumed = state
+                    .eq_backend
+                    .realtime_diagnostics(Some(&device.id))
+                    .ok_or_else(|| "Process Tap 在独占测试后不再运行".to_string())?;
+                if snapshots.len() < 10 {
+                    return Err("共存测试诊断采样不足".to_string());
+                }
+                let first = snapshots.first().unwrap().1;
+                let last = snapshots.last().unwrap().1;
+                let max_stall_ms = maximum_app_callback_stall_ms(&snapshots);
+                let callback_delta = last.callback_count.saturating_sub(first.callback_count);
+                let non_silent_delta = last
+                    .non_silent_callback_count
+                    .saturating_sub(first.non_silent_callback_count);
+                if callback_delta == 0 {
+                    return Err("HDMI 独占期间 Process Tap callback 完全停止".to_string());
+                }
+                if non_silent_delta == 0 {
+                    return Err("HDMI 独占期间 Process Tap 未继续收到非静音 PCM".to_string());
+                }
+                if max_stall_ms > 500 {
+                    return Err(format!(
+                        "HDMI 独占期间 Process Tap callback 最长停顿 \
+                         {max_stall_ms} ms"
+                    ));
+                }
+                if resumed.callback_count <= last.callback_count {
+                    return Err("退出 HDMI 独占后 Process Tap 未恢复 callback".to_string());
+                }
+                Ok(serde_json::json!({
+                    "device": device.id,
+                    "baseline": baseline,
+                    "playback": playback,
+                    "callback_delta": callback_delta,
+                    "non_silent_callback_delta": non_silent_delta,
+                    "maximum_callback_stall_ms": max_stall_ms,
+                    "resumed": resumed,
+                }))
+            }
+            .await;
+            let _ = source.kill().await;
+            let _ = source.wait().await;
+            let _ = state.eq_backend.prepare_measurement().await;
+            test
+        }
+        .await;
+        std::env::remove_var("SOUNDMIXER_TEST_SILENCE_MS");
+        let _ = std::fs::remove_file(&tone_path);
+        let report = match result {
+            Ok(details) => {
+                serde_json::json!({ "ok": true, "details": details })
+            }
+            Err(error) => {
+                serde_json::json!({ "ok": false, "error": error })
+            }
+        };
+        if let Ok(contents) = serde_json::to_vec_pretty(&report) {
+            let _ = std::fs::write(&report_path, contents);
+        }
+        app.exit(0);
+    });
+}
+
+#[cfg(all(debug_assertions, target_os = "macos"))]
+fn write_process_tap_smoke_tone(
+    path: &std::path::Path,
+    duration_seconds: u32,
+) -> Result<(), String> {
+    let specification = hound::WavSpec {
+        channels: 2,
+        sample_rate: 48_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(path, specification)
+        .map_err(|error| format!("无法创建共存测试 WAV: {error}"))?;
+    let frames = specification.sample_rate * duration_seconds;
+    for frame in 0..frames {
+        let phase = std::f32::consts::TAU * 440.0 * frame as f32 / specification.sample_rate as f32;
+        let sample = (phase.sin() * i16::MAX as f32 * 0.08) as i16;
+        writer
+            .write_sample(sample)
+            .and_then(|_| writer.write_sample(sample))
+            .map_err(|error| format!("无法写入共存测试 WAV: {error}"))?;
+    }
+    writer
+        .finalize()
+        .map_err(|error| format!("无法完成共存测试 WAV: {error}"))
+}
+
+#[cfg(all(debug_assertions, target_os = "macos"))]
+fn maximum_app_callback_stall_ms(samples: &[(u128, EqRealtimeDiagnostics)]) -> u128 {
+    let mut last_count = samples[0].1.callback_count;
+    let mut last_change_ms = samples[0].0;
+    let mut maximum = 0;
+    for (elapsed_ms, diagnostics) in samples.iter().skip(1) {
+        if diagnostics.callback_count != last_count {
+            maximum = maximum.max(elapsed_ms.saturating_sub(last_change_ms));
+            last_change_ms = *elapsed_ms;
+            last_count = diagnostics.callback_count;
+        }
+    }
+    maximum.max(samples.last().unwrap().0.saturating_sub(last_change_ms))
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_process::init())
@@ -1095,32 +1940,62 @@ fn main() {
             let resource_dir = app.path().resource_dir().ok();
             std::fs::create_dir_all(&app_data)?;
             let profiles = ProfileStore::new(&app_data);
+            let encoded_receiver_test = EncodedReceiverTestController::new(&app_data);
+            let encoded_streaming = EncodedStreamingController::new(&app_data);
+            if let Err(error) = encoded_receiver_test.recover_stale_output() {
+                eprintln!("encoded output startup recovery failed: {error}");
+            }
             let local_pairing =
                 tauri::async_runtime::block_on(LocalPairingServer::start(app_data.clone()));
             let state = Arc::new(AppState {
                 auth: AuthService::new(app_data.join("auth")),
                 calibration: Mutex::new(None),
                 correction: Mutex::new(None),
+                user_eq: Mutex::new(Vec::new()),
+                runtime_profile_name: Mutex::new(String::new()),
                 eq_backend: create_system_eq_backend(app_data.clone(), resource_dir),
                 measurement_store: MeasurementStore::new(&app_data),
                 profiles,
                 local_pairing,
+                encoded_receiver_test,
+                encoded_streaming,
             });
             app.manage(state.clone());
             #[cfg(all(debug_assertions, target_os = "macos"))]
             run_macos_process_tap_smoke(state.clone(), app_data.join("process-tap-smoke.json"));
-            tauri::async_runtime::spawn(async move {
-                if state.auth.require_pro().await.is_err() {
-                    let _ = state.eq_backend.set_enabled(false).await;
-                }
-            });
+            #[cfg(all(debug_assertions, target_os = "macos"))]
+            run_macos_tap_hog_coexistence_smoke(
+                app.handle().clone(),
+                state.clone(),
+                app_data.join("tap-hog-coexistence.json"),
+            );
+            let coexistence_smoke =
+                std::env::var("SOUNDMIXER_RUN_TAP_HOG_APP_SMOKE").as_deref() == Ok("1");
+            if !coexistence_smoke {
+                tauri::async_runtime::spawn(async move {
+                    if state.auth.require_pro().await.is_err() {
+                        let _ = state.eq_backend.set_enabled(false).await;
+                    }
+                });
+            }
             create_tray(app)?;
+            show_main_window(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_server_info,
             get_platform_capabilities,
             get_output_devices,
+            get_encoded_audio_capabilities,
+            probe_encoded_audio_encoders,
+            run_encoded_audio_self_test,
+            arm_encoded_receiver_test,
+            run_encoded_receiver_test,
+            record_encoded_receiver_observation,
+            get_encoded_streaming_status,
+            start_pcm_upmix,
+            start_encoded_streaming,
+            stop_encoded_streaming,
             get_input_devices,
             import_microphone_calibration,
             play_level_calibration_signal,
@@ -1130,8 +2005,12 @@ fn main() {
             estimate_subwoofer_crossover_hz,
             analyze_subwoofer_integration,
             get_auth_status,
+            get_auth_client_config,
+            get_auth_capabilities,
             login,
             register,
+            start_guest_session,
+            accept_paired_auth,
             start_social_login,
             check_social_login,
             open_social_login_url,
@@ -1149,6 +2028,8 @@ fn main() {
             play_distance_test_signal,
             submit_distance_recording,
             play_measurement_sweep,
+            play_verification_sweep,
+            play_verification_room_scan_signal,
             submit_measurement_recording,
             submit_verification_recording,
             generate_correction,
@@ -1165,4 +2046,104 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("无法启动调音专家");
+}
+
+#[cfg(test)]
+mod application_tests {
+    use super::*;
+    use calibration::ChannelCalibrationResult;
+
+    fn test_correction() -> CalibrationResult {
+        let channel = |id: &str, output_channel: usize, is_lfe: bool| ChannelCalibrationResult {
+            id: id.to_string(),
+            label: id.to_string(),
+            output_channel,
+            is_lfe,
+            measured_magnitude_db: vec![0.0; 3],
+            target_magnitude_db: vec![0.0; 3],
+            predicted_magnitude_db: vec![0.0; 3],
+            residual_db: None,
+        };
+        CalibrationResult {
+            session_id: "test".to_string(),
+            listening_mode: ListeningMode::FixedPosition,
+            frequencies_hz: vec![100.0, 1_000.0, 10_000.0],
+            measured_magnitude_db: vec![0.0; 3],
+            target_magnitude_db: vec![0.0; 3],
+            predicted_magnitude_db: vec![0.0; 3],
+            channel_results: vec![channel("left", 0, false), channel("lfe", 1, true)],
+            peq_channels: vec![Vec::new(), Vec::new()],
+            preamp_db: -3.0,
+            fir_channels: Vec::new(),
+            noise_profile: None,
+            delay_channels_ms: vec![0.0, 0.0],
+            distance_compensation: None,
+        }
+    }
+
+    #[test]
+    fn graphic_eq_applies_to_non_lfe_and_adds_headroom_bits_ut() {
+        let correction = test_correction();
+        let (channels, preamp) = effective_peq_and_preamp(
+            &correction,
+            &[GraphicEqBand {
+                frequency_hz: 1_000.0,
+                gain_db: 6.0,
+            }],
+        )
+        .unwrap();
+
+        assert_eq!(channels[0].len(), 1);
+        assert!(channels[1].is_empty());
+        assert!(preamp <= -6.9, "{preamp} dB");
+    }
+
+    #[test]
+    fn verification_target_includes_non_lfe_user_tone_bits_ut() {
+        let correction = correction_with_user_target(
+            test_correction(),
+            &[GraphicEqBand {
+                frequency_hz: 10_000.0,
+                gain_db: 3.0,
+            }],
+        )
+        .unwrap();
+
+        assert!(correction.channel_results[0].target_magnitude_db[2] > 2.5);
+        assert_eq!(
+            correction.channel_results[1].target_magnitude_db,
+            vec![0.0; 3]
+        );
+    }
+
+    #[test]
+    fn graphic_eq_rejects_out_of_range_gain_bits_ut() {
+        let error = effective_peq_and_preamp(
+            &test_correction(),
+            &[GraphicEqBand {
+                frequency_hz: 1_000.0,
+                gain_db: 6.5,
+            }],
+        )
+        .unwrap_err();
+
+        assert!(error.contains("无效频率或增益"));
+    }
+
+    #[test]
+    fn neutral_upmix_profile_does_not_require_room_correction_bits_ut() {
+        let profile = neutral_upmix_profile(
+            "纯上混".to_string(),
+            "hdmi".to_string(),
+            6,
+            dsp_core::UpmixConfig::default(),
+        );
+
+        assert_eq!(profile.peq_channels.len(), 6);
+        assert!(profile.peq_channels.iter().all(Vec::is_empty));
+        assert!(profile.fir_channels.is_empty());
+        assert_eq!(profile.delay_channels_ms, vec![0.0; 6]);
+        assert_eq!(profile.preamp_db, 0.0);
+        assert!(profile.upmix_config.is_some());
+    }
 }

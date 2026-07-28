@@ -20,10 +20,13 @@ interface Env {
   ALIPAY_LOGIN_APP_ID?: string
   ALIPAY_LOGIN_PRIVATE_KEY?: string
   ALIPAY_LOGIN_PUBLIC_KEY?: string
+  QQ_LOGIN_APP_ID?: string
+  QQ_LOGIN_APP_KEY?: string
 }
 
 type Plan = 'free' | 'pro'
-type Provider = 'wechat' | 'alipay'
+type PaymentProvider = 'wechat' | 'alipay'
+type SocialProvider = PaymentProvider | 'qq'
 type OrderStatus = 'pending' | 'paid' | 'closed' | 'expired'
 
 const PASSWORD_HASH_ITERATIONS = 100_000
@@ -40,7 +43,7 @@ interface UserRow {
 interface OrderRow {
   id: string
   user_id: string
-  provider: Provider
+  provider: PaymentProvider
   provider_order_id: string | null
   status: OrderStatus
   amount_cny_fen: number
@@ -54,12 +57,12 @@ interface Credentials {
 }
 
 interface CreateOrderBody {
-  provider?: Provider
+  provider?: PaymentProvider
   product_id?: string
 }
 
 interface SocialStartBody {
-  provider?: Provider
+  provider?: SocialProvider
   client?: string
 }
 
@@ -70,7 +73,7 @@ interface SocialPollBody {
 
 interface SocialLoginRow {
   id: string
-  provider: Provider
+  provider: SocialProvider
   state_hash: string
   poll_secret_hash: string
   status: 'pending' | 'approved' | 'consumed' | 'failed' | 'expired'
@@ -87,6 +90,9 @@ export default {
       if (request.method === 'GET' && url.pathname === '/health') {
         return json({ ok: true, service: 'tuning-expert-auth' })
       }
+      if (request.method === 'GET' && url.pathname === '/v1/auth/config') {
+        return json(authConfig(env))
+      }
       if (request.method === 'POST' && url.pathname === '/v1/auth/register') {
         return json(await register(request, env), 201)
       }
@@ -99,10 +105,10 @@ export default {
       if (request.method === 'POST' && url.pathname === '/v1/auth/social/status') {
         return json(await pollSocialLogin(request, env))
       }
-      const socialCallback = url.pathname.match(/^\/v1\/auth\/social\/callback\/(wechat|alipay)$/)
+      const socialCallback = url.pathname.match(/^\/v1\/auth\/social\/callback\/(wechat|alipay|qq)$/)
       if (request.method === 'GET' && socialCallback) {
         return await completeSocialLogin(
-          socialCallback[1] as Provider,
+          socialCallback[1] as SocialProvider,
           url,
           env,
         )
@@ -125,6 +131,28 @@ export default {
     }
   },
 } satisfies ExportedHandler<Env>
+
+function authConfig(env: Env) {
+  const callbackConfigured = isHttpsBaseUrl(env.SOCIAL_CALLBACK_BASE_URL)
+  return {
+    email_login: true,
+    social_login: {
+      wechat: callbackConfigured && hasValues(env, [
+        'WECHAT_LOGIN_APPID',
+        'WECHAT_LOGIN_SECRET',
+      ]),
+      alipay: callbackConfigured && hasValues(env, [
+        'ALIPAY_LOGIN_APP_ID',
+        'ALIPAY_LOGIN_PRIVATE_KEY',
+        'ALIPAY_LOGIN_PUBLIC_KEY',
+      ]),
+      qq: callbackConfigured && hasValues(env, [
+        'QQ_LOGIN_APP_ID',
+        'QQ_LOGIN_APP_KEY',
+      ]),
+    },
+  }
+}
 
 async function register(request: Request, env: Env) {
   const { email, password } = validateCredentials(await request.json<Credentials>())
@@ -156,18 +184,24 @@ async function login(request: Request, env: Env) {
 async function startSocialLogin(request: Request, env: Env) {
   const body = await request.json<SocialStartBody>()
   if (body.client !== 'desktop') throw new ApiError(400, '第三方登录客户端无效')
-  if (body.provider !== 'wechat' && body.provider !== 'alipay') {
+  if (
+    body.provider !== 'wechat'
+    && body.provider !== 'alipay'
+    && body.provider !== 'qq'
+  ) {
     throw new ApiError(400, '第三方登录方式无效')
   }
   const callbackBase = requireHttpsBaseUrl(env.SOCIAL_CALLBACK_BASE_URL)
   if (body.provider === 'wechat') {
     requireValues(env, ['WECHAT_LOGIN_APPID', 'WECHAT_LOGIN_SECRET'])
-  } else {
+  } else if (body.provider === 'alipay') {
     requireValues(env, [
       'ALIPAY_LOGIN_APP_ID',
       'ALIPAY_LOGIN_PRIVATE_KEY',
       'ALIPAY_LOGIN_PUBLIC_KEY',
     ])
+  } else {
+    requireValues(env, ['QQ_LOGIN_APP_ID', 'QQ_LOGIN_APP_KEY'])
   }
   const id = crypto.randomUUID()
   const state = randomBase64Url(24)
@@ -189,7 +223,9 @@ async function startSocialLogin(request: Request, env: Env) {
   const callback = `${callbackBase}/v1/auth/social/callback/${body.provider}`
   const authorizationUrl = body.provider === 'wechat'
     ? wechatAuthorizationUrl(env, callback, state)
-    : alipayAuthorizationUrl(env, callback, state)
+    : body.provider === 'alipay'
+      ? alipayAuthorizationUrl(env, callback, state)
+      : qqAuthorizationUrl(env, callback, state)
   return {
     login_id: id,
     provider: body.provider,
@@ -247,11 +283,15 @@ async function pollSocialLogin(request: Request, env: Env) {
   }
 }
 
-async function completeSocialLogin(provider: Provider, url: URL, env: Env): Promise<Response> {
+async function completeSocialLogin(
+  provider: SocialProvider,
+  url: URL,
+  env: Env,
+): Promise<Response> {
   const state = url.searchParams.get('state') || ''
-  const code = provider === 'wechat'
-    ? url.searchParams.get('code') || ''
-    : url.searchParams.get('auth_code') || ''
+  const code = provider === 'alipay'
+    ? url.searchParams.get('auth_code') || ''
+    : url.searchParams.get('code') || ''
   const stateHash = state ? await sha256(state) : ''
   const row = stateHash
     ? await env.DB.prepare(`
@@ -269,7 +309,9 @@ async function completeSocialLogin(provider: Provider, url: URL, env: Env): Prom
   try {
     const identity = provider === 'wechat'
       ? await exchangeWechatIdentity(env, code)
-      : await exchangeAlipayIdentity(env, code)
+      : provider === 'alipay'
+        ? await exchangeAlipayIdentity(env, code)
+        : await exchangeQqIdentity(env, code)
     const user = await findOrCreateSocialUser(env, provider, identity.subject, identity.displayName)
     await env.DB.prepare(`
       UPDATE social_login_requests
@@ -311,6 +353,17 @@ function alipayAuthorizationUrl(env: Env, callback: string, state: string): stri
     state,
   })
   return `https://openauth.alipay.com/oauth2/publicAppAuthorize.htm?${params}`
+}
+
+function qqAuthorizationUrl(env: Env, callback: string, state: string): string {
+  const params = new URLSearchParams({
+    response_type: 'code',
+    client_id: env.QQ_LOGIN_APP_ID!,
+    redirect_uri: callback,
+    state,
+    scope: 'get_user_info',
+  })
+  return `https://graph.qq.com/oauth2.0/authorize?${params}`
 }
 
 async function exchangeWechatIdentity(env: Env, code: string) {
@@ -379,21 +432,98 @@ async function exchangeAlipayIdentity(env: Env, code: string) {
       code?: string
       msg?: string
       user_id?: string
+      open_id?: string
     }
   }
   const result = data.alipay_system_oauth_token_response
-  if (result?.code !== '10000' || !result.user_id) {
+  const subject = result?.open_id || result?.user_id
+  if (result?.code !== '10000' || !subject) {
     throw new ApiError(502, result?.msg || '支付宝登录未返回有效身份')
   }
   return {
-    subject: result.user_id,
+    subject,
     displayName: '支付宝用户',
   }
 }
 
+async function exchangeQqIdentity(env: Env, code: string) {
+  const callback = `${requireHttpsBaseUrl(env.SOCIAL_CALLBACK_BASE_URL)}/v1/auth/social/callback/qq`
+  const tokenUrl = new URL('https://graph.qq.com/oauth2.0/token')
+  tokenUrl.search = new URLSearchParams({
+    grant_type: 'authorization_code',
+    client_id: env.QQ_LOGIN_APP_ID!,
+    client_secret: env.QQ_LOGIN_APP_KEY!,
+    code,
+    redirect_uri: callback,
+    fmt: 'json',
+  }).toString()
+  const tokenResponse = await fetch(tokenUrl)
+  const token = parseQqResponse(await tokenResponse.text())
+  const accessToken = stringValue(token.access_token)
+  if (!tokenResponse.ok || !accessToken) {
+    throw new ApiError(
+      502,
+      stringValue(token.error_description) || stringValue(token.msg) || 'QQ 登录未返回访问令牌',
+    )
+  }
+
+  const identityUrl = new URL('https://graph.qq.com/oauth2.0/me')
+  identityUrl.search = new URLSearchParams({
+    access_token: accessToken,
+    fmt: 'json',
+  }).toString()
+  const identityResponse = await fetch(identityUrl)
+  const identity = parseQqResponse(await identityResponse.text())
+  const openId = stringValue(identity.openid)
+  if (
+    !identityResponse.ok
+    || !openId
+    || stringValue(identity.client_id) !== env.QQ_LOGIN_APP_ID
+  ) {
+    throw new ApiError(
+      502,
+      stringValue(identity.error_description) || stringValue(identity.msg) || 'QQ 登录未返回有效身份',
+    )
+  }
+
+  const profileUrl = new URL('https://graph.qq.com/user/get_user_info')
+  profileUrl.search = new URLSearchParams({
+    access_token: accessToken,
+    oauth_consumer_key: env.QQ_LOGIN_APP_ID!,
+    openid: openId,
+    format: 'json',
+  }).toString()
+  const profileResponse = await fetch(profileUrl)
+  const profile = parseQqResponse(await profileResponse.text())
+  if (!profileResponse.ok || Number(profile.ret) !== 0) {
+    throw new ApiError(
+      502,
+      stringValue(profile.msg) || '无法读取 QQ 用户信息',
+    )
+  }
+  return {
+    subject: openId,
+    displayName: cleanDisplayName(stringValue(profile.nickname), 'QQ 用户'),
+  }
+}
+
+function parseQqResponse(body: string): Record<string, unknown> {
+  const trimmed = body.trim()
+  if (trimmed.startsWith('{')) {
+    return JSON.parse(trimmed) as Record<string, unknown>
+  }
+  const jsonp = trimmed.match(/^callback\s*\(\s*(\{[\s\S]*\})\s*\)\s*;?$/)
+  if (jsonp) return JSON.parse(jsonp[1]) as Record<string, unknown>
+  return Object.fromEntries(new URLSearchParams(trimmed).entries())
+}
+
+function stringValue(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
 async function findOrCreateSocialUser(
   env: Env,
-  provider: Provider,
+  provider: SocialProvider,
   subject: string,
   displayName: string,
 ): Promise<UserRow> {
@@ -867,6 +997,20 @@ async function passwordHash(password: string, salt: string): Promise<string> {
 function requireValues(env: Env, names: Array<keyof Env>) {
   const missing = names.filter((name) => !env[name])
   if (missing.length) throw new ApiError(503, `服务配置不完整: ${missing.join(', ')}`)
+}
+
+function hasValues(env: Env, names: Array<keyof Env>): boolean {
+  return names.every((name) => Boolean(env[name]))
+}
+
+function isHttpsBaseUrl(value: string | undefined): boolean {
+  if (!value) return false
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && !url.username && !url.password
+  } catch {
+    return false
+  }
 }
 
 function requireHttpsBaseUrl(value: string | undefined): string {

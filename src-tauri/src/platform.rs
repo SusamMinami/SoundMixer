@@ -43,7 +43,7 @@ pub fn current_platform_capabilities() -> PlatformCapabilities {
             audio_backend: "core-audio-process-tap",
             supports_system_eq_apply: true,
             supports_system_eq_toggle: true,
-            supports_system_upmix: false,
+            supports_system_upmix: true,
             supports_device_selector: false,
             supports_endpoint_metadata: false,
             supports_embedded_local_pairing: true,
@@ -90,7 +90,7 @@ mod tests {
         {
             assert_eq!(capabilities.platform, "macos");
             assert!(capabilities.supports_system_eq_apply);
-            assert!(!capabilities.supports_system_upmix);
+            assert!(capabilities.supports_system_upmix);
             assert!(!capabilities.supports_device_selector);
         }
     }

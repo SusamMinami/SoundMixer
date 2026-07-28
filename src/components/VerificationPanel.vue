@@ -28,9 +28,41 @@
       <span :class="{ improved: averageImprovement > 0, regressed: averageImprovement < 0 }">
         <strong>{{ formatSigned(averageImprovement) }} dB</strong>真实改善
       </span>
+      <span
+        v-if="lowMidSummary"
+        :class="{
+          improved: lowMidSummary.after < lowMidSummary.before,
+          regressed: lowMidSummary.after > lowMidSummary.before,
+        }"
+      >
+        <strong>{{ lowMidSummary.before.toFixed(1) }} → {{ lowMidSummary.after.toFixed(1) }} dB</strong>
+        100–300 Hz 实测误差
+      </span>
+      <span
+        v-if="midrangeSummary"
+        :class="{
+          improved: midrangeSummary.after < midrangeSummary.before,
+          regressed: midrangeSummary.after > midrangeSummary.before,
+        }"
+      >
+        <strong>{{ midrangeSummary.before.toFixed(1) }} → {{ midrangeSummary.after.toFixed(1) }} dB</strong>
+        300 Hz–2 kHz 中频保护
+      </span>
       <span v-if="hasResidual" :class="{ improved: residualImprovement > 0, regressed: residualImprovement < 0 }">
         <strong>{{ averageBeforeResidual.toFixed(1) }} → {{ averageVerifiedResidual.toFixed(1) }} dB</strong>
         失真 + 噪声残差估计
+      </span>
+      <span
+        v-if="stereoBalance"
+        :class="{
+          improved: Math.abs(stereoBalance.after) < Math.abs(stereoBalance.before),
+          regressed: Math.abs(stereoBalance.after) > Math.abs(stereoBalance.before),
+        }"
+      >
+        <strong>
+          {{ formatBalance(stereoBalance.before) }} → {{ formatBalance(stereoBalance.after) }}
+        </strong>
+        左右主位中频电平差
       </span>
     </div>
 
@@ -62,6 +94,10 @@
           : '真实复测没有改善，请不要仅依据预测曲线继续使用；建议返回微调或检查测量一致性。'
       }}
     </p>
+    <p v-if="stereoBalance" class="balance-note">
+      左右 RMS 误差表示频响形状偏离目标，不等于哪边更响。上方电平差使用未归一化的
+      200–1,000 Hz 主听音位参考；当前系统校正逐声道频响与到达时间，但不会仅凭一次主位录音自动写入宽带声道增益。
+    </p>
     <p v-if="!ready" class="waiting-note">
       请先应用并启用校正，再开始真实复测。
     </p>
@@ -73,8 +109,8 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import AudioWaveform from './AudioWaveform.vue'
 import {
-  playMeasurementSweep,
-  playRoomScanSignal,
+  playVerificationRoomScanSignal,
+  playVerificationSweep,
   submitVerificationRecording,
 } from '../services/backend'
 import { measurementPeer } from '../services/webrtc'
@@ -126,6 +162,24 @@ const averageVerifiedError = computed(() => average(
 const averageImprovement = computed(
   () => averageBeforeError.value - averageVerifiedError.value,
 )
+const lowMidSummary = computed(() => summarizeBand(
+  verificationResults.value.flatMap((result) => {
+    const before = result.low_mid_before_error_db
+    const after = result.low_mid_verified_error_db
+    return Number.isFinite(before) && Number.isFinite(after)
+      ? [{ before: before as number, after: after as number }]
+      : []
+  }),
+))
+const midrangeSummary = computed(() => summarizeBand(
+  verificationResults.value.flatMap((result) => {
+    const before = result.midrange_before_error_db
+    const after = result.midrange_verified_error_db
+    return Number.isFinite(before) && Number.isFinite(after)
+      ? [{ before: before as number, after: after as number }]
+      : []
+  }),
+))
 const residualPairs = computed(() => verificationResults.value
   .filter((result) => (
     Number.isFinite(result.before_residual_db)
@@ -141,6 +195,22 @@ const averageVerifiedResidual = computed(() => average(
 const residualImprovement = computed(
   () => averageBeforeResidual.value - averageVerifiedResidual.value,
 )
+const stereoBalance = computed(() => {
+  const left = verificationResults.value.find((result) => result.id === 'front-left')
+  const right = verificationResults.value.find((result) => result.id === 'front-right')
+  if (
+    !left
+    || !right
+    || !Number.isFinite(left.before_reference_level_db)
+    || !Number.isFinite(right.before_reference_level_db)
+    || !Number.isFinite(left.verified_reference_level_db)
+    || !Number.isFinite(right.verified_reference_level_db)
+  ) return null
+  return {
+    before: left.before_reference_level_db - right.before_reference_level_db,
+    after: left.verified_reference_level_db - right.verified_reference_level_db,
+  }
+})
 
 async function runVerification() {
   const session = measurementSession.value
@@ -165,17 +235,18 @@ async function runVerification() {
       measurementPeer.send({ type: 'start-measurement', captureId })
       if (wholeRoom.value) {
         setPhase(`移动复测 ${channel.label}`)
-        await playRoomScanSignal(channel.output_channel, 12, config.outputDeviceId)
+        await playVerificationRoomScanSignal(channel.output_channel, 12, config.outputDeviceId)
       } else {
         setPhase(`稳定录音 · ${channel.label}`)
         await wait(650)
         setPhase(`播放 ${channel.label} 校正后扫频`)
-        await playMeasurementSweep(channel.output_channel, config.outputDeviceId)
+        await playVerificationSweep(channel.output_channel, config.outputDeviceId)
         setPhase('采集房间尾响')
         await wait(850)
       }
       await measurementPeer.stopMeasurement(captureId)
       activeCaptureId = null
+      setPhase(`${channel.label}录音已结束 · 正在分析`)
       const result = await submitVerificationRecording(
         channelIndex,
         capturedSampleRate,
@@ -254,7 +325,20 @@ const wait = (milliseconds: number) => new Promise(
 const average = (values: number[]) => (
   values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0
 )
+function summarizeBand(
+  pairs: Array<{ before: number, after: number }>,
+): { before: number, after: number } | null {
+  if (!pairs.length) return null
+  return {
+    before: average(pairs.map((pair) => pair.before)),
+    after: average(pairs.map((pair) => pair.after)),
+  }
+}
 const formatSigned = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(1)}`
+const formatBalance = (value: number) => {
+  if (Math.abs(value) < 0.1) return '基本持平'
+  return `${value > 0 ? '左高' : '右高'} ${Math.abs(value).toFixed(1)} dB`
+}
 </script>
 
 <style scoped>
@@ -281,9 +365,10 @@ p { margin: 0; color: #6e6e73; font-size: 11px; line-height: 1.5; }
 .live-status strong, .live-status span { display: block; }
 .live-status strong { color: #1d1d1f; font-size: 11px; }
 .live-status span { margin-top: 3px; color: #6e6e73; font-size: 9px; }
-.result-note, .waiting-note, .error { margin-top: 11px; }
+.result-note, .balance-note, .waiting-note, .error { margin-top: 11px; }
 .result-note { color: #187a31; }
 .result-note.warning { color: #9a6700; }
+.balance-note { padding-top: 9px; border-top: 1px solid #d8d8dc; color: #515154; }
 .error { color: #b42318; }
 @media (max-width: 700px) {
   .verification-header { align-items: stretch; flex-direction: column; }

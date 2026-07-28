@@ -31,15 +31,6 @@
         </div>
       </section>
 
-      <details v-if="calibrationResult" class="secondary-section">
-        <summary>展开预测频响与时间衰减图</summary>
-        <AcousticResultChart
-          class="analysis-chart"
-          :result="calibrationResult"
-          :measurements="chartMeasurements"
-        />
-      </details>
-
       <div v-if="calibrationResult && isPro" class="metrics">
         <div><strong>{{ totalPeqFilters }}</strong><span>逐声道 PEQ 滤波器</span></div>
         <div><strong>{{ calibrationResult.preamp_db.toFixed(1) }} dB</strong><span>安全预衰减</span></div>
@@ -54,21 +45,54 @@
         </div>
       </div>
 
-      <details v-if="isUpmixLayout" class="secondary-section">
-        <summary>上混参数（可选）</summary>
-      <section class="upmix-settings">
+      <GraphicEqualizer
+        v-if="calibrationResult && isPro"
+        v-model="config.customCurve"
+        class="content-section"
+        :result="calibrationResult"
+      />
+      <div v-if="calibrationResult && isPro" class="inline-actions">
+        <span>可先临时应用试听，再决定是否保存到方案。</span>
+        <button
+          class="btn btn-primary"
+          :disabled="busy || verificationBusy || !systemEqReady"
+          @click="apply"
+        >
+          {{ busy ? '正在应用…' : '应用当前 32 段音色' }}
+        </button>
+      </div>
+
+      <section v-if="calibrationResult" class="content-section chart-section">
+        <div class="content-heading">
+          <span class="eyebrow">RESPONSE + TIME DOMAIN</span>
+          <h2>频率响应与时间衰减</h2>
+          <p>向下滚动即可查看完整结果；真实复测完成后可直接切换实测曲线。</p>
+        </div>
+        <AcousticResultChart
+          class="analysis-chart"
+          :result="calibrationResult"
+          :measurements="chartMeasurements"
+          :verification-results="verificationResults"
+        />
+      </section>
+
+      <section v-if="hasMultichannelLayout" class="content-section upmix-settings">
         <div class="section-header">
           <div>
             <span class="eyebrow">2.0 → {{ config.deviceType }} Rust 上混</span>
             <h2>普通立体声的环绕播放策略</h2>
-            <p>频域中心/环境分解，保留 ITU 立体声回落关系；真实多声道内容应自动旁路。</p>
+            <p>频域中心/环境分解，保留 ITU 立体声回落关系；Windows APO 与 macOS Process Tap 共用同一 Rust DSP。</p>
           </div>
-          <label class="switch-row">
+          <label v-if="platformCapabilities.supports_system_upmix" class="switch-row">
             <input v-model="config.upmixEnabled" type="checkbox">
             <span>{{ config.upmixEnabled ? '保存上混参数' : '不保存' }}</span>
           </label>
         </div>
-        <template v-if="config.upmixEnabled">
+        <div v-if="!platformCapabilities.supports_system_upmix" class="upmix-unavailable">
+          <strong>当前平台暂不支持系统级上混</strong>
+          <span>当前音频后端无法提供四声道或六声道实时输出。</span>
+        </div>
+        <template v-else-if="config.upmixEnabled">
           <div class="upmix-modes">
             <button
               v-for="mode in upmixModes"
@@ -81,14 +105,14 @@
               <span>{{ mode.description }}</span>
             </button>
           </div>
-          <details class="upmix-design">
-            <summary>这三种预设是如何设计的？距离延迟如何处理？</summary>
+          <section class="upmix-design">
+            <strong>预设设计与距离处理</strong>
             <div>
               <p><strong>音乐：</strong>优先保持原始左右声像，环绕只承载低相关环境信息。</p>
               <p><strong>电影：</strong>{{ config.deviceType === '5.1' ? '提高同相对白的中置锚定' : '保留前方虚拟中心并适度增强包围感' }}。</p>
               <p><strong>氛围：</strong>提高环境分离与后方能量，适合非固定听音位，不追求强甜点位。</p>
               <p>
-                插件的 2048 样本是所有声道一致的算法延迟，不是音箱距离补偿。
+                2048 点频域窗口在所有声道使用一致缓冲，不是音箱距离补偿。
                 {{
                   calibrationResult?.distance_compensation
                     ? '当前方案已使用连续锚点拟合校正手机与电脑的时钟偏移，并写入逐声道距离延迟。'
@@ -96,7 +120,7 @@
                 }}
               </p>
             </div>
-          </details>
+          </section>
           <div class="upmix-controls">
             <label v-if="config.deviceType === '5.1'">
               <span>中置提取 <strong>{{ config.upmixCenterGain.toFixed(1) }} dB</strong></span>
@@ -122,7 +146,7 @@
             <button
               v-if="isPro"
               class="btn btn-primary"
-              :disabled="savingProfile || busy || eqStatus?.device_apo_enabled !== true"
+              :disabled="savingProfile || busy || !systemEqReady"
               @click="saveProfile(true)"
             >
               保存并应用上混
@@ -134,23 +158,24 @@
           </div>
           <p class="engineering-note">
             {{
-              config.deviceType === '4.0'
-                ? '4.0 使用 4 入 4 出 VST2：中央信息保留在左右前置的虚拟中心，低相关环境信息进入左右后环绕；检测到原生后环绕内容时自动旁路。'
-                : '5.1 使用 6 入 6 出 VST2：后四声道为空时上混 L/R，检测到原生 C / LFE / 环绕内容时自动旁路。'
+              platformCapabilities.platform === 'macos'
+                ? config.deviceType === '4.0'
+                  ? 'macOS 使用 Process Tap + AUHAL 四声道实时链：中央信息等功率回落左右前置，低相关环境信息进入左右后环绕；检测到原生后环绕内容时自动旁路。'
+                  : 'macOS 使用 Process Tap + AUHAL 六声道实时链：C / LFE / 环绕为空时上混 L/R，检测到原生多声道内容时自动旁路。'
+                : config.deviceType === '4.0'
+                  ? 'Windows 使用 4 入 4 出 VST2：中央信息保留在左右前置的虚拟中心，低相关环境信息进入左右后环绕；检测到原生后环绕内容时自动旁路。'
+                  : 'Windows 使用 6 入 6 出 VST2：后四声道为空时上混 L/R，检测到原生 C / LFE / 环绕内容时自动旁路。'
             }}
             当前仍需在真实 HDMI / USB 多声道端点验收听感与切换。
           </p>
         </template>
       </section>
-      </details>
 
-      <details v-if="calibrationResult && isPro" class="secondary-section">
-        <summary>保存方案（可选）</summary>
-      <section class="profile-save">
+      <section v-if="calibrationResult && isPro" class="content-section profile-save">
         <div>
           <span class="eyebrow">保存方案</span>
           <h2>为这次校准命名</h2>
-          <p>保存设备绑定、听音用途、距离延迟、滤波器和上混参数，下次启动可直接恢复。</p>
+          <p>保存设备绑定、距离延迟、基础校正、32 段用户音色和上混参数。</p>
         </div>
         <div class="save-row">
           <input
@@ -160,14 +185,20 @@
             aria-label="方案名称"
           >
           <button class="btn btn-secondary" :disabled="savingProfile || !profileName" @click="saveProfile()">
-            {{ savingProfile ? '正在保存…' : '保存方案' }}
+            {{ savingProfile ? '正在保存…' : '保存' }}
+          </button>
+          <button
+            class="btn btn-primary"
+            :disabled="savingProfile || busy || !profileName || !systemEqReady"
+            @click="saveProfile(true)"
+          >
+            保存并应用
           </button>
         </div>
         <span v-if="profileMessage" class="profile-message">{{ profileMessage }}</span>
       </section>
-      </details>
 
-      <details
+      <section
         v-if="
           platformCapabilities.supports_post_correction_verification
           && isPro
@@ -175,15 +206,17 @@
           && measurementSession
           && hasMatchingMeasurementSession
         "
-        class="secondary-section"
-        :open="verificationResults.length > 0"
+        class="content-section verification-section"
       >
-        <summary>校正后真实复测</summary>
+        <div class="content-heading">
+          <span class="eyebrow">REAL VERIFICATION</span>
+          <h2>校正后真实复测</h2>
+        </div>
         <VerificationPanel
           :ready="applied && correctionEnabled"
           @busy="verificationBusy = $event"
         />
-      </details>
+      </section>
 
       <div
         v-if="
@@ -211,9 +244,11 @@
       </div>
 
       <div class="actions">
-        <button class="btn btn-secondary" :disabled="verificationBusy" @click="back">
-          {{ loadedProfileId ? '返回首页' : '返回微调' }}
-        </button>
+        <PageBackButton
+          :label="loadedProfileId ? '返回首页' : '返回微调'"
+          :disabled="verificationBusy"
+          @click="back"
+        />
         <button
           v-if="!isPro"
           class="btn btn-primary"
@@ -254,6 +289,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AcousticResultChart from '../components/AcousticResultChart.vue'
+import GraphicEqualizer from '../components/GraphicEqualizer.vue'
+import PageBackButton from '../components/PageBackButton.vue'
 import VerificationPanel from '../components/VerificationPanel.vue'
 import { summarizeMeasurements } from '../models/measurementSummary'
 import {
@@ -275,6 +312,7 @@ import {
   calibrationResult,
   config,
   correctionEnabled,
+  currentGraphicEqBands,
   currentUpmixConfig,
   loadedProfileId,
   loadedProfileName,
@@ -339,9 +377,8 @@ const measurementHypothesis = computed(() => {
   if (summary.spatialSpreadDb >= 6) findings.push('不同位置差异较大')
   return findings.length ? `${findings.join('；')}。` : '三个频段和位置差异没有明显偏移。'
 })
-const isUpmixLayout = computed(
-  () => platformCapabilities.supports_system_upmix
-    && (config.deviceType === '4.0' || config.deviceType === '5.1'),
+const hasMultichannelLayout = computed(
+  () => config.deviceType === '4.0' || config.deviceType === '5.1',
 )
 const upmixModes = computed<Array<{ id: UpmixMode; name: string; description: string }>>(() => [
   { id: 'music', name: '音乐', description: '前声场稳定，环绕只承载自然环境信息' },
@@ -387,17 +424,12 @@ async function apply() {
   busy.value = true
   errorMessage.value = ''
   try {
-    if (loadedProfileId.value) {
-      await applySavedProfile(loadedProfileId.value)
-      activeProfileId.value = loadedProfileId.value
-      activeProfileName.value = loadedProfileName.value
-    } else {
-      await applyCorrection(
-        profileName.value || '当前音响',
-        config.outputDeviceId,
-        effectiveUpmixConfig(),
-      )
-    }
+    await applyCorrection(
+      profileName.value || '当前音响',
+      config.outputDeviceId,
+      effectiveUpmixConfig(),
+      currentGraphicEqBands(),
+    )
     correctionEnabled.value = true
     applied.value = true
     eqStatus.value = await getEqStatus(config.outputDeviceId)
@@ -456,6 +488,7 @@ async function saveProfile(activate = false) {
       output_device_name: selectedOutputName.value || config.outputDeviceId,
       device_type: config.deviceType || 'unknown',
       upmix_config: effectiveUpmixConfig(),
+      user_eq: currentGraphicEqBands(),
       mark_active: activate || (applied.value && !viewingInactiveProfile.value),
     })
     loadedProfileId.value = profile.id
@@ -549,7 +582,7 @@ const formatSignedDb = (value: number) => `${value > 0 ? '+' : ''}${value.toFixe
 </script>
 
 <style scoped>
-.complete-page { min-height: 100%; padding: 30px; display: grid; place-items: center; overflow-y: auto; }
+.complete-page { width: 100%; height: 100%; padding: 30px; display: grid; place-items: start center; overflow-y: auto; }
 .result-card { width: min(980px, 100%); padding: 30px; border: 1px solid #e5e5e7; border-radius: 20px; background: #fff; }
 .header-row { display: flex; justify-content: space-between; gap: 20px; align-items: flex-start; margin-bottom: 20px; }
 .eyebrow { color: #0066cc; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .7px; }
@@ -566,12 +599,13 @@ p { color: #6e6e73; }
 .overview-grid strong { display: block; margin-bottom: 2px; color: #1d1d1f; font-size: 13px; font-variant-numeric: tabular-nums; }
 .overview-decision { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 7px 16px; color: #6e6e73; font-size: 10px; }
 .overview-decision strong { color: #1d1d1f; }
-.secondary-section { margin-top: 12px; border: 1px solid #d8d8dc; border-radius: 12px; background: #fafafc; }
-.secondary-section > summary { padding: 11px 13px; color: #31596b; cursor: pointer; font-size: 11px; font-weight: 700; }
-.secondary-section[open] > summary { border-bottom: 1px solid #e5e5e7; }
-.secondary-section > .analysis-chart { margin: 14px; }
+.content-section { margin-top: 16px; }
+.chart-section, .upmix-settings, .profile-save, .verification-section { padding: 18px; border: 1px solid #d8d8dc; border-radius: 14px; background: #fafcfd; }
+.content-heading { margin-bottom: 12px; }
+.content-heading h2 { margin: 5px 0 3px; color: #1d1d1f; font-size: 19px; }
+.content-heading p { margin: 0; font-size: 11px; }
 .analysis-chart { margin: 0; }
-.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-top: 16px; }
 .metrics div { padding: 16px; border-radius: 12px; background: #f5f5f7; }
 .metrics strong, .metrics span { display: block; }
 .metrics strong { color: #1d1d1f; font-size: 20px; }
@@ -581,7 +615,6 @@ p { color: #6e6e73; }
 .apo-warning strong, .apo-warning span { display: block; }
 .apo-warning span { margin-top: 3px; font-size: 12px; line-height: 1.45; }
 .apo-warning .btn { padding: 8px 11px; white-space: nowrap; }
-.upmix-settings, .profile-save { padding: 14px; background: #fafafc; }
 .section-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
 .section-header h2, .profile-save h2 { margin: 5px 0 3px; font-size: 18px; }
 .section-header p, .profile-save p { margin: 0; font-size: 11px; line-height: 1.45; }
@@ -592,11 +625,14 @@ p { color: #6e6e73; }
 .upmix-modes strong, .upmix-modes span { display: block; }
 .upmix-modes strong { color: #1d1d1f; font-size: 12px; }
 .upmix-modes span { margin-top: 3px; color: #6e6e73; font-size: 9px; line-height: 1.4; }
-.upmix-design { margin-top: 10px; border-top: 1px solid #e5e5e7; border-bottom: 1px solid #e5e5e7; }
-.upmix-design summary { padding: 9px 0; color: #31596b; cursor: pointer; font-size: 10px; font-weight: 600; }
-.upmix-design div { display: grid; gap: 6px; padding: 0 0 10px; }
+.upmix-design { margin-top: 10px; padding: 10px 0; border-top: 1px solid #e5e5e7; border-bottom: 1px solid #e5e5e7; }
+.upmix-design > strong { display: block; margin-bottom: 7px; color: #31596b; font-size: 10px; }
+.upmix-design div { display: grid; gap: 6px; }
 .upmix-design p { margin: 0; font-size: 9px; line-height: 1.45; }
 .upmix-design strong { color: #1d1d1f; }
+.upmix-unavailable { display: grid; gap: 4px; margin-top: 14px; padding: 13px; border-radius: 10px; background: #eef6f8; color: #31596b; }
+.upmix-unavailable strong { font-size: 12px; }
+.upmix-unavailable span { font-size: 10px; line-height: 1.5; }
 .upmix-controls { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 14px; }
 .upmix-controls label > span { display: flex; justify-content: space-between; color: #6e6e73; font-size: 10px; }
 .upmix-controls input[type="range"] { width: 100%; margin-top: 8px; }
@@ -604,15 +640,20 @@ p { color: #6e6e73; }
 .upmix-validation { display: flex; align-items: center; gap: 12px; margin-top: 12px; color: #187a31; font-size: 10px; }
 .upmix-validation .btn { padding: 7px 10px; min-height: 34px; }
 .engineering-note { margin: 10px 0 0; padding-top: 10px; border-top: 1px solid #e5e5e7; font-size: 10px; line-height: 1.45; }
-.profile-save { display: grid; grid-template-columns: minmax(0, 1fr) minmax(250px, .7fr); gap: 16px; align-items: end; }
-.save-row { display: grid; grid-template-columns: 1fr auto; gap: 7px; }
+.profile-save { display: grid; grid-template-columns: minmax(0, 1fr) minmax(390px, .9fr); gap: 16px; align-items: end; }
+.save-row { display: grid; grid-template-columns: 1fr auto auto; gap: 7px; }
 .save-row input { min-width: 0; padding: 9px 10px; border: 1px solid #d2d2d7; border-radius: 8px; }
 .profile-message { grid-column: 1 / -1; color: #187a31; font-size: 11px; }
-.actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 24px; }
+.verification-section :deep(.verification-panel) { margin-top: 0; }
+.inline-actions { display: flex; align-items: center; justify-content: flex-end; gap: 14px; margin-top: 10px; }
+.inline-actions span { color: #6e6e73; font-size: 10px; }
+.actions { display: flex; justify-content: space-between; gap: 10px; margin-top: 24px; }
 .platform-limit { align-self: center; max-width: 360px; color: #6e6e73; font-size: 11px; text-align: right; }
 .error { margin-top: 14px; color: #b42318; text-align: right; }
 @media (max-width: 720px) {
   .result-overview, .upmix-modes, .upmix-controls, .profile-save { grid-template-columns: 1fr; }
+  .save-row { grid-template-columns: 1fr; }
   .overview-grid { grid-template-columns: repeat(2, 1fr); }
+  .inline-actions { align-items: stretch; flex-direction: column; }
 }
 </style>

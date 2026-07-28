@@ -32,6 +32,7 @@ pub struct LicenseClaims {
 #[derive(Debug, Clone, Serialize)]
 pub struct AuthStatus {
     pub signed_in: bool,
+    pub is_guest: bool,
     pub user_id: Option<String>,
     pub email: Option<String>,
     pub display_name: Option<String>,
@@ -43,11 +44,37 @@ pub struct AuthStatus {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SocialLoginCapabilities {
+    pub wechat: bool,
+    pub alipay: bool,
+    pub qq: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AuthCapabilities {
+    pub email_login: bool,
+    pub social_login: SocialLoginCapabilities,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AuthClientConfig {
+    pub api_url: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PaymentProvider {
     Wechat,
     Alipay,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SocialProvider {
+    Wechat,
+    Alipay,
+    Qq,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,7 +90,7 @@ pub struct PaymentOrder {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SocialLoginStart {
     pub login_id: String,
-    pub provider: PaymentProvider,
+    pub provider: SocialProvider,
     pub authorization_url: String,
     pub poll_secret: String,
     pub expires_at: u64,
@@ -107,7 +134,7 @@ struct CreateOrderRequest {
 
 #[derive(Debug, Serialize)]
 struct SocialLoginStartRequest {
-    provider: PaymentProvider,
+    provider: SocialProvider,
     client: &'static str,
 }
 
@@ -152,6 +179,7 @@ pub struct AuthService {
     verifying_key: Option<VerifyingKey>,
     client: Client,
     access_token: Mutex<Option<String>>,
+    guest_claims: Mutex<Option<LicenseClaims>>,
     #[cfg(debug_assertions)]
     developer_claims: Option<LicenseClaims>,
 }
@@ -178,6 +206,7 @@ impl AuthService {
                 .build()
                 .expect("failed to build authorization HTTP client"),
             access_token: Mutex::new(None),
+            guest_claims: Mutex::new(None),
             #[cfg(debug_assertions)]
             developer_claims: developer_claims(),
         }
@@ -191,6 +220,7 @@ impl AuthService {
             verifying_key: Some(verifying_key),
             client: Client::new(),
             access_token: Mutex::new(None),
+            guest_claims: Mutex::new(None),
             developer_claims: None,
         }
     }
@@ -201,6 +231,7 @@ impl AuthService {
             let is_pro = claims.plan == AccountPlan::Pro;
             return AuthStatus {
                 signed_in: true,
+                is_guest: false,
                 user_id: Some(claims.user_id),
                 email: Some(claims.email),
                 display_name: claims.display_name,
@@ -213,28 +244,50 @@ impl AuthService {
             };
         }
         match self.load_claims() {
-            Ok(claims) => status_from_claims(
-                claims,
-                self.access_token.lock().await.is_none(),
-                self.is_configured(),
-            ),
-            Err(error) => AuthStatus {
-                signed_in: false,
-                user_id: None,
-                email: None,
-                display_name: None,
-                plan: AccountPlan::Free,
-                is_pro: false,
-                offline: false,
-                offline_expires_at: None,
-                api_configured: self.is_configured(),
-                message: error,
-            },
+            Ok(claims) => {
+                return status_from_claims(
+                    claims,
+                    self.access_token.lock().await.is_none(),
+                    self.is_configured(),
+                );
+            }
+            Err(error) => {
+                if let Some(claims) = self.guest_claims.lock().await.clone() {
+                    return status_from_guest(claims, self.is_configured());
+                }
+                AuthStatus {
+                    signed_in: false,
+                    is_guest: false,
+                    user_id: None,
+                    email: None,
+                    display_name: None,
+                    plan: AccountPlan::Free,
+                    is_pro: false,
+                    offline: false,
+                    offline_expires_at: None,
+                    api_configured: self.is_configured(),
+                    message: error,
+                }
+            }
+        }
+    }
+
+    pub fn client_config(&self) -> AuthClientConfig {
+        AuthClientConfig {
+            api_url: self.api_url.clone(),
         }
     }
 
     pub async fn login(&self, email: &str, password: &str) -> Result<AuthStatus, String> {
         self.authenticate("/v1/auth/login", email, password).await
+    }
+
+    pub async fn capabilities(&self) -> Result<AuthCapabilities, String> {
+        if !self.is_configured() {
+            return Ok(AuthCapabilities::default());
+        }
+        self.public_request::<(), AuthCapabilities>(reqwest::Method::GET, "/v1/auth/config", None)
+            .await
     }
 
     pub async fn register(&self, email: &str, password: &str) -> Result<AuthStatus, String> {
@@ -244,7 +297,7 @@ impl AuthService {
 
     pub async fn start_social_login(
         &self,
-        provider: PaymentProvider,
+        provider: SocialProvider,
     ) -> Result<SocialLoginStart, String> {
         self.public_request(
             reqwest::Method::POST,
@@ -292,6 +345,7 @@ impl AuthService {
         let claims = self.verify_license(&license_token)?;
         self.persist_license(&license_token)?;
         *self.access_token.lock().await = Some(access_token);
+        *self.guest_claims.lock().await = None;
         Ok(SocialLoginCheck {
             status: "complete".to_string(),
             message: None,
@@ -301,6 +355,7 @@ impl AuthService {
 
     pub async fn logout(&self) -> Result<(), String> {
         *self.access_token.lock().await = None;
+        *self.guest_claims.lock().await = None;
         let path = self.license_path();
         if path.exists() {
             std::fs::remove_file(path).map_err(|error| format!("无法清除本地许可证: {error}"))?;
@@ -313,8 +368,60 @@ impl AuthService {
         if let Some(claims) = self.developer_claims.clone() {
             return Ok(claims);
         }
-        self.load_claims()
-            .map_err(|_| "请先登录桌面端账户".to_string())
+        match self.load_claims() {
+            Ok(claims) => Ok(claims),
+            Err(_) => self
+                .guest_claims
+                .lock()
+                .await
+                .clone()
+                .ok_or_else(|| "请先登录账户或选择游客继续".to_string()),
+        }
+    }
+
+    pub async fn start_guest_session(&self) -> AuthStatus {
+        if let Ok(claims) = self.load_claims() {
+            return status_from_claims(
+                claims,
+                self.access_token.lock().await.is_none(),
+                self.is_configured(),
+            );
+        }
+        let mut guest = self.guest_claims.lock().await;
+        let claims = guest
+            .get_or_insert_with(|| LicenseClaims {
+                license_id: format!("guest-{}", Uuid::new_v4()),
+                user_id: format!("guest-{}", Uuid::new_v4()),
+                email: "guest@local.invalid".to_string(),
+                display_name: Some("游客".to_string()),
+                plan: AccountPlan::Free,
+                issued_at: now_unix(),
+                offline_expires_at: None,
+            })
+            .clone();
+        status_from_guest(claims, self.is_configured())
+    }
+
+    pub async fn accept_paired_auth(
+        &self,
+        access_token: String,
+        license_token: String,
+    ) -> Result<AuthStatus, String> {
+        if !(32..=256).contains(&access_token.len())
+            || !access_token
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
+            return Err("手机登录访问令牌无效".to_string());
+        }
+        if !(64..=4096).contains(&license_token.len()) {
+            return Err("手机登录许可证无效".to_string());
+        }
+        let claims = self.verify_license(&license_token)?;
+        self.persist_license(&license_token)?;
+        *self.access_token.lock().await = Some(access_token);
+        *self.guest_claims.lock().await = None;
+        Ok(status_from_claims(claims, false, self.is_configured()))
     }
 
     pub async fn require_pro(&self) -> Result<LicenseClaims, String> {
@@ -410,6 +517,7 @@ impl AuthService {
         }
         self.persist_license(&response.license_token)?;
         *self.access_token.lock().await = Some(response.access_token);
+        *self.guest_claims.lock().await = None;
         Ok(status_from_claims(claims, false, self.is_configured()))
     }
 
@@ -577,6 +685,7 @@ fn status_from_claims(claims: LicenseClaims, offline: bool, api_configured: bool
     let is_pro = claims.plan == AccountPlan::Pro;
     AuthStatus {
         signed_in: true,
+        is_guest: false,
         user_id: Some(claims.user_id),
         email: Some(claims.email),
         display_name: claims.display_name,
@@ -592,6 +701,22 @@ fn status_from_claims(claims: LicenseClaims, offline: bool, api_configured: bool
         } else {
             "免费版账户已登录".to_string()
         },
+    }
+}
+
+fn status_from_guest(claims: LicenseClaims, api_configured: bool) -> AuthStatus {
+    AuthStatus {
+        signed_in: false,
+        is_guest: true,
+        user_id: Some(claims.user_id),
+        email: None,
+        display_name: Some("游客".to_string()),
+        plan: AccountPlan::Free,
+        is_pro: false,
+        offline: true,
+        offline_expires_at: None,
+        api_configured,
+        message: "游客模式仅在本次运行有效，可完成测量和结果预览".to_string(),
     }
 }
 
@@ -698,6 +823,44 @@ mod tests {
             "此功能需要桌面专业版"
         );
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn guest_session_allows_measurement_but_not_pro_features_bits_ut() {
+        let signing_key = SigningKey::from_bytes(&[10_u8; 32]);
+        let root = std::env::temp_dir().join(format!("tuning-auth-{}", uuid::Uuid::new_v4()));
+        let service = AuthService::with_key(root, signing_key.verifying_key());
+
+        let status = service.start_guest_session().await;
+        assert!(!status.signed_in);
+        assert!(status.is_guest);
+        assert!(service.require_authenticated().await.is_ok());
+        assert_eq!(
+            service.require_pro().await.unwrap_err(),
+            "此功能需要桌面专业版"
+        );
+
+        service.logout().await.unwrap();
+        assert!(service.require_authenticated().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn paired_mobile_auth_requires_a_valid_signed_license_bits_ut() {
+        let signing_key = SigningKey::from_bytes(&[11_u8; 32]);
+        let root = std::env::temp_dir().join(format!("tuning-auth-{}", uuid::Uuid::new_v4()));
+        let service = AuthService::with_key(root.clone(), signing_key.verifying_key());
+        let token = signed_token(&signing_key, AccountPlan::Free, None);
+
+        let status = service
+            .accept_paired_auth("a".repeat(43), token)
+            .await
+            .unwrap();
+        assert!(status.signed_in);
+        assert!(!status.is_guest);
+        assert!(service.require_authenticated().await.is_ok());
+
+        service.logout().await.unwrap();
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

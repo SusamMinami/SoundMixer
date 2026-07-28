@@ -228,18 +228,30 @@ import AudioWaveform from '../components/AudioWaveform.vue'
 import WizardLayout from '../components/WizardLayout.vue'
 import { connectStep, wizardTotalSteps } from '../models/workflow'
 import {
+  acceptPairedAuth,
+  getAuthClientConfig,
   getInputDevices,
   getServerInfo,
   importMicrophoneCalibration,
+  startGuestSession,
   type AudioInputDevice,
   type ServerInfo,
 } from '../services/backend'
-import { measurementPeer } from '../services/webrtc'
+import {
+  measurementPeer,
+  type PairedAuthRequest,
+} from '../services/webrtc'
+import {
+  authStatus,
+  hasMeasurementAccess,
+  setAuthStatus,
+} from '../stores/account'
 import {
   config,
   measurementSession,
   phoneConnected,
   serverUrl,
+  restoreMeasurementSession,
   type ConnectionMode,
   usbMicrophoneCalibration,
 } from '../stores/tuning'
@@ -263,7 +275,10 @@ const loadingInputDevices = ref(false)
 const importingCalibration = ref(false)
 const calibrationFileInput = ref<HTMLInputElement | null>(null)
 let disposeStatus: (() => void) | null = null
+let disposeAuthRequest: (() => void) | null = null
 let monitorActive = false
+let authSyncBusy = false
+let authApiUrl: string | null = null
 
 const methods: Array<{ id: ConnectionMode; name: string; desc: string }> = [
   { id: 'web', name: '手机网页', desc: '推荐，无需安装' },
@@ -276,7 +291,12 @@ const selectedInputDevice = computed(
   () => inputDevices.value.find((device) => device.id === config.usbInputDeviceId) ?? null,
 )
 const canProceed = computed(
-  () => config.connectionMode === 'web' && phoneConnected.value && microphoneReady.value,
+  () => (
+    config.connectionMode === 'web'
+    && phoneConnected.value
+    && microphoneReady.value
+    && hasMeasurementAccess.value
+  ),
 )
 const activeQrUrl = computed(() => (
   showingCaQr.value ? caDownloadUrl.value : serverUrl.value
@@ -411,10 +431,48 @@ function removeCalibration() {
   if (calibrationFileInput.value) calibrationFileInput.value.value = ''
 }
 
+function publishAuthContext(error = '') {
+  measurementPeer.publishAuthContext({
+    apiUrl: authApiUrl,
+    signedIn: authStatus.value.signed_in,
+    isGuest: authStatus.value.is_guest,
+    displayName: authStatus.value.display_name || authStatus.value.email,
+    plan: authStatus.value.plan,
+    message: authStatus.value.message,
+    ...(error ? { error } : {}),
+  })
+}
+
+async function handlePairedAuth(request: PairedAuthRequest) {
+  if (authSyncBusy) return
+  authSyncBusy = true
+  try {
+    const status = request.type === 'paired-auth'
+      ? await acceptPairedAuth(request.accessToken, request.licenseToken)
+      : await startGuestSession()
+    setAuthStatus(status)
+    if (status.signed_in) await restoreMeasurementSession()
+    publishAuthContext()
+  } catch (error) {
+    publishAuthContext(error instanceof Error ? error.message : String(error))
+  } finally {
+    authSyncBusy = false
+  }
+}
+
 onMounted(async () => {
+  try {
+    authApiUrl = (await getAuthClientConfig()).api_url
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : String(error)
+  }
+  disposeAuthRequest = measurementPeer.onPairedAuthRequest((request) => {
+    void handlePairedAuth(request)
+  })
   disposeStatus = measurementPeer.onStatus((status) => {
     phoneConnected.value = status.connected
     microphoneReady.value = status.microphoneReady
+    if (status.connected) publishAuthContext()
     if (status.microphoneReady && !monitorActive) {
       try {
         measurementPeer.send({ type: 'start-monitor' })
@@ -442,6 +500,7 @@ onUnmounted(() => {
     try { measurementPeer.send({ type: 'stop-monitor' }) } catch {}
   }
   disposeStatus?.()
+  disposeAuthRequest?.()
 })
 
 const next = () => router.push(isResume.value ? '/measure' : '/ambient')

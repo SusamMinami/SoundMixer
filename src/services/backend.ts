@@ -30,6 +30,7 @@ export interface PlatformCapabilities {
 
 export interface AuthStatus {
   signed_in: boolean
+  is_guest: boolean
   user_id: string | null
   email: string | null
   display_name: string | null
@@ -41,12 +42,26 @@ export interface AuthStatus {
   message: string
 }
 
+export interface AuthClientConfig {
+  api_url: string | null
+}
+
+export interface AuthCapabilities {
+  email_login: boolean
+  social_login: {
+    wechat: boolean
+    alipay: boolean
+    qq: boolean
+  }
+}
+
 export type PaymentProvider = 'wechat' | 'alipay'
+export type SocialProvider = PaymentProvider | 'qq'
 export type PaymentStatus = 'pending' | 'paid' | 'closed' | 'expired'
 
 export interface SocialLoginStart {
   login_id: string
-  provider: PaymentProvider
+  provider: SocialProvider
   authorization_url: string
   poll_secret: string
   expires_at: number
@@ -196,6 +211,167 @@ export interface AudioOutputDevice {
   speaker_positions: string[]
 }
 
+export type EncodedAudioCodec = 'ac3' | 'dts-core'
+export type EncodedPhysicalFormatKind =
+  | 'linear-pcm'
+  | 'iec60958-ac3'
+  | 'ac3'
+  | 'enhanced-ac3'
+  | 'other-encoded'
+
+export interface EncodedPhysicalFormat {
+  stream_id: number
+  format_id_raw: number
+  format_id: string
+  format_id_hex: string
+  format_flags: number
+  sample_rate_min: number
+  sample_rate_max: number
+  bytes_per_packet: number
+  frames_per_packet: number
+  bytes_per_frame: number
+  channels_per_frame: number
+  bits_per_channel: number
+  is_current: boolean
+  kind: EncodedPhysicalFormatKind
+}
+
+export interface EncodedAudioCapabilities {
+  platform: string
+  probe_supported: boolean
+  device_id: number | null
+  device_name: string
+  stream_count: number
+  total_format_count: number
+  truncated: boolean
+  formats: EncodedPhysicalFormat[]
+  has_encoded_physical_format: boolean
+  supports_ac3_transport: boolean
+  supports_dts_transport: boolean
+  dts_receiver_test_required: boolean
+  safe_to_stream: boolean
+  message: string
+}
+
+export interface PrototypeCodecAvailability {
+  codec: EncodedAudioCodec
+  codec_name: string
+  encoder: string
+  available: boolean
+  experimental: boolean
+  nominal_bitrate_kbps: number
+}
+
+export interface FfmpegPrototypeAvailability {
+  ffmpeg_available: boolean
+  executable: string | null
+  version: string | null
+  gpl_enabled: boolean
+  ac3_available: boolean
+  dts_core_available: boolean
+  codecs: PrototypeCodecAvailability[]
+  prototype_only: boolean
+  message: string
+}
+
+export interface EncodedAudioSelfTestResult {
+  codec: EncodedAudioCodec
+  codec_name: string
+  encoder: string
+  sample_rate: number
+  channels: number
+  input_frames: number
+  encoded_frames: number
+  encoded_bytes: number
+  average_bitrate_kbps: number
+  samples_per_encoded_frame: number
+  iec61937_data_type: number
+  iec61937_burst_bytes: number
+  iec61937_payload_bits: number
+  round_trip_decode_passed: boolean
+  prototype_only: boolean
+  warnings: string[]
+}
+
+export interface EncodedReceiverTestArm {
+  token: string
+  codec: EncodedAudioCodec
+  codec_name: string
+  device_name: string
+  duration_ms: number
+  expires_at: number
+  warning: string
+}
+
+export interface EncodedReceiverTestReport {
+  test_id: string
+  codec: EncodedAudioCodec
+  codec_name: string
+  device_name: string
+  fixture_duration_ms: number
+  burst_count: number
+  encoded_bytes: number
+  carrier_bytes: number
+  callbacks: number
+  bytes_written: number
+  actual_duration_ms: number
+  format_restored: boolean
+  hog_released: boolean
+  awaiting_receiver_confirmation: boolean
+}
+
+export interface EncodedReceiverObservation {
+  test_id: string
+  codec: EncodedAudioCodec
+  device_name: string
+  receiver_locked: boolean
+  observed_format: string | null
+  recorded_at: number
+}
+
+export type EncodedStreamingPhase =
+  | 'idle'
+  | 'priming'
+  | 'streaming'
+  | 'recovering-underrun'
+  | 'restoring-pcm'
+  | 'faulted'
+
+export interface RealtimeEncoderDiagnostics {
+  codec: EncodedAudioCodec
+  state: 'starting' | 'running' | 'faulted' | 'stopped'
+  pcm_frames_queued: number
+  pcm_frames_consumed: number
+  pcm_frames_dropped: number
+  pcm_invalid_callbacks: number
+  pcm_high_water_frames: number
+  encoded_frames: number
+  burst_high_water: number
+  burst_queue_full_waits: number
+  output_audio_bytes: number
+  output_pause_bytes: number
+  output_pause_bursts: number
+  encoder_errors: number
+  last_error: string | null
+}
+
+export interface EncodedStreamingStatus {
+  phase: EncodedStreamingPhase
+  session_id: string | null
+  codec: EncodedAudioCodec | null
+  device_name: string | null
+  prefill_target_bursts: number
+  prefill_actual_bursts: number
+  capture_callbacks: number
+  capture_dropped_frames: number
+  encoder: RealtimeEncoderDiagnostics | null
+  output_callbacks: number
+  output_bytes: number
+  output_pause_bytes: number
+  last_error: string | null
+  prototype_only: boolean
+}
+
 export interface AudioInputDevice {
   id: string
   name: string
@@ -249,6 +425,12 @@ export interface VerificationChannelResult {
   before_error_db: number
   verified_error_db: number
   improvement_db: number
+  before_reference_level_db: number
+  verified_reference_level_db: number
+  low_mid_before_error_db?: number | null
+  low_mid_verified_error_db?: number | null
+  midrange_before_error_db?: number | null
+  midrange_verified_error_db?: number | null
   before_residual_db?: number | null
   verified_residual_db?: number | null
 }
@@ -258,6 +440,11 @@ export interface BiquadFilter {
   frequency_hz: number
   gain_db: number
   q: number
+}
+
+export interface GraphicEqBand {
+  frequency_hz: number
+  gain_db: number
 }
 
 export interface CalibrationResult {
@@ -302,6 +489,7 @@ export interface EqBackendStatus {
   installed: boolean
   configured: boolean
   enabled: boolean
+  upmix_enabled: boolean
   selected_device_id: string | null
   selected_device_name: string | null
   device_apo_enabled: boolean | null
@@ -319,6 +507,7 @@ export interface SavedProfileSummary {
   device_type: string
   listening_mode: ListeningMode
   upmix_config: UpmixConfig | null
+  user_eq_enabled: boolean
   channel_count: number
   active: boolean
 }
@@ -334,6 +523,7 @@ export interface SavedProfile {
   device_type: string
   listening_mode: ListeningMode
   upmix_config: UpmixConfig | null
+  user_eq: GraphicEqBand[]
   channel_names: string[]
   correction: CalibrationResult
 }
@@ -344,6 +534,7 @@ export interface SaveProfileRequest {
   output_device_name: string
   device_type: string
   upmix_config: UpmixConfig | null
+  user_eq: GraphicEqBand[]
   mark_active: boolean
 }
 
@@ -379,15 +570,15 @@ export async function getPlatformCapabilities(): Promise<PlatformCapabilities> {
     platform: windows ? 'windows' : 'macos',
     display_name: windows ? 'Windows' : 'macOS',
     audio_backend: windows ? 'equalizer-apo' : 'core-audio-process-tap',
-    supports_system_eq_apply: windows,
-    supports_system_eq_toggle: windows,
-    supports_system_upmix: windows,
+    supports_system_eq_apply: true,
+    supports_system_eq_toggle: true,
+    supports_system_upmix: true,
     supports_device_selector: windows,
     supports_endpoint_metadata: windows,
     supports_embedded_local_pairing: false,
     supports_native_input_capture: false,
     supports_channel_verification: true,
-    supports_post_correction_verification: windows,
+    supports_post_correction_verification: true,
   }
 }
 
@@ -395,6 +586,7 @@ export async function getAuthStatus(): Promise<AuthStatus> {
   if (!isTauri()) {
     return {
       signed_in: false,
+      is_guest: false,
       user_id: null,
       email: null,
       display_name: null,
@@ -409,6 +601,14 @@ export async function getAuthStatus(): Promise<AuthStatus> {
   return invoke<AuthStatus>('get_auth_status')
 }
 
+export function getAuthCapabilities(): Promise<AuthCapabilities> {
+  return requireTauri<AuthCapabilities>('get_auth_capabilities')
+}
+
+export function getAuthClientConfig(): Promise<AuthClientConfig> {
+  return requireTauri<AuthClientConfig>('get_auth_client_config')
+}
+
 export function login(email: string, password: string): Promise<AuthStatus> {
   return requireTauri<AuthStatus>('login', { email, password })
 }
@@ -417,7 +617,21 @@ export function register(email: string, password: string): Promise<AuthStatus> {
   return requireTauri<AuthStatus>('register', { email, password })
 }
 
-export function startSocialLogin(provider: PaymentProvider): Promise<SocialLoginStart> {
+export function startGuestSession(): Promise<AuthStatus> {
+  return requireTauri<AuthStatus>('start_guest_session')
+}
+
+export function acceptPairedAuth(
+  accessToken: string,
+  licenseToken: string,
+): Promise<AuthStatus> {
+  return requireTauri<AuthStatus>('accept_paired_auth', {
+    accessToken,
+    licenseToken,
+  })
+}
+
+export function startSocialLogin(provider: SocialProvider): Promise<SocialLoginStart> {
   return requireTauri<SocialLoginStart>('start_social_login', { provider })
 }
 
@@ -539,6 +753,94 @@ export function getOutputDevices(): Promise<AudioOutputDevice[]> {
   return requireTauri<AudioOutputDevice[]>('get_output_devices')
 }
 
+export function getEncodedAudioCapabilities(
+  outputDeviceId: string | null,
+): Promise<EncodedAudioCapabilities> {
+  return requireTauri<EncodedAudioCapabilities>('get_encoded_audio_capabilities', {
+    outputDeviceId,
+  })
+}
+
+export function probeEncodedAudioEncoders(): Promise<FfmpegPrototypeAvailability> {
+  return requireTauri<FfmpegPrototypeAvailability>('probe_encoded_audio_encoders')
+}
+
+export function runEncodedAudioSelfTest(
+  codec: EncodedAudioCodec,
+): Promise<EncodedAudioSelfTestResult> {
+  return requireTauri<EncodedAudioSelfTestResult>('run_encoded_audio_self_test', {
+    codec,
+  })
+}
+
+export function armEncodedReceiverTest(
+  outputDeviceId: string,
+  codec: EncodedAudioCodec,
+): Promise<EncodedReceiverTestArm> {
+  return requireTauri<EncodedReceiverTestArm>('arm_encoded_receiver_test', {
+    outputDeviceId,
+    codec,
+  })
+}
+
+export function runEncodedReceiverTest(
+  token: string,
+  safetyConfirmed: boolean,
+): Promise<EncodedReceiverTestReport> {
+  return requireTauri<EncodedReceiverTestReport>('run_encoded_receiver_test', {
+    token,
+    safetyConfirmed,
+  })
+}
+
+export function recordEncodedReceiverObservation(
+  testId: string,
+  receiverLocked: boolean,
+  observedFormat: string | null,
+): Promise<EncodedReceiverObservation> {
+  return requireTauri<EncodedReceiverObservation>('record_encoded_receiver_observation', {
+    testId,
+    receiverLocked,
+    observedFormat,
+  })
+}
+
+export function getEncodedStreamingStatus(): Promise<EncodedStreamingStatus> {
+  return requireTauri<EncodedStreamingStatus>('get_encoded_streaming_status')
+}
+
+export function startPcmUpmix(
+  profileId: string | null,
+  outputDeviceId: string,
+  upmixConfig: UpmixConfig,
+): Promise<EqBackendStatus> {
+  return requireTauri<EqBackendStatus>('start_pcm_upmix', {
+    profileId,
+    outputDeviceId,
+    upmixConfig,
+  })
+}
+
+export function startEncodedStreaming(
+  profileId: string | null,
+  outputDeviceId: string,
+  codec: EncodedAudioCodec,
+  upmixConfig: UpmixConfig,
+  safetyConfirmed: boolean,
+): Promise<EncodedStreamingStatus> {
+  return requireTauri<EncodedStreamingStatus>('start_encoded_streaming', {
+    profileId,
+    outputDeviceId,
+    codec,
+    upmixConfig,
+    safetyConfirmed,
+  })
+}
+
+export function stopEncodedStreaming(): Promise<EncodedStreamingStatus> {
+  return requireTauri<EncodedStreamingStatus>('stop_encoded_streaming')
+}
+
 export function getInputDevices(): Promise<AudioInputDevice[]> {
   return requireTauri<AudioInputDevice[]>('get_input_devices')
 }
@@ -606,6 +908,25 @@ export function playMeasurementSweep(
   return requireTauri<void>('play_measurement_sweep', { channel, deviceId })
 }
 
+export function playVerificationSweep(
+  channel: number,
+  deviceId: string | null,
+): Promise<void> {
+  return requireTauri<void>('play_verification_sweep', { channel, deviceId })
+}
+
+export function playVerificationRoomScanSignal(
+  channel: number,
+  durationSeconds: number,
+  deviceId: string | null,
+): Promise<void> {
+  return requireTauri<void>('play_verification_room_scan_signal', {
+    channel,
+    durationSeconds,
+    deviceId,
+  })
+}
+
 export function submitMeasurementRecording(
   point: number,
   sampleRate: number,
@@ -646,11 +967,13 @@ export function applyCorrection(
   profileName: string,
   outputDeviceId: string | null,
   upmixConfig: UpmixConfig | null = null,
+  userEq: GraphicEqBand[] = [],
 ): Promise<void> {
   return requireTauri<void>('apply_correction', {
     profileName,
     outputDeviceId,
     upmixConfig,
+    userEq,
   })
 }
 

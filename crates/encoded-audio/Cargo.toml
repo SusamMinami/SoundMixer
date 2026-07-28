@@ -1,0 +1,11 @@
+[package]
+name = "encoded-audio"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+description = "Prototype AC-3/DTS Core encoding and IEC 61937 framing for SoundMixer"
+
+[dependencies]
+ringbuf = "0.4.8"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"

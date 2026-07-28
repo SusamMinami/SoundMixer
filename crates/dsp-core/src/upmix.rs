@@ -132,6 +132,11 @@ impl StereoUpmixer {
         self.config.fft_size - self.hop_size
     }
 
+    pub fn reserve_input_frames(&mut self, frames: usize) {
+        self.input_left.reserve(frames);
+        self.input_right.reserve(frames);
+    }
+
     pub fn process_interleaved(&mut self, input: &[f32]) -> Result<Vec<f32>, UpmixError> {
         let mut output = Vec::new();
         self.process_interleaved_into(input, &mut output)?;

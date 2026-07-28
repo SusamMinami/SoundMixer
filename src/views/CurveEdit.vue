@@ -145,6 +145,7 @@ import {
   resetFormalMeasurements,
   subwooferHardwareValidated,
   subwooferIntegration,
+  verificationResults,
   type TargetCurve,
 } from '../stores/tuning'
 
@@ -246,6 +247,7 @@ async function remeasureAfterHardwareAdjust() {
 async function next() {
   generating.value = true
   errorMessage.value = ''
+  verificationResults.value = []
   try {
     calibrationResult.value = await generateCorrection({
       target_curve: config.targetCurve,

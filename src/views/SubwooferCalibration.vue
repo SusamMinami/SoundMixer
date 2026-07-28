@@ -326,6 +326,7 @@ async function runCurrentTest() {
     await wait(850)
     await measurementPeer.stopMeasurement(captureId)
     activeCaptureId = null
+    setPhase('录音已结束 · 正在分析低音炮整合')
     if (!captured.length) throw new Error('没有收到手机 PCM，请检查实时波形')
     const measurement = await submitAuxiliaryMeasurementRecording(
       capturedSampleRate,

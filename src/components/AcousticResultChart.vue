@@ -4,7 +4,7 @@
       <div>
         <span class="eyebrow">声学分析</span>
         <h2>频率与时间域结果</h2>
-        <p>以实际测量和脉冲响应生成，校正后曲线为滤波器预测值。</p>
+        <p>{{ chartSubtitle }}</p>
       </div>
       <div class="chart-controls">
         <div class="tabs" role="tablist" aria-label="结果图类型">
@@ -27,6 +27,31 @@
             时间衰减
           </button>
         </div>
+        <div
+          v-if="activeView === 'response' && hasVerification"
+          class="tabs comparison-tabs"
+          role="tablist"
+          aria-label="频率响应数据来源"
+        >
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="responseMode === 'prediction'"
+            :class="{ active: responseMode === 'prediction' }"
+            @click="responseMode = 'prediction'"
+          >
+            设计预测
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="responseMode === 'verification'"
+            :class="{ active: responseMode === 'verification' }"
+            @click="responseMode = 'verification'"
+          >
+            真实复测
+          </button>
+        </div>
         <label v-if="activeView === 'response' && result.channel_results.length > 1">
           <span>查看声道</span>
           <select v-model="selectedChannelId">
@@ -35,6 +60,10 @@
               v-for="channel in result.channel_results"
               :key="channel.id"
               :value="channel.id"
+              :disabled="
+                responseMode === 'verification'
+                && !verificationResults.some((result) => result.id === channel.id)
+              "
             >
               {{ channel.label }}
             </option>
@@ -59,16 +88,19 @@
         :style="{ left: `${hoverLeft}%` }"
       >
         <strong>{{ formatFrequency(hoverData.frequency) }}</strong>
-        <span>测量 {{ formatDb(hoverData.measured) }}</span>
+        <span>{{ beforeSeriesLabel }} {{ formatDb(hoverData.before) }}</span>
         <span>目标 {{ formatDb(hoverData.target) }}</span>
-        <span>预测 {{ formatDb(hoverData.predicted) }}</span>
+        <span>{{ afterSeriesLabel }} {{ formatDb(hoverData.after) }}</span>
       </div>
     </div>
 
     <div v-if="activeView === 'response'" class="legend" aria-label="频率响应图例">
-      <span><i class="measured"></i>测量</span>
+      <span><i class="measured"></i>{{ beforeSeriesLabel }}</span>
       <span><i class="target"></i>目标</span>
-      <span><i class="predicted"></i>预测校正后</span>
+      <span>
+        <i :class="responseMode === 'verification' ? 'verified' : 'predicted'"></i>
+        {{ afterSeriesLabel }}
+      </span>
     </div>
     <div v-else class="legend" aria-label="时间衰减图例">
       <span><i class="early"></i>早期响应</span>
@@ -78,36 +110,45 @@
 
     <div class="analysis-metrics">
       <div>
-        <span>校正前 RMS 误差</span>
-        <strong>{{ beforeError.toFixed(1) }} dB</strong>
+        <span>{{ verificationMetricsActive ? '主位校正前误差' : '校正前 RMS 误差' }}</span>
+        <strong>{{ metricBeforeError.toFixed(1) }} dB</strong>
       </div>
       <div class="highlight">
-        <span>预测后 RMS 误差</span>
-        <strong>{{ afterError.toFixed(1) }} dB</strong>
+        <span>{{ verificationMetricsActive ? '主位实测后误差' : '预测后 RMS 误差' }}</span>
+        <strong>{{ metricAfterError.toFixed(1) }} dB</strong>
       </div>
       <div>
-        <span>预测改善</span>
-        <strong>{{ improvement.toFixed(1) }} dB</strong>
+        <span>{{ verificationMetricsActive ? '真实改善' : '预测改善' }}</span>
+        <strong>{{ formatSigned(metricImprovement) }} dB</strong>
       </div>
       <div>
-        <span>脉冲分析</span>
-        <strong>{{ waterfallSlices.length ? `${waterfallSlices.length} 层` : '无数据' }}</strong>
+        <span>{{ verificationMetricsActive ? '复测声道' : '脉冲分析' }}</span>
+        <strong>
+          {{
+            verificationMetricsActive
+              ? `${verificationRows.length} 个`
+              : waterfallSlices.length ? `${waterfallSlices.length} 层` : '无数据'
+          }}
+        </strong>
       </div>
     </div>
 
-    <p class="method-note">
-      瀑布图由主听音位保存的 0.5 秒脉冲响应计算，不是装饰动画；它用于观察不同频段随时间衰减的趋势。
-    </p>
+    <p class="method-note">{{ methodNote }}</p>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import type { CalibrationResult, MeasurementResult } from '../services/backend'
+import type {
+  CalibrationResult,
+  MeasurementResult,
+  VerificationChannelResult,
+} from '../services/backend'
 
 const props = defineProps<{
   result: CalibrationResult
   measurements: MeasurementResult[]
+  verificationResults: VerificationChannelResult[]
 }>()
 
 interface WaterfallSlice {
@@ -117,10 +158,12 @@ interface WaterfallSlice {
 
 const canvas = ref<HTMLCanvasElement | null>(null)
 const activeView = ref<'response' | 'waterfall'>('response')
+const responseMode = ref<'prediction' | 'verification'>('prediction')
 const selectedChannelId = ref('all')
 const hoverIndex = ref<number | null>(null)
 const waterfallFrequencies = ref<number[]>([])
 const waterfallSlices = ref<WaterfallSlice[]>([])
+const hasVerification = computed(() => props.verificationResults.length > 0)
 const selectedChannel = computed(() => props.result.channel_results.find(
   (channel) => channel.id === selectedChannelId.value,
 ))
@@ -153,27 +196,116 @@ const predictedValues = computed(() => {
   return sourcePredicted.value.map((value) => value - reference)
 })
 const targetValues = computed(() => sourceTarget.value)
-const beforeError = computed(() => rmsError(
+const predictedBeforeError = computed(() => rmsError(
   measuredValues.value,
   targetValues.value,
   props.result.frequencies_hz,
   errorMaximumHz.value,
 ))
-const afterError = computed(() => rmsError(
+const predictedAfterError = computed(() => rmsError(
   predictedValues.value,
   targetValues.value,
   props.result.frequencies_hz,
   errorMaximumHz.value,
 ))
-const improvement = computed(() => Math.max(0, beforeError.value - afterError.value))
+const verificationRows = computed(() => {
+  if (selectedChannelId.value !== 'all') {
+    return props.verificationResults.filter(
+      (result) => result.id === selectedChannelId.value,
+    )
+  }
+  const nonLfe = props.verificationResults.filter((result) => !result.is_lfe)
+  return nonLfe.length ? nonLfe : props.verificationResults
+})
+const verificationFrequencies = computed(() => (
+  verificationRows.value[0]?.frequencies_hz ?? props.result.frequencies_hz
+))
+const verifiedBeforeValues = computed(() => averageDbCurves(
+  verificationRows.value.map((result) => result.before_magnitude_db),
+))
+const verifiedAfterValues = computed(() => averageDbCurves(
+  verificationRows.value.map((result) => result.verified_magnitude_db),
+))
+const verifiedTargetValues = computed(() => averageDbCurves(
+  verificationRows.value.map((result) => result.target_magnitude_db),
+))
+const verifiedBeforeError = computed(() => average(
+  verificationRows.value.map((result) => result.before_error_db),
+))
+const verifiedAfterError = computed(() => average(
+  verificationRows.value.map((result) => result.verified_error_db),
+))
+const displayFrequencies = computed(() => (
+  responseMode.value === 'verification'
+    ? verificationFrequencies.value
+    : props.result.frequencies_hz
+))
+const displayBeforeValues = computed(() => (
+  responseMode.value === 'verification' ? verifiedBeforeValues.value : measuredValues.value
+))
+const displayTargetValues = computed(() => (
+  responseMode.value === 'verification' ? verifiedTargetValues.value : targetValues.value
+))
+const displayAfterValues = computed(() => (
+  responseMode.value === 'verification' ? verifiedAfterValues.value : predictedValues.value
+))
+const displayBeforeError = computed(() => (
+  responseMode.value === 'verification'
+    ? verifiedBeforeError.value
+    : predictedBeforeError.value
+))
+const displayAfterError = computed(() => (
+  responseMode.value === 'verification'
+    ? verifiedAfterError.value
+    : predictedAfterError.value
+))
+const verificationMetricsActive = computed(() => (
+  activeView.value === 'response'
+  && responseMode.value === 'verification'
+  && hasVerification.value
+))
+const metricBeforeError = computed(() => (
+  verificationMetricsActive.value ? verifiedBeforeError.value : predictedBeforeError.value
+))
+const metricAfterError = computed(() => (
+  verificationMetricsActive.value ? verifiedAfterError.value : predictedAfterError.value
+))
+const metricImprovement = computed(
+  () => metricBeforeError.value - metricAfterError.value,
+)
+const beforeSeriesLabel = computed(() => (
+  responseMode.value === 'verification' ? '主位校正前' : '五点平均测量'
+))
+const afterSeriesLabel = computed(() => (
+  responseMode.value === 'verification' ? '实际校正后' : '预测校正后'
+))
+const chartSubtitle = computed(() => (
+  verificationMetricsActive.value
+    ? '真实复测使用同一主听音位和目标曲线，不以预测结果代替实测。'
+    : '以实际测量和滤波器响应生成；校正后曲线在复测前仅为预测值。'
+))
+const methodNote = computed(() => {
+  if (activeView.value === 'waterfall') {
+    return '瀑布图由主听音位保存的 0.5 秒脉冲响应计算，不是装饰动画；它用于观察不同频段随时间衰减的趋势。'
+  }
+  if (responseMode.value === 'verification') {
+    return '真实复测的校正前与校正后曲线分别按各自 200–1,000 Hz 参考电平归一化，用于比较音色形状；左右绝对电平差请查看复测面板。'
+  }
+  return '设计预测来自五点平均与滤波器响应；它用于预览校正方向，最终结论以同位置真实复测为准。'
+})
 const hoverData = computed(() => {
   const index = hoverIndex.value
-  if (index === null) return null
+  if (
+    index === null
+    || !Number.isFinite(displayBeforeValues.value[index])
+    || !Number.isFinite(displayTargetValues.value[index])
+    || !Number.isFinite(displayAfterValues.value[index])
+  ) return null
   return {
-    frequency: props.result.frequencies_hz[index],
-    measured: measuredValues.value[index],
-    target: targetValues.value[index],
-    predicted: predictedValues.value[index],
+    frequency: displayFrequencies.value[index],
+    before: displayBeforeValues.value[index],
+    target: displayTargetValues.value[index],
+    after: displayAfterValues.value[index],
   }
 })
 const hoverLeft = computed(() => {
@@ -181,7 +313,7 @@ const hoverLeft = computed(() => {
   return 7 + frequencyRatio(hoverData.value.frequency) * 86
 })
 const chartDescription = computed(() => activeView.value === 'response'
-  ? `频率响应图。校正前 RMS 误差 ${beforeError.value.toFixed(1)} dB，预测校正后 ${afterError.value.toFixed(1)} dB。`
+  ? `频率响应图。${beforeSeriesLabel.value} RMS 误差 ${displayBeforeError.value.toFixed(1)} dB，${afterSeriesLabel.value} ${displayAfterError.value.toFixed(1)} dB。`
   : `时间衰减瀑布图，共 ${waterfallSlices.value.length} 个时间切片，显示 30 Hz 到 12 kHz。`
 )
 
@@ -229,27 +361,58 @@ function drawResponse() {
     context.fillText(formatFrequency(frequency), x, plot.bottom + 22)
   }
 
-  const predictedGradient = context.createLinearGradient(0, plot.top, 0, plot.bottom)
-  predictedGradient.addColorStop(0, 'rgba(45, 212, 255, .24)')
-  predictedGradient.addColorStop(1, 'rgba(45, 212, 255, 0)')
+  const afterColor = responseMode.value === 'verification' ? '#55e08a' : '#2dd4ff'
+  const afterGlow = responseMode.value === 'verification'
+    ? 'rgba(85, 224, 138, .66)'
+    : 'rgba(45, 212, 255, .72)'
+  const afterGradient = context.createLinearGradient(0, plot.top, 0, plot.bottom)
+  afterGradient.addColorStop(
+    0,
+    responseMode.value === 'verification'
+      ? 'rgba(85, 224, 138, .20)'
+      : 'rgba(45, 212, 255, .24)',
+  )
+  afterGradient.addColorStop(1, 'rgba(45, 212, 255, 0)')
   fillUnderLine(
     context,
-    props.result.frequencies_hz,
-    predictedValues.value,
+    displayFrequencies.value,
+    displayAfterValues.value,
     plot,
-    predictedGradient,
+    afterGradient,
   )
-  drawResponseLine(context, measuredValues.value, plot, '#ff9f43', 1.8)
-  drawResponseLine(context, targetValues.value, plot, '#e7edf1', 1.5, [7, 6])
+  drawResponseLine(
+    context,
+    displayFrequencies.value,
+    displayBeforeValues.value,
+    plot,
+    '#ff9f43',
+    1.8,
+  )
+  drawResponseLine(
+    context,
+    displayFrequencies.value,
+    displayTargetValues.value,
+    plot,
+    '#e7edf1',
+    1.5,
+    [7, 6],
+  )
   context.save()
-  context.shadowColor = 'rgba(45, 212, 255, .72)'
+  context.shadowColor = afterGlow
   context.shadowBlur = 13
-  drawResponseLine(context, predictedValues.value, plot, '#2dd4ff', 3)
+  drawResponseLine(
+    context,
+    displayFrequencies.value,
+    displayAfterValues.value,
+    plot,
+    afterColor,
+    3,
+  )
   context.restore()
 
   if (hoverIndex.value !== null) {
     const index = hoverIndex.value
-    const x = responseX(props.result.frequencies_hz[index], plot)
+    const x = responseX(displayFrequencies.value[index], plot)
     context.strokeStyle = 'rgba(255, 255, 255, .52)'
     context.setLineDash([3, 4])
     context.beginPath()
@@ -258,9 +421,9 @@ function drawResponse() {
     context.stroke()
     context.setLineDash([])
     for (const [value, color] of [
-      [measuredValues.value[index], '#ff9f43'],
-      [targetValues.value[index], '#e7edf1'],
-      [predictedValues.value[index], '#2dd4ff'],
+      [displayBeforeValues.value[index], '#ff9f43'],
+      [displayTargetValues.value[index], '#e7edf1'],
+      [displayAfterValues.value[index], afterColor],
     ] as Array<[number, string]>) {
       context.fillStyle = color
       context.beginPath()
@@ -385,6 +548,7 @@ function drawBackground(
 
 function drawResponseLine(
   context: CanvasRenderingContext2D,
+  frequencies: number[],
   values: number[],
   plot: { left: number; right: number; top: number; bottom: number },
   color: string,
@@ -395,7 +559,8 @@ function drawResponseLine(
   context.strokeStyle = color
   context.lineWidth = width
   context.setLineDash(dash)
-  props.result.frequencies_hz.forEach((frequency, index) => {
+  frequencies.forEach((frequency, index) => {
+    if (!Number.isFinite(values[index])) return
     const x = responseX(frequency, plot)
     const y = responseY(values[index], plot)
     if (index === 0) context.moveTo(x, y)
@@ -413,12 +578,18 @@ function fillUnderLine(
   fill: CanvasGradient,
 ) {
   context.beginPath()
+  let started = false
   frequencies.forEach((frequency, index) => {
+    if (!Number.isFinite(values[index])) return
     const x = responseX(frequency, plot)
     const y = responseY(values[index], plot)
-    if (index === 0) context.moveTo(x, y)
+    if (!started) {
+      context.moveTo(x, y)
+      started = true
+    }
     else context.lineTo(x, y)
   })
+  if (!started) return
   context.lineTo(plot.right, plot.bottom)
   context.lineTo(plot.left, plot.bottom)
   context.closePath()
@@ -500,7 +671,7 @@ function handlePointerMove(event: PointerEvent) {
   const frequency = 20 * (20_000 / 20) ** ratio
   let nearest = 0
   let distance = Number.POSITIVE_INFINITY
-  props.result.frequencies_hz.forEach((value, index) => {
+  displayFrequencies.value.forEach((value, index) => {
     const nextDistance = Math.abs(Math.log(value) - Math.log(frequency))
     if (nextDistance < distance) {
       nearest = index
@@ -551,6 +722,25 @@ function rmsError(
   )
 }
 
+function averageDbCurves(curves: number[][]): number[] {
+  const length = curves[0]?.length ?? 0
+  const usable = curves.filter((curve) => curve.length === length)
+  if (!length || !usable.length) return []
+  return Array.from({ length }, (_, index) => {
+    const linear = usable.reduce(
+      (sum, curve) => sum + 10 ** (curve[index] / 20),
+      0,
+    ) / usable.length
+    return 20 * Math.log10(Math.max(linear, 1e-12))
+  })
+}
+
+function average(values: number[]): number {
+  return values.length
+    ? values.reduce((sum, value) => sum + value, 0) / values.length
+    : 0
+}
+
 function responseX(
   frequency: number,
   plot: { left: number; right: number },
@@ -586,12 +776,17 @@ const formatFrequency = (frequency: number) => (
     : `${Math.round(frequency)}`
 )
 const formatDb = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(1)} dB`
+const formatSigned = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(1)}`
 
 watch(activeView, () => {
   hoverIndex.value = null
   nextTick(draw)
 })
 watch(selectedChannelId, () => {
+  hoverIndex.value = null
+  nextTick(drawResponse)
+})
+watch(responseMode, () => {
   hoverIndex.value = null
   nextTick(drawResponse)
 })
@@ -613,6 +808,23 @@ watch(
     if (activeView.value === 'waterfall') nextTick(draw)
   },
   { deep: true },
+)
+watch(
+  () => props.verificationResults.length,
+  (nextLength, previousLength) => {
+    if (previousLength === 0 && nextLength > 0) {
+      activeView.value = 'response'
+      responseMode.value = 'verification'
+    }
+    if (nextLength === 0) responseMode.value = 'prediction'
+    if (
+      selectedChannelId.value !== 'all'
+      && !props.verificationResults.some((result) => result.id === selectedChannelId.value)
+    ) {
+      selectedChannelId.value = 'all'
+    }
+    nextTick(draw)
+  },
 )
 
 onMounted(() => {
@@ -643,7 +855,9 @@ header p { margin: 0; color: #9eb8c5; font-size: 10px; line-height: 1.5; }
 .tabs { display: flex; padding: 3px; border: 1px solid #21465b; border-radius: 10px; background: #0a1926; }
 .tabs button { padding: 7px 10px; border: 0; border-radius: 7px; background: transparent; color: #8fb0bf; font-size: 10px; cursor: pointer; transition: background-color .2s ease, color .2s ease; }
 .tabs button.active { background: #14445b; color: #effcff; }
+.comparison-tabs button.active { background: #155b3d; color: #effff5; }
 .tabs button:focus-visible { outline: 2px solid #47d7ff; outline-offset: 2px; }
+.tabs button:disabled { color: #547181; cursor: not-allowed; opacity: .55; }
 .chart-controls label { display: flex; align-items: center; gap: 7px; color: #8fb0bf; font-size: 9px; }
 .chart-controls select { padding: 5px 7px; border: 1px solid #21465b; border-radius: 7px; background: #0a1926; color: #effcff; font-size: 9px; }
 .chart-stage { position: relative; margin: 0 12px; overflow: hidden; border: 1px solid #153448; border-radius: 13px; box-shadow: inset 0 0 40px rgba(0, 0, 0, .24); }
@@ -655,6 +869,7 @@ canvas { display: block; width: 100%; height: auto; background: #071521; cursor:
 .legend .measured { background: #ff9f43; }
 .legend .target { background: #e7edf1; }
 .legend .predicted { background: #2dd4ff; box-shadow: 0 0 8px rgba(45, 212, 255, .64); }
+.legend .verified { background: #55e08a; box-shadow: 0 0 8px rgba(85, 224, 138, .58); }
 .legend .early { background: #8cecff; }
 .legend .late { background: #2186a8; }
 .analysis-metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; border-top: 1px solid #17364a; border-bottom: 1px solid #17364a; background: #17364a; }

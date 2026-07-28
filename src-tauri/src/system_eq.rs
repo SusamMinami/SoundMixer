@@ -36,11 +36,19 @@ pub struct EqBackendStatus {
     pub installed: bool,
     pub configured: bool,
     pub enabled: bool,
+    pub upmix_enabled: bool,
     pub selected_device_id: Option<String>,
     pub selected_device_name: Option<String>,
     pub device_apo_enabled: Option<bool>,
     pub root_include_registered: bool,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct EqRealtimeDiagnostics {
+    pub callback_count: u64,
+    pub non_silent_callback_count: u64,
+    pub input_peak: f32,
 }
 
 #[async_trait]
@@ -49,6 +57,12 @@ pub trait SystemEqBackend: Send + Sync {
     async fn apply(&self, profile: &EqProfile) -> Result<(), String>;
     async fn set_enabled(&self, enabled: bool) -> Result<(), String>;
     async fn prepare_measurement(&self) -> Result<(), String>;
+    fn realtime_diagnostics(
+        &self,
+        _output_device_id: Option<&str>,
+    ) -> Option<EqRealtimeDiagnostics> {
+        None
+    }
 }
 
 pub fn create_system_eq_backend(
@@ -159,6 +173,10 @@ impl SystemEqBackend for EqualizerApoBackend {
                     && config_targets_device(content, output_device_id)
             })
             .unwrap_or(false);
+        let upmix_enabled = enabled
+            && managed_profile
+                .as_deref()
+                .is_some_and(|content| content.contains("VSTPlugin: Library"));
         let selected_device_id = output_device_id.map(str::to_string);
         let selected_device_name = output_device_id.and_then(output_device_name);
         let device_apo_enabled = output_device_id.and_then(equalizer_apo_enabled);
@@ -182,6 +200,7 @@ impl SystemEqBackend for EqualizerApoBackend {
             installed,
             configured,
             enabled,
+            upmix_enabled,
             selected_device_id,
             selected_device_name,
             device_apo_enabled,
@@ -502,6 +521,7 @@ impl SystemEqBackend for UnsupportedBackend {
             installed: false,
             configured: false,
             enabled: false,
+            upmix_enabled: false,
             selected_device_id: output_device_id.map(str::to_string),
             selected_device_name: None,
             device_apo_enabled: None,

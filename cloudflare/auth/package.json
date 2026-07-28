@@ -5,7 +5,9 @@
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && wrangler deploy --dry-run",
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "provision-owner": "node scripts/provision-owner.mjs",
+    "grant-pro": "node scripts/grant-pro.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260721.1",

@@ -1,16 +1,23 @@
-use crate::system_eq::{EqBackendStatus, EqProfile, SystemEqBackend};
+use crate::calibration::CalibrationResult;
+use crate::system_eq::{EqBackendStatus, EqProfile, EqRealtimeDiagnostics, SystemEqBackend};
 use async_trait::async_trait;
-use dsp_core::{BiquadFilter, FilterType, MixedPhaseFir};
+use dsp_core::{BiquadFilter, FilterType, MixedPhaseFir, StereoUpmixer, UpmixConfig};
+use encoded_audio_core::realtime::{PcmQueueWrite, RealtimePcmQueueWriter};
 use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
 use serde::Serialize;
+use std::collections::VecDeque;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 const ERROR_BUFFER_SIZE: usize = 512;
 const FIR_BLOCK_SIZE: usize = 256;
+const MAXIMUM_REALTIME_FRAMES: usize = 8192;
+const RENDERED_UPMIX_CHANNELS: usize = 6;
+const AUXILIARY_ACTIVITY_POWER: f64 = 1e-10;
+const CENTER_DOWNMIX: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
 type NativeProcessCallback = unsafe extern "C" fn(*mut c_void, *const f32, *mut f32, u32, u32);
 
@@ -35,6 +42,7 @@ unsafe extern "C" {
         device_name: *const c_char,
         processor_context: *mut c_void,
         callback: NativeProcessCallback,
+        replay_pcm_output: u32,
         error: *mut c_char,
         error_size: usize,
     ) -> *mut c_void;
@@ -66,9 +74,39 @@ struct MacProcessTapEngine {
     channels: usize,
 }
 
+#[allow(dead_code)]
+pub(crate) struct MacEncodedCaptureEngine {
+    handle: NonNull<c_void>,
+    processor: Box<EncodedCaptureProcessor>,
+    output_device_id: Option<String>,
+    output_device_name: String,
+    sample_rate: u32,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct EncodedCaptureDiagnostics {
+    pub callback_count: u64,
+    pub non_silent_callback_count: u64,
+    pub input_peak: f32,
+    pub queued_callbacks: u64,
+    pub dropped_callbacks: u64,
+    pub queued_frames: u64,
+    pub dropped_frames: u64,
+}
+
 unsafe impl Send for MacProcessTapEngine {}
+unsafe impl Send for MacEncodedCaptureEngine {}
 
 impl Drop for MacProcessTapEngine {
+    fn drop(&mut self) {
+        unsafe {
+            sm_process_tap_stop(self.handle.as_ptr());
+        }
+    }
+}
+
+impl Drop for MacEncodedCaptureEngine {
     fn drop(&mut self) {
         unsafe {
             sm_process_tap_stop(self.handle.as_ptr());
@@ -82,6 +120,7 @@ struct PersistedBackendState<'a> {
     output_device_name: &'a str,
     sample_rate: u32,
     channels: usize,
+    upmix_enabled: bool,
     enabled: bool,
 }
 
@@ -113,6 +152,7 @@ impl MacProcessTapBackend {
             output_device_name: &engine.output_device_name,
             sample_rate: engine.sample_rate,
             channels: engine.channels,
+            upmix_enabled: engine.processor.upmix.is_some(),
             enabled: engine.processor.enabled.load(Ordering::Acquire),
         };
         if let Ok(contents) = serde_json::to_vec_pretty(&state) {
@@ -123,6 +163,24 @@ impl MacProcessTapBackend {
 
 #[async_trait]
 impl SystemEqBackend for MacProcessTapBackend {
+    fn realtime_diagnostics(
+        &self,
+        output_device_id: Option<&str>,
+    ) -> Option<EqRealtimeDiagnostics> {
+        let state = self.lock_state();
+        let engine = state.engine.as_ref().filter(|engine| {
+            output_device_id.is_none() || engine.output_device_id.as_deref() == output_device_id
+        })?;
+        Some(EqRealtimeDiagnostics {
+            callback_count: unsafe { sm_process_tap_callback_count(engine.handle.as_ptr()) },
+            non_silent_callback_count: engine
+                .processor
+                .non_silent_callback_count
+                .load(Ordering::Relaxed),
+            input_peak: f32::from_bits(engine.processor.input_peak_bits.load(Ordering::Relaxed)),
+        })
+    }
+
     async fn status(&self, output_device_id: Option<&str>) -> EqBackendStatus {
         let available = unsafe { sm_process_tap_available() };
         let state = self.lock_state();
@@ -139,6 +197,9 @@ impl SystemEqBackend for MacProcessTapBackend {
         let input_peak = matching_engine
             .map(|engine| f32::from_bits(engine.processor.input_peak_bits.load(Ordering::Relaxed)))
             .unwrap_or(0.0);
+        let upmix_enabled = matching_engine
+            .map(|engine| engine.processor.upmix.is_some())
+            .unwrap_or(false);
         let debug_summary = matching_engine.and_then(process_tap_debug_summary);
         let probed = probe_device(output_device_id).ok();
         let selected_device_name = matching_engine
@@ -157,7 +218,11 @@ impl SystemEqBackend for MacProcessTapBackend {
             )
         } else if configured && callback_count > 0 {
             if enabled {
-                "Core Audio Process Tap 正在实时应用系统校正".to_string()
+                if upmix_enabled {
+                    "Core Audio Process Tap 正在实时应用系统校正与立体声上混".to_string()
+                } else {
+                    "Core Audio Process Tap 正在实时应用系统校正".to_string()
+                }
             } else {
                 "Core Audio Process Tap 正在运行，当前为响度匹配旁路".to_string()
             }
@@ -171,6 +236,7 @@ impl SystemEqBackend for MacProcessTapBackend {
             installed: available,
             configured,
             enabled,
+            upmix_enabled: enabled && upmix_enabled,
             selected_device_id: output_device_id.map(str::to_string),
             selected_device_name,
             device_apo_enabled: None,
@@ -183,9 +249,6 @@ impl SystemEqBackend for MacProcessTapBackend {
         if !unsafe { sm_process_tap_available() } {
             return Err("Core Audio Process Tap 需要 macOS 14.2 或更高版本".to_string());
         }
-        if profile.upmix_config.is_some() {
-            return Err("macOS Process Tap 暂不支持系统级立体声上混".to_string());
-        }
         let device = probe_device(profile.output_device_id.as_deref())?;
         let profile_channels = profile
             .peq_channels
@@ -194,6 +257,9 @@ impl SystemEqBackend for MacProcessTapBackend {
             .max(profile.delay_channels_ms.len());
         if profile_channels == 0 {
             return Err("校正方案没有可应用的声道".to_string());
+        }
+        if profile.upmix_config.is_some() && !matches!(profile_channels, 4 | 6) {
+            return Err("macOS 立体声上混需要四声道或六声道校正方案".to_string());
         }
         if profile_channels != device.channels {
             return Err(format!(
@@ -271,6 +337,7 @@ impl MacProcessTapEngine {
                     .map_or(std::ptr::null(), |name| name.as_ptr()),
                 processor_context,
                 process_audio_callback,
+                1,
                 error.as_mut_ptr(),
                 error.len(),
             )
@@ -284,6 +351,81 @@ impl MacProcessTapEngine {
             sample_rate: device.sample_rate,
             channels: device.channels,
         })
+    }
+}
+
+#[allow(dead_code)]
+impl MacEncodedCaptureEngine {
+    pub(crate) fn start(
+        profile: &EqProfile,
+        pcm_writer: RealtimePcmQueueWriter,
+    ) -> Result<Self, String> {
+        if !unsafe { sm_process_tap_available() } {
+            return Err("Core Audio Process Tap 需要 macOS 14.2 或更高版本".to_string());
+        }
+        let device = probe_device(profile.output_device_id.as_deref())?;
+        if device.sample_rate != 48_000 || device.channels != 2 {
+            return Err(format!(
+                "encoded capture 当前要求 48 kHz 双声道 PCM Tap，设备实际为 {} Hz / {} 声道",
+                device.sample_rate, device.channels
+            ));
+        }
+        let mut processor = Box::new(EncodedCaptureProcessor::new(
+            profile,
+            device.sample_rate,
+            pcm_writer,
+        )?);
+        let device_name = optional_c_string(profile.output_device_id.as_deref())?;
+        let mut error = [0_i8; ERROR_BUFFER_SIZE];
+        let processor_context = (&mut *processor as *mut EncodedCaptureProcessor).cast::<c_void>();
+        let handle = unsafe {
+            sm_process_tap_start(
+                device_name
+                    .as_ref()
+                    .map_or(std::ptr::null(), |name| name.as_ptr()),
+                processor_context,
+                encoded_capture_audio_callback,
+                0,
+                error.as_mut_ptr(),
+                error.len(),
+            )
+        };
+        let handle = NonNull::new(handle).ok_or_else(|| native_error(&error))?;
+        Ok(Self {
+            handle,
+            processor,
+            output_device_id: profile.output_device_id.clone(),
+            output_device_name: device.name,
+            sample_rate: device.sample_rate,
+        })
+    }
+
+    pub(crate) fn diagnostics(&self) -> EncodedCaptureDiagnostics {
+        EncodedCaptureDiagnostics {
+            callback_count: unsafe { sm_process_tap_callback_count(self.handle.as_ptr()) },
+            non_silent_callback_count: self
+                .processor
+                .dsp
+                .non_silent_callback_count
+                .load(Ordering::Relaxed),
+            input_peak: f32::from_bits(self.processor.dsp.input_peak_bits.load(Ordering::Relaxed)),
+            queued_callbacks: self.processor.queued_callbacks.load(Ordering::Relaxed),
+            dropped_callbacks: self.processor.dropped_callbacks.load(Ordering::Relaxed),
+            queued_frames: self.processor.queued_frames.load(Ordering::Relaxed),
+            dropped_frames: self.processor.dropped_frames.load(Ordering::Relaxed),
+        }
+    }
+
+    pub(crate) fn output_device_id(&self) -> Option<&str> {
+        self.output_device_id.as_deref()
+    }
+
+    pub(crate) fn output_device_name(&self) -> &str {
+        &self.output_device_name
+    }
+
+    pub(crate) fn sample_rate(&self) -> u32 {
+        self.sample_rate
     }
 }
 
@@ -395,11 +537,209 @@ unsafe extern "C" fn process_audio_callback(
     }
 }
 
+unsafe extern "C" fn encoded_capture_audio_callback(
+    context: *mut c_void,
+    input: *const f32,
+    output: *mut f32,
+    frames: u32,
+    channels: u32,
+) {
+    if context.is_null() || input.is_null() || output.is_null() {
+        return;
+    }
+    let sample_count = frames as usize * channels as usize;
+    let input = unsafe { std::slice::from_raw_parts(input, sample_count) };
+    let output = unsafe { std::slice::from_raw_parts_mut(output, sample_count) };
+    output.fill(0.0);
+    let processor = unsafe { &mut *context.cast::<EncodedCaptureProcessor>() };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        processor.process_stereo_interleaved(input, channels as usize);
+    }));
+}
+
+pub(crate) fn render_verification_channel(
+    correction: &CalibrationResult,
+    output_channel: usize,
+    samples: &[f32],
+    sample_rate: u32,
+) -> Result<Vec<f32>, String> {
+    if sample_rate == 0 || samples.is_empty() || samples.iter().any(|sample| !sample.is_finite()) {
+        return Err("校正后复测信号无效".to_string());
+    }
+    let selected_index = correction
+        .channel_results
+        .iter()
+        .position(|channel| channel.output_channel == output_channel)
+        .ok_or_else(|| format!("校正方案缺少第 {} 输出声道", output_channel + 1))?;
+    let channel_count = correction.channel_results.len();
+    if channel_count == 0 {
+        return Err("校正方案没有可复测的声道".to_string());
+    }
+    if !correction.preamp_db.is_finite() || !(-60.0..=0.0).contains(&correction.preamp_db) {
+        return Err("校正方案包含无效预衰减".to_string());
+    }
+
+    let maximum_fir_length = correction
+        .fir_channels
+        .iter()
+        .map(|fir| resample_fir_taps(fir, sample_rate).len())
+        .max()
+        .unwrap_or(0);
+    let maximum_delay = correction
+        .delay_channels_ms
+        .iter()
+        .copied()
+        .map(|delay| (delay.max(0.0) * sample_rate as f32 / 1000.0).round() as usize)
+        .max()
+        .unwrap_or(0);
+    let flush_samples = (sample_rate as f32 * 0.2).round() as usize
+        + maximum_fir_length
+        + maximum_delay
+        + usize::from(maximum_fir_length > 0) * FIR_BLOCK_SIZE;
+    let preamp_gain = 10.0_f32.powf(correction.preamp_db / 20.0);
+    let mut selected_output = Vec::new();
+    let mut maximum_peak = 0.0_f32;
+
+    for channel_index in 0..channel_count {
+        let filters = correction
+            .peq_channels
+            .get(channel_index)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let fir = correction.fir_channels.get(channel_index);
+        let delay_ms = correction
+            .delay_channels_ms
+            .get(channel_index)
+            .copied()
+            .unwrap_or(0.0);
+        let mut processor = ChannelProcessor::new(filters, fir, delay_ms, sample_rate)?;
+        let mut output = Vec::with_capacity(samples.len() + flush_samples);
+        for sample in samples.iter().copied().chain(vec![0.0; flush_samples]) {
+            let corrected = processor.process(sample * preamp_gain);
+            maximum_peak = maximum_peak.max(corrected.abs());
+            output.push(corrected);
+        }
+        if channel_index == selected_index {
+            selected_output = output;
+        }
+    }
+
+    if selected_output.is_empty() || maximum_peak <= 1e-8 {
+        return Err("校正后复测信号没有有效输出".to_string());
+    }
+    let maximum_gain = 10.0_f32.powf(12.0 / 20.0);
+    let safe_gain = (dsp_core::SAFE_MEASUREMENT_PEAK / maximum_peak).min(maximum_gain);
+    selected_output.iter_mut().for_each(|sample| {
+        *sample = (*sample * safe_gain).clamp(
+            -dsp_core::SAFE_MEASUREMENT_PEAK,
+            dsp_core::SAFE_MEASUREMENT_PEAK,
+        );
+    });
+    Ok(selected_output)
+}
+
+struct EncodedCaptureProcessor {
+    dsp: RealtimeProcessor,
+    pcm_writer: RealtimePcmQueueWriter,
+    expanded_input: Vec<f32>,
+    processed_output: Vec<f32>,
+    queued_callbacks: AtomicU64,
+    dropped_callbacks: AtomicU64,
+    queued_frames: AtomicU64,
+    dropped_frames: AtomicU64,
+}
+
+impl EncodedCaptureProcessor {
+    fn new(
+        profile: &EqProfile,
+        sample_rate: u32,
+        pcm_writer: RealtimePcmQueueWriter,
+    ) -> Result<Self, String> {
+        let profile_channels = profile
+            .peq_channels
+            .len()
+            .max(profile.fir_channels.len())
+            .max(profile.delay_channels_ms.len());
+        if profile_channels != RENDERED_UPMIX_CHANNELS {
+            return Err("encoded capture 校正方案必须包含六个逻辑声道".to_string());
+        }
+        if profile.upmix_config.is_none() {
+            return Err("encoded capture 需要明确的 2.0 -> 5.1 上混配置".to_string());
+        }
+        if sample_rate != 48_000 {
+            return Err("AC-3/DTS encoded capture 当前固定为 48 kHz".to_string());
+        }
+        Ok(Self {
+            dsp: RealtimeProcessor::new(profile, sample_rate, RENDERED_UPMIX_CHANNELS)?,
+            pcm_writer,
+            expanded_input: vec![0.0; MAXIMUM_REALTIME_FRAMES * RENDERED_UPMIX_CHANNELS],
+            processed_output: vec![0.0; MAXIMUM_REALTIME_FRAMES * RENDERED_UPMIX_CHANNELS],
+            queued_callbacks: AtomicU64::new(0),
+            dropped_callbacks: AtomicU64::new(0),
+            queued_frames: AtomicU64::new(0),
+            dropped_frames: AtomicU64::new(0),
+        })
+    }
+
+    #[allow(clippy::manual_is_multiple_of)] // Keep the Rust 1.80 MSRV.
+    fn process_stereo_interleaved(&mut self, input: &[f32], input_channels: usize) {
+        if input_channels != 2 || input.is_empty() || input.len() % input_channels != 0 {
+            self.dropped_callbacks.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        let frames = input.len() / input_channels;
+        if frames > MAXIMUM_REALTIME_FRAMES {
+            self.dropped_callbacks.fetch_add(1, Ordering::Relaxed);
+            self.dropped_frames
+                .fetch_add(frames as u64, Ordering::Relaxed);
+            return;
+        }
+        let sample_count = frames * RENDERED_UPMIX_CHANNELS;
+        let expanded = &mut self.expanded_input[..sample_count];
+        for (stereo, surround) in input
+            .chunks_exact(input_channels)
+            .zip(expanded.chunks_exact_mut(RENDERED_UPMIX_CHANNELS))
+        {
+            surround.copy_from_slice(&[
+                finite_or_zero(stereo[0]),
+                finite_or_zero(stereo[1]),
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            ]);
+        }
+        let processed = &mut self.processed_output[..sample_count];
+        self.dsp
+            .process_interleaved(expanded, processed, RENDERED_UPMIX_CHANNELS);
+        match self.pcm_writer.push_interleaved_f32(processed) {
+            PcmQueueWrite::Queued { frames } => {
+                self.queued_callbacks.fetch_add(1, Ordering::Relaxed);
+                self.queued_frames
+                    .fetch_add(frames as u64, Ordering::Relaxed);
+            }
+            PcmQueueWrite::DroppedFull { frames } | PcmQueueWrite::RejectedStopped { frames } => {
+                self.dropped_callbacks.fetch_add(1, Ordering::Relaxed);
+                self.dropped_frames
+                    .fetch_add(frames as u64, Ordering::Relaxed);
+            }
+            PcmQueueWrite::InvalidLayout => {
+                self.dropped_callbacks.fetch_add(1, Ordering::Relaxed);
+                self.dropped_frames
+                    .fetch_add(frames as u64, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
 struct RealtimeProcessor {
     enabled: AtomicBool,
     input_peak_bits: AtomicU32,
+    non_silent_callback_count: AtomicU64,
     preamp_gain: f32,
     channels: Vec<ChannelProcessor>,
+    upmix: Option<RealtimeUpmixRouter>,
+    routed_scratch: Vec<f32>,
 }
 
 impl RealtimeProcessor {
@@ -429,39 +769,205 @@ impl RealtimeProcessor {
                 .unwrap_or(0.0);
             channels.push(ChannelProcessor::new(filters, fir, delay_ms, sample_rate)?);
         }
+        let upmix = profile
+            .upmix_config
+            .map(|mut config| {
+                config.sample_rate = sample_rate;
+                RealtimeUpmixRouter::new(config, channel_count)
+            })
+            .transpose()?;
         Ok(Self {
             enabled: AtomicBool::new(true),
             input_peak_bits: AtomicU32::new(0.0_f32.to_bits()),
+            non_silent_callback_count: AtomicU64::new(0),
             preamp_gain: 10.0_f32.powf(profile.preamp_db / 20.0),
             channels,
+            upmix,
+            routed_scratch: vec![0.0; MAXIMUM_REALTIME_FRAMES * channel_count],
         })
     }
 
     fn process_interleaved(&mut self, input: &[f32], output: &mut [f32], channel_count: usize) {
-        if channel_count != self.channels.len() || input.len() != output.len() {
+        if channel_count != self.channels.len()
+            || input.len() != output.len()
+            || input.len() > self.routed_scratch.len()
+        {
             output.copy_from_slice(input);
             return;
         }
         let enabled = self.enabled.load(Ordering::Acquire);
         let mut input_peak = 0.0_f32;
-        for (input_frame, output_frame) in input
+        for sample in input.iter().copied().filter(|sample| sample.is_finite()) {
+            input_peak = input_peak.max(sample.abs());
+        }
+        let routed = &mut self.routed_scratch[..input.len()];
+        let routed_ok = if let Some(upmix) = self.upmix.as_mut() {
+            upmix.process_interleaved(input, routed)
+        } else {
+            routed.copy_from_slice(input);
+            true
+        };
+        if !routed_ok {
+            routed.copy_from_slice(input);
+        }
+        for ((input_frame, routed_frame), output_frame) in input
             .chunks_exact(channel_count)
+            .zip(routed.chunks_exact(channel_count))
             .zip(output.chunks_exact_mut(channel_count))
         {
             for channel in 0..channel_count {
-                let sample = if input_frame[channel].is_finite() {
-                    input_peak = input_peak.max(input_frame[channel].abs());
+                let dry = if input_frame[channel].is_finite() {
                     input_frame[channel] * self.preamp_gain
                 } else {
                     0.0
                 };
-                let corrected = self.channels[channel].process(sample);
-                output_frame[channel] = if enabled { corrected } else { sample }.clamp(-1.0, 1.0);
+                let wet = if routed_frame[channel].is_finite() {
+                    routed_frame[channel] * self.preamp_gain
+                } else {
+                    0.0
+                };
+                let corrected = self.channels[channel].process(wet);
+                output_frame[channel] = if enabled { corrected } else { dry }.clamp(-1.0, 1.0);
             }
         }
         self.input_peak_bits
             .fetch_max(input_peak.to_bits(), Ordering::Relaxed);
+        if input_peak > 1e-6 {
+            self.non_silent_callback_count
+                .fetch_add(1, Ordering::Relaxed);
+        }
     }
+}
+
+struct RealtimeUpmixRouter {
+    upmixer: StereoUpmixer,
+    channel_count: usize,
+    sample_rate: usize,
+    upmix_queue: VecDeque<f32>,
+    bypass_queue: VecDeque<f32>,
+    multichannel_hold_frames: usize,
+    stereo_scratch: Vec<f32>,
+    rendered_scratch: Vec<f32>,
+}
+
+impl RealtimeUpmixRouter {
+    fn new(config: UpmixConfig, channel_count: usize) -> Result<Self, String> {
+        if !matches!(channel_count, 4 | 6) {
+            return Err("macOS 立体声上混只支持 4.0 或 5.1 输出".to_string());
+        }
+        validate_upmix_config(config)?;
+        let latency_frames = config.fft_size;
+        let queue_capacity = (latency_frames + MAXIMUM_REALTIME_FRAMES * 2) * channel_count;
+        let mut upmixer = StereoUpmixer::new(config).map_err(|error| error.to_string())?;
+        upmixer.reserve_input_frames(MAXIMUM_REALTIME_FRAMES + config.fft_size);
+        let mut upmix_queue = VecDeque::with_capacity(queue_capacity);
+        let mut bypass_queue = VecDeque::with_capacity(queue_capacity);
+        upmix_queue.resize(latency_frames * channel_count, 0.0);
+        bypass_queue.resize(latency_frames * channel_count, 0.0);
+        Ok(Self {
+            upmixer,
+            channel_count,
+            sample_rate: config.sample_rate as usize,
+            upmix_queue,
+            bypass_queue,
+            multichannel_hold_frames: 0,
+            stereo_scratch: Vec::with_capacity(MAXIMUM_REALTIME_FRAMES * 2),
+            rendered_scratch: Vec::with_capacity(
+                (MAXIMUM_REALTIME_FRAMES + config.fft_size) * RENDERED_UPMIX_CHANNELS,
+            ),
+        })
+    }
+
+    // Rust 1.80 does not provide usize::is_multiple_of.
+    #[allow(clippy::manual_is_multiple_of)]
+    fn process_interleaved(&mut self, input: &[f32], output: &mut [f32]) -> bool {
+        if input.len() != output.len() || input.len() % self.channel_count != 0 {
+            return false;
+        }
+        let frames = input.len() / self.channel_count;
+        let auxiliary_power = input
+            .chunks_exact(self.channel_count)
+            .flat_map(|frame| frame[2..].iter().copied())
+            .filter(|sample| sample.is_finite())
+            .map(|sample| (sample as f64).powi(2))
+            .sum::<f64>()
+            / (frames * (self.channel_count - 2)).max(1) as f64;
+        if auxiliary_power > AUXILIARY_ACTIVITY_POWER {
+            self.multichannel_hold_frames = self.sample_rate * 2;
+        } else {
+            self.multichannel_hold_frames = self.multichannel_hold_frames.saturating_sub(frames);
+        }
+
+        self.stereo_scratch.clear();
+        for frame in input.chunks_exact(self.channel_count) {
+            self.stereo_scratch
+                .extend([finite_or_zero(frame[0]), finite_or_zero(frame[1])]);
+            self.bypass_queue
+                .extend(frame.iter().copied().map(finite_or_zero));
+        }
+        self.rendered_scratch.clear();
+        if self
+            .upmixer
+            .process_interleaved_into(&self.stereo_scratch, &mut self.rendered_scratch)
+            .is_err()
+        {
+            return false;
+        }
+        self.queue_rendered();
+
+        let bypass = self.multichannel_hold_frames > 0;
+        for sample in output {
+            let dry = self.bypass_queue.pop_front().unwrap_or(0.0);
+            let wet = self.upmix_queue.pop_front().unwrap_or(0.0);
+            *sample = if bypass { dry } else { wet };
+        }
+        true
+    }
+
+    fn queue_rendered(&mut self) {
+        if self.channel_count == 4 {
+            for frame in self.rendered_scratch.chunks_exact(RENDERED_UPMIX_CHANNELS) {
+                self.upmix_queue.extend([
+                    frame[0] + CENTER_DOWNMIX * frame[2],
+                    frame[1] + CENTER_DOWNMIX * frame[2],
+                    frame[4],
+                    frame[5],
+                ]);
+            }
+        } else {
+            self.upmix_queue.extend(&self.rendered_scratch);
+        }
+    }
+}
+
+fn finite_or_zero(sample: f32) -> f32 {
+    if sample.is_finite() {
+        sample
+    } else {
+        0.0
+    }
+}
+
+fn validate_upmix_config(config: UpmixConfig) -> Result<(), String> {
+    if config.sample_rate == 0
+        || !config.center_gain_db.is_finite()
+        || !(-9.0..=0.0).contains(&config.center_gain_db)
+        || !config.surround_gain_db.is_finite()
+        || !(-12.0..=-1.0).contains(&config.surround_gain_db)
+        || !config.center_focus.is_finite()
+        || !(0.0..=1.0).contains(&config.center_focus)
+        || !config.ambience.is_finite()
+        || !(0.0..=1.0).contains(&config.ambience)
+        || !config.lfe_gain_db.is_finite()
+        || !(-24.0..=0.0).contains(&config.lfe_gain_db)
+        || !config.lfe_cutoff_hz.is_finite()
+        || !(20.0..=200.0).contains(&config.lfe_cutoff_hz)
+        || !config.output_gain_db.is_finite()
+        || !(-24.0..=0.0).contains(&config.output_gain_db)
+    {
+        return Err("macOS 上混参数超出安全范围".to_string());
+    }
+    Ok(())
 }
 
 struct ChannelProcessor {
@@ -738,7 +1244,50 @@ fn resample_fir_taps(fir: &MixedPhaseFir, target_sample_rate: u32) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use encoded_audio_core::realtime::{spawn_realtime_encoder, RealtimeEncoderConfig};
+    use encoded_audio_core::{
+        validate_iec61937_burst, EncodeError, EncodedAudioCodec, EncodedFrameInfo,
+        EncoderPcmFormat, SurroundEncoder, ENCODED_CHANNELS,
+    };
+    use std::thread;
+    use std::time::{Duration, Instant};
 
+    struct TestAc3Encoder;
+
+    impl SurroundEncoder for TestAc3Encoder {
+        fn codec(&self) -> EncodedAudioCodec {
+            EncodedAudioCodec::Ac3
+        }
+
+        fn input_format(&self) -> EncoderPcmFormat {
+            EncoderPcmFormat::default()
+        }
+
+        fn frame_samples(&self) -> usize {
+            EncodedAudioCodec::Ac3.frame_samples()
+        }
+
+        fn encode(
+            &mut self,
+            pcm: &[i32],
+            encoded: &mut Vec<u8>,
+        ) -> Result<EncodedFrameInfo, EncodeError> {
+            assert_eq!(
+                pcm.len(),
+                EncodedAudioCodec::Ac3.frame_samples() * ENCODED_CHANNELS
+            );
+            encoded.clear();
+            encoded.resize(2_560, 0);
+            encoded[0..2].copy_from_slice(&[0x0b, 0x77]);
+            encoded[4] = 36;
+            encoded[5] = 8 << 3;
+            Ok(EncodedFrameInfo {
+                frame_count: 1,
+                frame_sizes: vec![encoded.len()],
+                samples_per_frame: EncodedAudioCodec::Ac3.frame_samples(),
+            })
+        }
+    }
     #[test]
     fn partitioned_convolver_reproduces_fir_after_one_block_latency_bits_ut() {
         let taps = [0.5_f32, 0.25, -0.125];
@@ -772,6 +1321,225 @@ mod tests {
         let expected = 10.0_f32.powf(-6.0 / 20.0);
         assert!((output[0] - expected).abs() < 1e-6);
         assert!((output[1] + expected).abs() < 1e-6);
+    }
+
+    fn upmix_profile(channel_count: usize, fft_size: usize) -> EqProfile {
+        let upmix = UpmixConfig {
+            fft_size,
+            output_gain_db: -6.0,
+            ..UpmixConfig::default()
+        };
+        EqProfile {
+            name: "macOS upmix".to_string(),
+            output_device_id: None,
+            preamp_db: 0.0,
+            peq_channels: vec![Vec::new(); channel_count],
+            fir_channels: Vec::new(),
+            channel_names: (1..=channel_count).map(|index| index.to_string()).collect(),
+            delay_channels_ms: vec![0.0; channel_count],
+            upmix_config: Some(upmix),
+        }
+    }
+
+    #[test]
+    fn encoded_capture_routes_stereo_dsp_into_encoder_thread_bits_ut() {
+        let codec = EncodedAudioCodec::Ac3;
+        let config = RealtimeEncoderConfig {
+            pcm_capacity_frames: codec.frame_samples() * 8,
+            burst_capacity: 8,
+            idle_poll_micros: 100,
+        };
+        let (writer, mut reader, worker) =
+            spawn_realtime_encoder(Box::new(TestAc3Encoder), config).unwrap();
+        let mut processor =
+            EncodedCaptureProcessor::new(&upmix_profile(ENCODED_CHANNELS, 256), 48_000, writer)
+                .unwrap();
+
+        let callback_frames = 512;
+        for callback in 0..8 {
+            let mut stereo = vec![0.0_f32; callback_frames * 2];
+            for (offset, frame) in stereo.chunks_exact_mut(2).enumerate() {
+                let sample_index = callback * callback_frames + offset;
+                let sample =
+                    (std::f32::consts::TAU * 440.0 * sample_index as f32 / 48_000.0).sin() * 0.2;
+                frame.copy_from_slice(&[sample, sample]);
+            }
+            processor.process_stereo_interleaved(&stereo, 2);
+        }
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while worker.diagnostics().encoded_frames < 2 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(worker.diagnostics().encoded_frames >= 2);
+        assert_eq!(processor.queued_callbacks.load(Ordering::Relaxed), 8);
+        assert_eq!(processor.dropped_callbacks.load(Ordering::Relaxed), 0);
+
+        let mut carrier = vec![0_u8; codec.frame_samples() * 4];
+        let report = reader.fill_carrier(&mut carrier).unwrap();
+        assert_eq!(report.audio_bytes, carrier.len());
+        assert_eq!(report.pause_bytes, 0);
+        validate_iec61937_burst(codec, &carrier).unwrap();
+        worker.stop();
+    }
+
+    fn channel_rms(samples: &[f32], channel_count: usize, channel: usize, skip: usize) -> f32 {
+        let (power, count) = samples
+            .chunks_exact(channel_count)
+            .skip(skip)
+            .map(|frame| frame[channel])
+            .fold((0.0_f32, 0_usize), |(power, count), sample| {
+                (power + sample * sample, count + 1)
+            });
+        (power / count.max(1) as f32).sqrt()
+    }
+
+    #[test]
+    fn macos_realtime_upmix_routes_centered_stereo_to_center_bits_ut() {
+        let channel_count = 6;
+        let frames = 4_096;
+        let mut input = vec![0.0_f32; frames * channel_count];
+        for (index, frame) in input.chunks_exact_mut(channel_count).enumerate() {
+            let sample = (std::f32::consts::TAU * 440.0 * index as f32 / 48_000.0).sin() * 0.2;
+            frame[0] = sample;
+            frame[1] = sample;
+        }
+        let mut processor =
+            RealtimeProcessor::new(&upmix_profile(channel_count, 256), 48_000, channel_count)
+                .unwrap();
+        let mut output = vec![0.0; input.len()];
+        processor.process_interleaved(&input, &mut output, channel_count);
+
+        let center = channel_rms(&output, channel_count, 2, 512);
+        let surround = channel_rms(&output, channel_count, 4, 512).max(channel_rms(
+            &output,
+            channel_count,
+            5,
+            512,
+        ));
+        assert!(center > 0.005, "center RMS {center}");
+        assert!(
+            center > surround * 10.0,
+            "center {center}, surround {surround}"
+        );
+    }
+
+    #[test]
+    fn macos_realtime_upmix_routes_antiphase_stereo_to_quad_surround_bits_ut() {
+        let channel_count = 4;
+        let frames = 4_096;
+        let mut input = vec![0.0_f32; frames * channel_count];
+        for (index, frame) in input.chunks_exact_mut(channel_count).enumerate() {
+            let sample = (std::f32::consts::TAU * 440.0 * index as f32 / 48_000.0).sin() * 0.2;
+            frame[0] = sample;
+            frame[1] = -sample;
+        }
+        let mut processor =
+            RealtimeProcessor::new(&upmix_profile(channel_count, 256), 48_000, channel_count)
+                .unwrap();
+        let mut output = vec![0.0; input.len()];
+        processor.process_interleaved(&input, &mut output, channel_count);
+
+        let surround = channel_rms(&output, channel_count, 2, 512).max(channel_rms(
+            &output,
+            channel_count,
+            3,
+            512,
+        ));
+        assert!(surround > 0.005, "quad surround RMS {surround}");
+    }
+
+    #[test]
+    fn macos_realtime_upmix_bypasses_existing_multichannel_content_bits_ut() {
+        let channel_count = 6;
+        let frames = 1_024;
+        let mut input = vec![0.0_f32; frames * channel_count];
+        for frame in input.chunks_exact_mut(channel_count) {
+            frame.copy_from_slice(&[0.1, -0.1, 0.2, 0.05, 0.15, -0.15]);
+        }
+        let mut processor =
+            RealtimeProcessor::new(&upmix_profile(channel_count, 256), 48_000, channel_count)
+                .unwrap();
+        let mut output = vec![0.0; input.len()];
+        processor.process_interleaved(&input, &mut output, channel_count);
+
+        assert!(output[..256 * channel_count]
+            .iter()
+            .all(|sample| sample.abs() < 1e-7));
+        let delayed = &output[300 * channel_count..301 * channel_count];
+        for (actual, expected) in delayed.iter().zip([0.1, -0.1, 0.2, 0.05, 0.15, -0.15]) {
+            assert!((actual - expected).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn verification_renderer_applies_selected_channel_peq_bits_ut() {
+        use crate::calibration::{ChannelCalibrationResult, ListeningMode};
+
+        let sample_rate = 48_000;
+        let samples = (0..sample_rate)
+            .map(|index| {
+                let time = index as f32 / sample_rate as f32;
+                0.03 * (std::f32::consts::TAU * 1_000.0 * time).sin()
+                    + 0.03 * (std::f32::consts::TAU * 4_000.0 * time).sin()
+            })
+            .collect::<Vec<_>>();
+        let filters = vec![BiquadFilter {
+            filter_type: FilterType::Peak,
+            frequency_hz: 1_000.0,
+            gain_db: 6.0,
+            q: 1.2,
+        }];
+        let channel_result = ChannelCalibrationResult {
+            id: "front-left".to_string(),
+            label: "左前置音箱".to_string(),
+            output_channel: 0,
+            is_lfe: false,
+            measured_magnitude_db: vec![0.0; 2],
+            target_magnitude_db: vec![0.0; 2],
+            predicted_magnitude_db: vec![0.0; 2],
+            residual_db: None,
+        };
+        let correction = CalibrationResult {
+            session_id: "test".to_string(),
+            listening_mode: ListeningMode::FixedPosition,
+            frequencies_hz: vec![1_000.0, 4_000.0],
+            measured_magnitude_db: vec![0.0; 2],
+            target_magnitude_db: vec![0.0; 2],
+            predicted_magnitude_db: vec![0.0; 2],
+            channel_results: vec![channel_result],
+            peq_channels: vec![filters.clone()],
+            preamp_db: -6.0,
+            fir_channels: Vec::new(),
+            noise_profile: None,
+            delay_channels_ms: vec![0.0],
+            distance_compensation: None,
+        };
+
+        let rendered = render_verification_channel(&correction, 0, &samples, sample_rate).unwrap();
+        let component = |frequency: f32| {
+            let values = &rendered[4_800..43_200];
+            let (sin_sum, cos_sum) = values.iter().enumerate().fold(
+                (0.0, 0.0),
+                |(sin_sum, cos_sum), (index, sample)| {
+                    let phase = std::f32::consts::TAU * frequency * (index + 4_800) as f32
+                        / sample_rate as f32;
+                    (
+                        sin_sum + sample * phase.sin(),
+                        cos_sum + sample * phase.cos(),
+                    )
+                },
+            );
+            (sin_sum * sin_sum + cos_sum * cos_sum).sqrt()
+        };
+        let actual_difference_db = 20.0 * (component(1_000.0) / component(4_000.0)).log10();
+        let expected_response =
+            dsp_core::peq_magnitude_response_db(&filters, &[1_000.0, 4_000.0], sample_rate);
+        let expected_difference_db = expected_response[0] - expected_response[1];
+        let peak = rendered.iter().copied().map(f32::abs).fold(0.0, f32::max);
+
+        assert!((actual_difference_db - expected_difference_db).abs() < 0.2);
+        assert!(peak <= dsp_core::SAFE_MEASUREMENT_PEAK + 1e-6);
+        assert!(rendered.len() > samples.len());
     }
 
     #[test]

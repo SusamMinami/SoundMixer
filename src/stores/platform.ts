@@ -10,15 +10,15 @@ export const platformCapabilities = reactive<PlatformCapabilities>({
   platform: browserIsWindows ? 'windows' : 'macos',
   display_name: browserIsWindows ? 'Windows' : 'macOS',
   audio_backend: browserIsWindows ? 'equalizer-apo' : 'core-audio-process-tap',
-  supports_system_eq_apply: browserIsWindows,
-  supports_system_eq_toggle: browserIsWindows,
-  supports_system_upmix: browserIsWindows,
+  supports_system_eq_apply: true,
+  supports_system_eq_toggle: true,
+  supports_system_upmix: true,
   supports_device_selector: browserIsWindows,
   supports_endpoint_metadata: browserIsWindows,
   supports_embedded_local_pairing: false,
   supports_native_input_capture: false,
   supports_channel_verification: true,
-  supports_post_correction_verification: browserIsWindows,
+  supports_post_correction_verification: true,
 })
 
 export async function refreshPlatformCapabilities(): Promise<void> {

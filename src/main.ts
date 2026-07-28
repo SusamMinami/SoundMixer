@@ -1,6 +1,7 @@
 import { createApp } from 'vue'
 import { createRouter, createWebHashHistory } from 'vue-router'
 import App from './App.vue'
+import { installButtonFeedback } from './services/buttonFeedback'
 import { refreshAuthStatus } from './stores/account'
 import { refreshPlatformCapabilities } from './stores/platform'
 import { restoreMeasurementSession } from './stores/tuning'
@@ -28,18 +29,6 @@ const router = createRouter({
   routes,
 })
 
-router.beforeEach(async (to) => {
-  if (to.meta.public) return true
-  const status = await refreshAuthStatus()
-  if (!status.signed_in) {
-    return {
-      path: '/login',
-      query: { redirect: to.fullPath },
-    }
-  }
-  return true
-})
-
 async function bootstrap() {
   try {
     await refreshPlatformCapabilities()
@@ -53,6 +42,7 @@ async function bootstrap() {
     console.error('Unable to restore measurement session', error)
   }
   createApp(App).use(router).mount('#app')
+  installButtonFeedback()
 }
 
 void bootstrap()

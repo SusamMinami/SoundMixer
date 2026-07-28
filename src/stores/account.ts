@@ -6,6 +6,7 @@ import {
 
 const defaultStatus: AuthStatus = {
   signed_in: false,
+  is_guest: false,
   user_id: null,
   email: null,
   display_name: null,
@@ -22,6 +23,10 @@ export const authLoaded = ref(false)
 let loading: Promise<AuthStatus> | null = null
 
 export const isSignedIn = computed(() => authStatus.value.signed_in)
+export const isGuest = computed(() => authStatus.value.is_guest)
+export const hasMeasurementAccess = computed(
+  () => authStatus.value.signed_in || authStatus.value.is_guest,
+)
 export const isPro = computed(() => authStatus.value.is_pro)
 
 export async function refreshAuthStatus(force = false): Promise<AuthStatus> {
@@ -46,7 +51,7 @@ export function setAuthStatus(status: AuthStatus): void {
 export function clearAuthStatus(): void {
   authStatus.value = {
     ...defaultStatus,
-    message: '请登录后开始校准',
+    message: '可登录账户，或连接手机后选择游客继续',
   }
   authLoaded.value = true
 }
