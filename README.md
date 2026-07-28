@@ -158,12 +158,18 @@ TUNING_EXPERT_MOBILE_URL='https://mobile.samluo.top' \
 当前本机产物：
 
 ```text
-src-tauri/target/debug/bundle/macos/调音专家.app
+src-tauri/target/debug/bundle/dmg/调音专家_0.2.0_aarch64.dmg
 src-tauri/target/release/bundle/macos/调音专家.app
 src-tauri/target/release/bundle/macos/调音专家_0.1.0_aarch64-test.zip
 ```
 
-release 基线已写入 Cloudflare 授权地址、许可证公钥和手机页面地址，但仍为 ad-hoc 签名，未做 Developer ID 签名与公证。
+合并 `origin/main@3777aea` 后的最新 debug DMG 已写入 `api.samluo.top`、`mobile.samluo.top`、许可证公钥和音频输入 entitlement，并通过 ad-hoc 深度签名校验。SHA-256：
+
+```text
+62efc5bff3b638a991c15398464d373ea8f8568d6650f1912f54f6ec4478687d
+```
+
+该包尚未做 Developer ID 签名与公证，只用于当前实机测试。
 
 直接运行最新本地测试包：
 

@@ -223,9 +223,9 @@ npx wrangler secret put QQ_LOGIN_APP_KEY
 当前测试 Worker 的回调地址必须分别登记为：
 
 ```text
-https://tuning-expert-auth.soundmixer-lab.workers.dev/v1/auth/social/callback/wechat
-https://tuning-expert-auth.soundmixer-lab.workers.dev/v1/auth/social/callback/alipay
-https://tuning-expert-auth.soundmixer-lab.workers.dev/v1/auth/social/callback/qq
+https://api.samluo.top/v1/auth/social/callback/wechat
+https://api.samluo.top/v1/auth/social/callback/alipay
+https://api.samluo.top/v1/auth/social/callback/qq
 ```
 
 微信必须使用已审核的“网站应用”并开通 `snsapi_login`，不能使用小程序 AppID、公众号 AppID 或支付 AppID 替代。支付宝必须为应用开通 PC 网页会员授权 `auth_user`，Worker 中的登录私钥必须与支付宝开放平台登记的应用公钥配对。QQ 必须创建网站应用，登记完整的 `/v1/auth/social/callback/qq` 回调 URL；未上线应用通常只允许开发者或协作者账号登录。
@@ -296,7 +296,7 @@ macOS 本地可生成一个不带 `TUNING_EXPERT_DEV_AUTH` 绕过、但预置测
 scripts/build-macos-authenticated.sh
 ```
 
-该脚本默认使用 `https://tuning-expert-auth.soundmixer-lab.workers.dev` 和 `.tooling/license-keys/license-public.base64url`。必须确认远端 Worker 的 `LICENSE_PRIVATE_KEY_PKCS8` 与该公钥配对，否则桌面会拒绝服务端许可证。GitHub Release 工作流统一使用 `TUNING_EXPERT_API_URL`；旧的 `TUNING_EXPERT_AUTH_URL` 仅作为 Secrets 迁移兼容来源。
+该脚本默认使用 `https://api.samluo.top` 和 `.tooling/license-keys/license-public.base64url`。必须确认远端 Worker 的 `LICENSE_PRIVATE_KEY_PKCS8` 与该公钥配对，否则桌面会拒绝服务端许可证。GitHub Release 工作流统一使用 `TUNING_EXPERT_API_URL`。
 
 ## 9. 部署前必须完成
 

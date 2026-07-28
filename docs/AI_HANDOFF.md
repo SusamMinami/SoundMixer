@@ -1,10 +1,12 @@
 # AI Handoff：调音专家
 
-> 最后更新：2026-07-28
+> 最后更新：2026-07-29
 >
 > 当前平台：Windows APO 与 macOS Core Audio Process Tap 共享同一测量、校正和真实复测流程
 >
-> 状态：`0.2.0` 已接入游客浏览、手机邮箱登录同步、人工会员开通审计、平台能力表、自动声道核对、内置 LAN HTTPS、固定/全屋测量、距离补偿、2/4/6 声道校正、真实校正后复测、测量恢复/原始 WAV/失败声道重测、命名方案库、Windows VST2 与 macOS Process Tap 4.0/5.1 上混；真实手机、公开购买页、HDMI 多声道、长时间/热插拔和正式签名发布仍待人工验收
+> 状态：`0.2.0` 已接入 `samluo.top` 自有域名、游客/邮箱账户与人工会员、完整测量/校正/真实复测、命名方案、Windows VST2、macOS Process Tap PCM 上混，以及可从首页一键启动的 AC-3/DTS Core IEC 61937 实时上混原型；真实 30 分钟源码流、热插拔/睡眠、精确声道映射、授权生产编码器和正式 Developer ID 发布仍待验收
+
+> Git 整合基线：`origin/main@3777aea`（自有域名与 Windows 流程）；账户、校正和实时环绕上混功能提交已 rebase 到该基线之后。
 
 ## 0. 商业模式与授权
 
@@ -265,8 +267,10 @@ tuning_expert_upmix_40.dll（4×4）
 - bundle 与 Mach-O 最低系统版本均已锁定为 macOS 14.2。
 - 本地 ad-hoc 深度签名校验通过；Developer ID 签名与公证尚未配置。
 - debug 实测 `.app` 已嵌入真实手机 Worker URL；release 基线已嵌入授权 Worker、公钥和手机 Worker，且确认不含 debug 授权。
-- release `.app` 已生成保留签名的 ZIP；DMG 因当前 IDE 沙箱禁止访问 `/dev/disk*` 未生成。
-- Vue 构建、Python DSP 5 项、Rust DSP 6 项和 macOS Tauri 后端 10 项测试通过。
+- 合并远端自有域名配置后已生成 ad-hoc 深度签名 debug DMG：
+  `src-tauri/target/debug/bundle/dmg/调音专家_0.2.0_aarch64.dmg`，
+  SHA-256 `62efc5bff3b638a991c15398464d373ea8f8568d6650f1912f54f6ec4478687d`；bundle 深度签名和音频输入 entitlement 校验通过，尚未 Developer ID 签名或公证。
+- 合并后 Vue 构建、`dsp-core` 16 项、`encoded-audio` 17 项、macOS Tauri 47 项和严格 Clippy 通过；2 项真实 HDMI live 测试保持 ignored，必须低音量人工执行。
 - 手机扫码本地 HTTPS 页面已可用；真实音响的环境声、音量、摆位、10 次立体声及 30 次 5.1 测量仍需人工执行验收。
 - macOS 系统 EQ 已启用 Process Tap 能力表和应用/A-B 按钮；首次应用需要用户授予麦克风及系统音频录制权限。
 - Tauri Updater 已启用强制签名校验、启动静默检查、手动检查、下载进度和重启；正式 GitHub Release 仍需 Developer ID、公证及 Actions Secrets。
@@ -419,7 +423,7 @@ open_apo_device_selector
 
 ```text
 Python DSP              5 passed
-Rust dsp-core           15 passed
+Rust dsp-core           16 passed
 Rust encoded-audio      17 passed
 Rust VST2 host smoke    passed (4x4/6x6 center, ambience, native bypass)
 Tauri backend macOS     47 passed, 2 ignored live tests
@@ -440,6 +444,7 @@ Mobile Web syntax       passed
 NSIS 0.2.0 build        generated, mobile page + 4x4/6x6 VST2 included
 Local WebRTC signaling  DataChannel connected
 Browser 3D/result UI     2.1/5.1 + five-point/response/waterfall passed
+macOS debug DMG          generated, deep ad-hoc signature verified
 ```
 
 2026-07-25 中频保护实测审计：
@@ -492,7 +497,7 @@ Windows SDK NuGet 内容位于忽略目录 `.tooling/windows-sdk`。不要再放
 - 命名方案库已保存校正结果和设备绑定，测量原始 PCM 已按会话归档；仍缺算法版本迁移和 endpoint 插拔后自动切换方案。
 - Windows 4×4/6×6 VST2 与 macOS Process Tap 4.0/5.1 上混、原生多声道自动旁路和固定延迟队列已实现；仍需真实 HDMI/USB 验收 Spotify、浏览器、格式切换、声道顺序、CPU 占用和驱动异常恢复。
 - AC-3/DTS Phase 0B 已在 `LG TV SSCR2 -> 功放` 链路实测：AC-3 640 kbps 与 DTS Core 1411.2 kbps 均完成 60 秒独占 HDMI 输出，功放能稳定解码并产生不同方向的声音；每次停止后 PCM physical format 与 hog mode 都成功恢复。稳定签名应用下的 3 秒 Process Tap + HDMI hog mode 共存 smoke 已通过，外部 PCM 在独占阶段保持非静音捕获，最大 callback 停顿 208 ms。实时原型默认继续复用 Process Tap；精确 `FL/FR/C/LFE/SL/SR` 映射、直连 AVR、30 分钟运行及崩溃/热插拔/睡眠恢复仍未测试。DTS 1509.75 kbps 已通过本机 FFmpeg 编码和 IEC 61937 封装验证，但未实机播放。商业实现仍需要 Dolby 与 Xperi/DTS 书面授权。
-- AC-3/DTS Phase 1 工程链已贯通：`FfmpegPersistentEncoder` 在单次会话内保持一个 AC-3/DTS 进程，以独立 PCM submit 和 stdout 帧解析避免交叉背压；32 帧测试实测 AC-3 约保留 3 帧、DTS 约保留 8 帧内部 pipeline。统一 `EncodedStreamingController` 按真实 ring 水位预填充 AC-3 2 burst / DTS 6 burst，8 秒超时后才允许切换 HDMI；每 20 ms 监控 PCM 丢帧、编码器、provider 与 pause bytes，连续欠载超过 100 ms 自动停止 IOProc、恢复 PCM/hog、停止 capture/encoder 并进入 `Faulted`。首页控制台已接入显式 profile 启动、能力探测、安全确认、预填充和故障反馈；单元测试覆盖真实常驻编码预填充与 99/101 ms 欠载边界。尚缺 30 分钟硬件流、热插拔/睡眠/崩溃验收和获得授权的生产编码器；当前 FFmpeg/DCA 仍是 experimental/GPL 工程原型，不得随闭源商业包分发。
+- AC-3/DTS Phase 1 工程链已贯通：`FfmpegPersistentEncoder` 在单次会话内保持一个 AC-3/DTS 进程，以独立 PCM submit 和 stdout 帧解析避免交叉背压；32 帧测试实测 AC-3 约保留 3 帧、DTS 约保留 8 帧内部 pipeline。统一 `EncodedStreamingController` 按真实 ring 水位预填充 AC-3 2 burst / DTS 6 burst，8 秒超时后才允许切换 HDMI；每 20 ms 监控 PCM 丢帧、编码器、provider 与 pause bytes，连续欠载超过 100 ms 自动停止 IOProc、恢复 PCM/hog、停止 capture/encoder 并进入 `Faulted`。首页控制台已接入可选校正 profile、能力探测、安全确认、预填充和故障反馈；无方案时使用中性 5.1 上混 profile。单元测试覆盖真实常驻编码预填充与 99/101 ms 欠载边界。尚缺完整 controller 的真实连续硬件流、热插拔/睡眠/崩溃验收和获得授权的生产编码器；当前 FFmpeg/DCA 仍是 experimental/GPL 工程原型，不得随闭源商业包分发。
 - 校正后真实验证测量已实现；true peak 仍未实现。
 - USB 输入设备枚举和校准文件导入已完成；CPAL 实时输入流、USB 波形/采集编排、可独立寻址的 USB/多声道 2.1 低音炮校正和正式 ESS 反卷积的采样率漂移校正未完成。普通模拟 2.1 已通过手动切换电源/相位的三次整合测量覆盖。
 - 2.1 固定听音位路由和两轮硬件验证已完成；全屋模式仍需要区域低频平均方案。
@@ -542,19 +547,18 @@ pub trait SystemEqBackend: Send + Sync {
 
 ## 9. 下一步建议顺序
 
-1. 为五点校正增加跨位置一致性、深窄零点和低相干频段保护，避免把房间抵消当成可提升的音箱缺陷；为全屋 2.1 设计区域低频平均。
-2. 用真实手机完成环境声、音量校准、左右摆位和两轮低音炮验证，记录阈值是否适合不同手机。
-3. 手机重新配对当前 debug 包，用新的复测专用播放命令验证低延迟 PEQ；必须同时记录全频、100–300 Hz、300 Hz–2 kHz 和左右参考电平，再验证 FIR。
-4. 以真实 4.0/5.1 输出设备确认 CPAL 声道顺序、LFE bass management、独立距离补偿和 20/30 次测量，再把多声道流程标记为实测稳定。
-5. 配置 GitHub Actions 的 Updater、Developer ID、公证和生产服务 Secrets，发布首个带 `latest.json` 的 draft 并做升级测试。
-6. 在当前签名 Mac 包中完成手动 A/B、长时间播放、设备断开恢复和校正后真实复测验收。
-7. 配置微信/支付宝沙箱与生产商户资料，补齐支付回调和风控。
+1. 安装当前 debug DMG，将功放音量调低，首页选择 `LG TV SSCR2` 和“纯上混”，先启动 AC-3 短测。播放浏览器或音乐应用的立体声，确认 controller 进入 `Streaming`、功放持续解码、停止后 PCM/hog 恢复；不要从测量向导启动，该向导仍要求离散 4/6 声道 PCM。
+2. 用同一流程测试 DTS Core，记录功放格式、是否失锁、停止恢复、主观方向变化和 `output_pause_bytes`；若失败先回退 AC-3，不要提高音量反复尝试。
+3. AC-3/DTS 短测通过后分别执行 30 分钟 CPU、欠载、A/V 延迟、停止恢复测试，再测试热插拔和睡眠。当前完整 controller/UI 尚未完成这轮实机验收。
+4. 手机重新配对当前 debug 包，用新的复测专用播放命令验证低延迟 PEQ；必须同时记录全频、100–300 Hz、300 Hz–2 kHz 和左右参考电平，再验证 FIR。
+5. 为五点校正增加跨位置一致性、深窄零点和低相干频段保护，并为全屋 2.1 设计区域低频平均。
+6. 用真实手机完成环境声、音量校准、左右摆位和两轮低音炮验证，记录阈值是否适合不同手机。
+7. 以真实 4.0/5.1 PCM 输出设备确认声道顺序、LFE bass management、独立距离补偿和 20/30 次测量；源码 HDMI 上混不能替代逐声道测量。
 8. 从中国大陆移动、联通、电信网络验证 `mobile.samluo.top` /
    `api.samluo.top`，记录 DNS、TLS 和首屏耗时。
-9. 在临时 APO 配置验证通过后，再允许应用到 Windows 用户真实 endpoint。
-10. 在真实 4.0/5.1 endpoint 分别验证 Windows VST2 与 macOS Process Tap：Spotify/浏览器立体声、原生多声道自动旁路、2048 样本缓冲、参数重载和 CPU 占用。
+9. 配置 GitHub Actions 的 Updater、Developer ID、公证和生产服务 Secrets，发布首个带 `latest.json` 的 draft 并做升级测试。
+10. 在临时 APO 配置验证通过后，再允许应用到 Windows 用户真实 endpoint，并验证 Windows VST2 的 Spotify/浏览器立体声、原生多声道旁路、参数重载和 CPU 占用。
 11. 为 profile store 增加算法版本迁移和 endpoint 插拔监听，并补齐 Flutter 平台工程。
-12. 从首页使用低音量确认启动实时源码上混，分别执行 AC-3/DTS 30 分钟欠载、CPU、A/V 延迟、停止恢复、热插拔和睡眠测试。
 
 ## 10. 不要回退的决策
 

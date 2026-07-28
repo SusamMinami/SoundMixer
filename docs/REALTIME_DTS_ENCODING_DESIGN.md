@@ -1,6 +1,6 @@
 # 实时 AC-3 / DTS Core 编码与 HDMI 码流输出设计
 
-> 状态：Phase 0B 电视 HDMI 链路与 Process Tap 共存 smoke 实测通过；Phase 1 工程链已贯通统一 controller、真实 burst 预填充、欠载恢复和常驻 FFmpeg 编码原型，尚待实时硬件验收与授权生产编码器
+> 状态：Phase 0B 电视 HDMI 链路与 Process Tap 共存 smoke 实测通过；Phase 1 已贯通统一 controller、真实 burst 预填充、欠载恢复、常驻 FFmpeg 编码器和首页一键启停，尚待完整实时 controller 的硬件长稳验收与授权生产编码器
 >
 > 目标平台：先验证 macOS 14.2+，再评估 Windows
 >
@@ -15,6 +15,8 @@
 3. 以独占数字格式把数据突发交给 HDMI、eARC 或 S/PDIF，而不是交给普通 Float32 PCM 混音器。
 
 第 1、2 项已用本机 FFmpeg `ac3` / `dca`、常驻编码进程和独立 Rust IEC 61937 packer 完成非商用实时原型。第 3 项已在 `Mac mini -> LG TV SSCR2 -> 功放` 链路完成短时独占输出和 Process Tap 共存验证；完整实时 controller 已实现，但尚未执行真实 30 分钟连续流验收。
+
+当前测试入口位于首页右栏。`LG TV SSCR2` 已只读确认当前为 48 kHz 双声道 PCM，同时公开 48 kHz `cac3`，客户端会将其识别为 AC-3 与 DTS Core 的 IEC 61937 候选。房间校正不是启动前提：无方案时使用中性 5.1 上混，选择方案时才叠加 PEQ/FIR、Delay 和用户 EQ。测量向导仍要求逐声道可寻址的 4/6 声道 PCM，不能用源码透传替代测量。
 
 生产版本不应直接内置当前 FFmpeg 原型，除非同时完成：
 
