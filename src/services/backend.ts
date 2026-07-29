@@ -89,6 +89,7 @@ export interface MeasurementSessionInfo {
   sweep_duration_seconds: number
   channels: MeasurementChannel[]
   listening_mode: ListeningMode
+  measurement_points: MeasurementPoint[]
   raw_directory: string
 }
 
@@ -167,6 +168,13 @@ export interface MeasurementChannel {
   output_channel: number
   apo_channel: string
   is_lfe: boolean
+}
+
+export interface MeasurementPoint {
+  id: string
+  label: string
+  offset_cm: [number, number, number]
+  weight: number
 }
 
 export interface NoiseProfileSummary {
@@ -472,6 +480,7 @@ export interface CalibrationResult {
     pre_delay_ms: number
   }>
   noise_profile: NoiseProfileSummary | null
+  level_trim_channels_db: number[]
   delay_channels_ms: number[]
   distance_compensation: DistanceCompensationResult | null
 }

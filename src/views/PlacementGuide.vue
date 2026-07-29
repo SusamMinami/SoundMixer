@@ -52,6 +52,10 @@
             <strong>200 Hz–4 kHz</strong>
             <span>判断频段</span>
           </div>
+          <div>
+            <strong>{{ formatSoftwareTrim(placementResult.softwareTrimDb) }}</strong>
+            <span>软件配平建议</span>
+          </div>
         </div>
 
         <ul v-if="placementResult" class="recommendations">
@@ -123,6 +127,7 @@ interface PlacementResult {
   passed: boolean
   levelDifferenceDb: number
   shapeDifferenceDb: number
+  softwareTrimDb: [number, number]
   messages: string[]
 }
 
@@ -286,6 +291,7 @@ function compareChannels(
     return (leftNormalized - rightNormalized) ** 2
   })))
   const messages: string[] = []
+  const softwareTrimDb: [number, number] = [0, 0]
 
   if (Math.abs(levelDifferenceDb) > 3) {
     const louder = levelDifferenceDb > 0 ? '左' : '右'
@@ -298,10 +304,22 @@ function compareChannels(
   if (!messages.length) {
     messages.push('左右平均电平差不超过 3 dB，频响形状差处于当前测试阈值内。')
   }
+  if (Math.abs(levelDifferenceDb) >= 0.5) {
+    const attenuation = Math.min(Math.abs(levelDifferenceDb), 6)
+    const louderIndex = levelDifferenceDb > 0 ? 0 : 1
+    const louder = louderIndex === 0 ? '左' : '右'
+    softwareTrimDb[louderIndex] = -attenuation
+    messages.push(
+      `生成正式校正时会仅衰减较响的${louder}声道约 ${attenuation.toFixed(1)} dB，不提升较弱声道；最终值以主听音位正式测量为准。`,
+    )
+  } else {
+    messages.push('左右差低于 0.5 dB，不写入软件电平配平。')
+  }
   return {
     passed: Math.abs(levelDifferenceDb) <= 3 && shapeDifferenceDb <= 5.5,
     levelDifferenceDb,
     shapeDifferenceDb,
+    softwareTrimDb,
     messages,
   }
 }
@@ -309,6 +327,13 @@ function compareChannels(
 const average = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length
 const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
 const formatSignedDb = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(1)} dB`
+const formatSoftwareTrim = ([left, right]: [number, number]) => (
+  left < -0.05
+    ? `左 ${left.toFixed(1)} dB`
+    : right < -0.05
+      ? `右 ${right.toFixed(1)} dB`
+      : '无需配平'
+)
 const next = () => router.push('/distance')
 const back = () => router.push(routeBeforePlacement(config.deviceType))
 
@@ -401,7 +426,7 @@ p { margin: 0; color: #6e6e73; line-height: 1.5; }
 .placement-model { margin-top: 16px; }
 .test-progress { display: flex; align-items: center; gap: 10px; margin: 16px 0; color: #0066cc; font-size: 13px; }
 .progress-line { width: 34px; height: 3px; border-radius: 3px; background: #0066cc; }
-.metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 17px 0; }
+.metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 17px 0; }
 .metrics div { padding: 12px; border-radius: 11px; background: rgba(255,255,255,.8); }
 .metrics strong, .metrics span { display: block; }
 .metrics strong { color: #1d1d1f; font-size: 15px; font-variant-numeric: tabular-nums; }

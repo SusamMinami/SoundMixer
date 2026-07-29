@@ -751,7 +751,7 @@ h2 { margin: 4px 0 0; color: #282443; font-size: 18px; }
   0%, 100% { opacity: .35; transform: scale(.8); }
   50% { opacity: 1; transform: scale(1.25); }
 }
-@media (max-width: 900px) {
+@media (max-width: 640px) {
   .configuration-grid { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) {

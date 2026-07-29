@@ -73,7 +73,7 @@ export const config = reactive<TuningConfig>({
   eqBands: 32,
   targetCurve: 'harman',
   customCurve: GRAPHIC_EQ_FREQUENCIES.map(() => 0),
-  measurementPoints: 5,
+  measurementPoints: 7,
   useMixedPhase: true,
   bassAdjust: 0,
   trebleAdjust: 0,
@@ -248,7 +248,8 @@ export function rebuildMeasurementSummaries(): void {
 
   const points: MeasurementResult[] = []
   const channelCount = session.channels.length
-  for (let pointIndex = 0; pointIndex < 5; pointIndex++) {
+  const pointCount = session.measurement_points.length || config.measurementPoints
+  for (let pointIndex = 0; pointIndex < pointCount; pointIndex++) {
     const entries = session.channels.map((channel, channelIndex) => {
       const key = pointIndex * channelCount + channelIndex + 1
       return {

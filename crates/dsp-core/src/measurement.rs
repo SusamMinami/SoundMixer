@@ -557,7 +557,7 @@ mod tests {
     }
 
     #[test]
-    fn default_sweep_uses_same_safe_peak_as_level_noise_bits_ut() {
+    fn default_sweep_and_spatial_pink_noise_share_safe_peak_bits_ut() {
         let sweep = generate_log_sweep(SweepConfig::default()).unwrap();
         let pink = generate_pink_noise(48_000, 3.0).unwrap();
         let sweep_peak = sweep.iter().copied().map(f32::abs).fold(0.0, f32::max);

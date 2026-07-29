@@ -25,8 +25,8 @@ use auth::{
 use calibration::{
     analyze_subwoofer_integration as analyze_subwoofer_response, estimate_subwoofer_crossover,
     CalibrationRequest, CalibrationResult, CalibrationSession, ChannelLayout,
-    DistanceCompensationResult, ListeningMode, MeasurementChannel, NoiseProfileSummary,
-    SubwooferIntegrationResult, VerificationChannelResult,
+    DistanceCompensationResult, ListeningMode, MeasurementChannel, MeasurementPoint,
+    NoiseProfileSummary, SubwooferIntegrationResult, VerificationChannelResult,
 };
 use encoded_audio::{
     probe_encoded_audio_capabilities, EncodedAudioCapabilities, EncodedReceiverObservation,
@@ -98,6 +98,7 @@ struct MeasurementSessionInfo {
     sweep_duration_seconds: f32,
     channels: Vec<MeasurementChannel>,
     listening_mode: ListeningMode,
+    measurement_points: Vec<MeasurementPoint>,
     raw_directory: String,
 }
 
@@ -139,6 +140,7 @@ fn measurement_session_info(
         sweep_duration_seconds: session.sweep.duration_seconds,
         channels: session.channels.clone(),
         listening_mode: session.listening_mode,
+        measurement_points: session.measurement_points.clone(),
         raw_directory: store.session_directory_path(&session.id)?,
     })
 }
@@ -1043,6 +1045,7 @@ fn eq_profile(
         peq_channels,
         fir_channels: correction.fir_channels.clone(),
         channel_names,
+        level_trim_channels_db: correction.level_trim_channels_db.clone(),
         delay_channels_ms: correction.delay_channels_ms.clone(),
         upmix_config,
     })
@@ -1061,6 +1064,7 @@ fn neutral_upmix_profile(
         peq_channels: vec![Vec::new(); channel_count],
         fir_channels: Vec::new(),
         channel_names: default_channel_names(channel_count),
+        level_trim_channels_db: vec![0.0; channel_count],
         delay_channels_ms: vec![0.0; channel_count],
         upmix_config: Some(upmix_config),
     }
@@ -1723,6 +1727,7 @@ fn run_macos_process_tap_smoke(state: Arc<AppState>, report_path: PathBuf) {
                     peq_channels: vec![Vec::new(); channels],
                     fir_channels: Vec::new(),
                     channel_names: (1..=channels).map(|index| index.to_string()).collect(),
+                    level_trim_channels_db: vec![0.0; channels],
                     delay_channels_ms: vec![0.0; channels],
                     upmix_config: None,
                 })
@@ -1770,6 +1775,7 @@ fn run_macos_tap_hog_coexistence_smoke(app: AppHandle, state: Arc<AppState>, rep
                     peq_channels: vec![Vec::new(); 2],
                     fir_channels: Vec::new(),
                     channel_names: vec!["L".to_string(), "R".to_string()],
+                    level_trim_channels_db: vec![0.0; 2],
                     delay_channels_ms: vec![0.0; 2],
                     upmix_config: None,
                 })
@@ -2076,6 +2082,7 @@ mod application_tests {
             preamp_db: -3.0,
             fir_channels: Vec::new(),
             noise_profile: None,
+            level_trim_channels_db: vec![0.0, 0.0],
             delay_channels_ms: vec![0.0, 0.0],
             distance_compensation: None,
         }

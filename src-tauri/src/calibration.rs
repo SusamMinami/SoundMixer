@@ -47,6 +47,14 @@ pub struct MeasurementChannel {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MeasurementPoint {
+    pub id: String,
+    pub label: String,
+    pub offset_cm: [i32; 3],
+    pub weight: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NoiseProfileSummary {
     pub sample_rate: u32,
     pub duration_seconds: f32,
@@ -139,6 +147,8 @@ pub struct CalibrationResult {
     pub fir_channels: Vec<MixedPhaseFir>,
     pub noise_profile: Option<NoiseProfileSummary>,
     #[serde(default)]
+    pub level_trim_channels_db: Vec<f32>,
+    #[serde(default)]
     pub delay_channels_ms: Vec<f32>,
     #[serde(default)]
     pub distance_compensation: Option<DistanceCompensationResult>,
@@ -149,6 +159,7 @@ pub struct CalibrationSession {
     pub sweep: SweepConfig,
     pub channels: Vec<MeasurementChannel>,
     pub listening_mode: ListeningMode,
+    pub measurement_points: Vec<MeasurementPoint>,
     pub measurements: BTreeMap<u32, MeasurementResult>,
     ambient_noise: Option<Vec<f32>>,
     noise_profile: Option<NoiseProfileSummary>,
@@ -163,6 +174,8 @@ pub struct CalibrationSessionState {
     pub sweep: SweepConfig,
     pub channels: Vec<MeasurementChannel>,
     pub listening_mode: ListeningMode,
+    #[serde(default = "legacy_measurement_points")]
+    pub measurement_points: Vec<MeasurementPoint>,
     pub ambient_noise: Option<Vec<f32>>,
     pub noise_profile: Option<NoiseProfileSummary>,
     pub microphone_calibration: Option<MicrophoneCalibrationProfile>,
@@ -183,6 +196,11 @@ impl CalibrationSession {
                 sweep,
                 channels: channels_for_layout(layout),
                 listening_mode,
+                measurement_points: if listening_mode == ListeningMode::FixedPosition {
+                    spatial_measurement_points()
+                } else {
+                    Vec::new()
+                },
                 measurements: BTreeMap::new(),
                 ambient_noise: None,
                 noise_profile: None,
@@ -207,6 +225,7 @@ impl CalibrationSession {
             sweep: self.sweep,
             channels: self.channels.clone(),
             listening_mode: self.listening_mode,
+            measurement_points: self.measurement_points.clone(),
             ambient_noise: self.ambient_noise.clone(),
             noise_profile: self.noise_profile.clone(),
             microphone_calibration: self.microphone_calibration.clone(),
@@ -219,11 +238,21 @@ impl CalibrationSession {
         state: CalibrationSessionState,
         measurements: BTreeMap<u32, MeasurementResult>,
     ) -> Self {
+        let measurement_points = if state.listening_mode == ListeningMode::FixedPosition {
+            if state.measurement_points.is_empty() {
+                legacy_measurement_points()
+            } else {
+                state.measurement_points
+            }
+        } else {
+            Vec::new()
+        };
         Self {
             id: state.id,
             sweep: state.sweep,
             channels: state.channels,
             listening_mode: state.listening_mode,
+            measurement_points,
             measurements,
             ambient_noise: state.ambient_noise,
             noise_profile: state.noise_profile,
@@ -561,11 +590,14 @@ impl CalibrationSession {
         }
         let channel_count = self.channels.len();
         let position_count = if self.listening_mode == ListeningMode::FixedPosition {
-            5
+            self.measurement_points.len()
         } else {
             1
         };
-        let required_measurements = position_count * channel_count as u32;
+        if position_count == 0 {
+            return Err("固定听音位没有可用的测量点定义".to_string());
+        }
+        let required_measurements = position_count as u32 * channel_count as u32;
         let missing: Vec<u32> = (1..=required_measurements)
             .filter(|key| !self.measurements.contains_key(key))
             .collect();
@@ -573,50 +605,49 @@ impl CalibrationSession {
             return Err(format!(
                 "请先完成{}的全部 {} 声道测量，缺少记录: {missing:?}",
                 if self.listening_mode == ListeningMode::FixedPosition {
-                    "五个位置"
+                    "全部三维位置"
                 } else {
                     "全屋扫描"
                 },
                 channel_count,
             ));
         }
+        let level_trim_channels_db = derive_front_level_trims(&self.channels, &self.measurements);
         let mut designed_channels = Vec::with_capacity(channel_count);
         for (channel_index, channel) in self.channels.iter().enumerate() {
             let keys: Vec<u32> = (0..position_count)
-                .map(|point| point * channel_count as u32 + channel_index as u32 + 1)
+                .map(|point| point as u32 * channel_count as u32 + channel_index as u32 + 1)
                 .collect();
             let primary = self
                 .measurements
                 .get(&keys[0])
                 .ok_or_else(|| format!("缺少 {} 主听音位记录", channel.label))?;
             let frequencies = primary.frequencies_hz.clone();
-            let measured = average_measurements(keys.iter().filter_map(|key| {
-                self.measurements
-                    .get(key)
-                    .map(|measurement| measurement.magnitude_db.as_slice())
-            }))
+            let positioned_measurements: Vec<(&MeasurementResult, f32)> = keys
+                .iter()
+                .enumerate()
+                .filter_map(|(point_index, key)| {
+                    self.measurements.get(key).map(|measurement| {
+                        let weight = self
+                            .measurement_points
+                            .get(point_index)
+                            .map(|point| point.weight)
+                            .unwrap_or(1.0);
+                        (measurement, weight)
+                    })
+                })
+                .collect();
+            let measured = weighted_average_measurements(
+                positioned_measurements
+                    .iter()
+                    .map(|(measurement, weight)| (measurement.magnitude_db.as_slice(), *weight)),
+            )
             .ok_or_else(|| format!("无法平均 {} 测量数据", channel.label))?;
             let target = channel_target_curve(channel, &frequencies, &request);
             let (reference_min, reference_max, correction_max) = if channel.is_lfe {
                 (40.0, 100.0, 160.0)
             } else {
                 (200.0, 1_000.0, 20_000.0)
-            };
-            let filters = if request.use_mixed_phase {
-                Vec::new()
-            } else {
-                design_parametric_eq_in_band(
-                    &frequencies,
-                    &measured,
-                    &frequencies,
-                    &target,
-                    self.sweep.sample_rate,
-                    if channel.is_lfe { 8 } else { 16 },
-                    reference_min,
-                    reference_max,
-                    20.0,
-                    correction_max,
-                )
             };
             let spatial_correction = relative_correction_db(
                 &frequencies,
@@ -626,6 +657,34 @@ impl CalibrationSession {
                 reference_max,
                 correction_max,
             );
+            let spatial_correction = protect_spatial_correction(
+                &frequencies,
+                &spatial_correction,
+                &positioned_measurements,
+                reference_min,
+                reference_max,
+            );
+            let protected_target: Vec<f32> = measured
+                .iter()
+                .zip(&spatial_correction)
+                .map(|(magnitude, correction)| magnitude + correction)
+                .collect();
+            let filters = if request.use_mixed_phase {
+                Vec::new()
+            } else {
+                design_parametric_eq_in_band(
+                    &frequencies,
+                    &measured,
+                    &frequencies,
+                    &protected_target,
+                    self.sweep.sample_rate,
+                    if channel.is_lfe { 8 } else { 16 },
+                    reference_min,
+                    reference_max,
+                    20.0,
+                    correction_max,
+                )
+            };
             let fir = if request.use_mixed_phase {
                 let primary_target: Vec<f32> = primary
                     .magnitude_db
@@ -658,7 +717,14 @@ impl CalibrationSession {
             let predicted = measured
                 .iter()
                 .zip(correction_response)
-                .map(|(magnitude, correction)| magnitude + correction)
+                .map(|(magnitude, correction)| {
+                    magnitude
+                        + correction
+                        + level_trim_channels_db
+                            .get(channel_index)
+                            .copied()
+                            .unwrap_or(0.0)
+                })
                 .collect();
             designed_channels.push(DesignedChannel {
                 curve: ChannelCalibrationResult {
@@ -754,6 +820,7 @@ impl CalibrationSession {
             preamp_db,
             fir_channels,
             noise_profile: self.noise_profile.clone(),
+            level_trim_channels_db,
             delay_channels_ms: self.distance_compensation.as_ref().map_or_else(
                 || vec![0.0; channel_count],
                 |result| {
@@ -959,6 +1026,44 @@ fn band_average(
     Ok(values.iter().sum::<f32>() / values.len() as f32)
 }
 
+fn legacy_measurement_points() -> Vec<MeasurementPoint> {
+    [
+        ("center", "主听音位", [0, 0, 0]),
+        ("front", "前方 30 cm", [0, 30, 0]),
+        ("back", "后方 30 cm", [0, -30, 0]),
+        ("left", "左侧 30 cm", [-30, 0, 0]),
+        ("right", "右侧 30 cm", [30, 0, 0]),
+    ]
+    .into_iter()
+    .map(|(id, label, offset_cm)| MeasurementPoint {
+        id: id.to_string(),
+        label: label.to_string(),
+        offset_cm,
+        weight: 0.2,
+    })
+    .collect()
+}
+
+fn spatial_measurement_points() -> Vec<MeasurementPoint> {
+    [
+        ("center", "主听音位", [0, 0, 0], 0.30),
+        ("front", "前方 30 cm", [0, 30, 0], 0.116_666_67),
+        ("back", "后方 30 cm", [0, -30, 0], 0.116_666_67),
+        ("left", "左侧 30 cm", [-30, 0, 0], 0.116_666_67),
+        ("right", "右侧 30 cm", [30, 0, 0], 0.116_666_67),
+        ("above", "上方 15 cm", [0, 0, 15], 0.116_666_67),
+        ("below", "下方 15 cm", [0, 0, -15], 0.116_666_67),
+    ]
+    .into_iter()
+    .map(|(id, label, offset_cm, weight)| MeasurementPoint {
+        id: id.to_string(),
+        label: label.to_string(),
+        offset_cm,
+        weight,
+    })
+    .collect()
+}
+
 fn channels_for_layout(layout: ChannelLayout) -> Vec<MeasurementChannel> {
     let channel =
         |id: &str, label: &str, output_channel: usize, apo_channel: &str, is_lfe: bool| {
@@ -1086,6 +1191,119 @@ fn relative_correction_db(
         .collect()
 }
 
+fn derive_front_level_trims(
+    channels: &[MeasurementChannel],
+    measurements: &BTreeMap<u32, MeasurementResult>,
+) -> Vec<f32> {
+    let mut trims = vec![0.0; channels.len()];
+    if channels.len() < 2 || channels[0].is_lfe || channels[1].is_lfe {
+        return trims;
+    }
+    let Some(left) = measurements.get(&1) else {
+        return trims;
+    };
+    let Some(right) = measurements.get(&2) else {
+        return trims;
+    };
+    let left_level =
+        response_reference_level(&left.frequencies_hz, &left.magnitude_db, 200.0, 1_000.0);
+    let right_level =
+        response_reference_level(&right.frequencies_hz, &right.magnitude_db, 200.0, 1_000.0);
+    let difference = left_level - right_level;
+    if !difference.is_finite() || difference.abs() < 0.5 {
+        return trims;
+    }
+    let attenuation = (difference.abs().min(6.0) * 10.0).round() / 10.0;
+    if difference > 0.0 {
+        trims[0] = -attenuation;
+    } else {
+        trims[1] = -attenuation;
+    }
+    trims
+}
+
+fn protect_spatial_correction(
+    frequencies: &[f32],
+    correction: &[f32],
+    measurements: &[(&MeasurementResult, f32)],
+    reference_min_hz: f32,
+    reference_max_hz: f32,
+) -> Vec<f32> {
+    if measurements.len() < 2
+        || correction.len() != frequencies.len()
+        || measurements
+            .iter()
+            .any(|(measurement, _)| measurement.magnitude_db.len() != frequencies.len())
+    {
+        return correction.to_vec();
+    }
+    let normalized: Vec<(Vec<f32>, f32)> = measurements
+        .iter()
+        .map(|(measurement, weight)| {
+            (
+                normalize_response(
+                    frequencies,
+                    &measurement.magnitude_db,
+                    reference_min_hz,
+                    reference_max_hz,
+                ),
+                weight.max(0.0),
+            )
+        })
+        .collect();
+
+    correction
+        .iter()
+        .enumerate()
+        .map(|(index, requested)| {
+            let weight_sum = normalized
+                .iter()
+                .map(|(_, weight)| *weight)
+                .sum::<f32>()
+                .max(1e-6);
+            let mean = normalized
+                .iter()
+                .map(|(values, weight)| values[index] * weight)
+                .sum::<f32>()
+                / weight_sum;
+            let spread = (normalized
+                .iter()
+                .map(|(values, weight)| (values[index] - mean).powi(2) * weight)
+                .sum::<f32>()
+                / weight_sum)
+                .sqrt();
+            let (stable_spread, unstable_spread) = if frequencies[index] <= 300.0 {
+                (3.0, 7.0)
+            } else {
+                (2.0, 5.0)
+            };
+            let stability = (1.0 - (spread - stable_spread) / (unstable_spread - stable_spread))
+                .clamp(0.0, 1.0);
+            let mut protected = requested.clamp(-12.0, 6.0);
+            if protected > 0.0 {
+                let neighbor_start = index.saturating_sub(4);
+                let neighbor_end = (index + 5).min(correction.len());
+                let neighbors: Vec<f32> = correction[neighbor_start..neighbor_end]
+                    .iter()
+                    .enumerate()
+                    .filter(|(offset, _)| neighbor_start + *offset != index)
+                    .map(|(_, value)| *value)
+                    .collect();
+                if !neighbors.is_empty() {
+                    let local = neighbors.iter().sum::<f32>() / neighbors.len() as f32;
+                    if protected - local > 3.5 {
+                        protected = 0.0;
+                    }
+                }
+                protected *= stability;
+            } else {
+                protected *= 0.25 + stability * 0.75;
+            }
+            protected
+        })
+        .collect()
+}
+
 fn normalize_response(
     frequencies: &[f32],
     values: &[f32],
@@ -1167,6 +1385,34 @@ fn average_measurements<'a>(measurements: impl Iterator<Item = &'a [f32]>) -> Op
     )
 }
 
+fn weighted_average_measurements<'a>(
+    measurements: impl Iterator<Item = (&'a [f32], f32)>,
+) -> Option<Vec<f32>> {
+    let values: Vec<(&[f32], f32)> = measurements
+        .filter(|(_, weight)| weight.is_finite() && *weight > 0.0)
+        .collect();
+    let length = values.first()?.0.len();
+    if values.iter().any(|(value, _)| value.len() != length) {
+        return None;
+    }
+    let weight_sum = values.iter().map(|(_, weight)| *weight).sum::<f32>();
+    if weight_sum <= f32::EPSILON {
+        return None;
+    }
+    Some(
+        (0..length)
+            .map(|index| {
+                let linear = values
+                    .iter()
+                    .map(|(measurement, weight)| 10.0_f32.powf(measurement[index] / 20.0) * weight)
+                    .sum::<f32>()
+                    / weight_sum;
+                20.0 * linear.max(1e-10).log10()
+            })
+            .collect(),
+    )
+}
+
 fn average_optional_residual(values: impl Iterator<Item = f32>) -> Option<f32> {
     let values: Vec<f32> = values.filter(|value| value.is_finite()).collect();
     if values.is_empty() {
@@ -1211,7 +1457,7 @@ mod tests {
             magnitude_db: magnitude,
             residual_db: None,
         };
-        let measurements = (1..=10).map(|key| (key, measurement.clone())).collect();
+        let measurements = (1..=14).map(|key| (key, measurement.clone())).collect();
         CalibrationSession {
             id: "test-session".to_string(),
             sweep: SweepConfig {
@@ -1223,6 +1469,7 @@ mod tests {
             },
             channels: channels_for_layout(ChannelLayout::Stereo),
             listening_mode: ListeningMode::FixedPosition,
+            measurement_points: spatial_measurement_points(),
             measurements,
             ambient_noise: None,
             noise_profile: None,
@@ -1230,6 +1477,58 @@ mod tests {
             distance_plan: None,
             distance_compensation: None,
         }
+    }
+
+    #[test]
+    fn new_fixed_position_session_uses_seven_three_dimensional_points_bits_ut() {
+        let (session, _) =
+            CalibrationSession::new(ChannelLayout::Stereo, ListeningMode::FixedPosition).unwrap();
+
+        assert_eq!(session.measurement_points.len(), 7);
+        assert_eq!(session.measurement_points[5].offset_cm, [0, 0, 15]);
+        assert_eq!(session.measurement_points[6].offset_cm, [0, 0, -15]);
+        assert!(
+            (session
+                .measurement_points
+                .iter()
+                .map(|point| point.weight)
+                .sum::<f32>()
+                - 1.0)
+                .abs()
+                < 1e-5
+        );
+    }
+
+    #[test]
+    fn weighted_average_preserves_main_position_priority_bits_ut() {
+        let center = [0.0_f32];
+        let surrounding = [-20.0_f32];
+        let average = weighted_average_measurements(
+            [(center.as_slice(), 0.3), (&surrounding, 0.7)].into_iter(),
+        )
+        .unwrap();
+
+        assert!((average[0] + 8.64).abs() < 0.02);
+    }
+
+    #[test]
+    fn correction_attenuates_only_the_louder_front_channel_bits_ut() {
+        let mut session = test_session();
+        for value in &mut session.measurements.get_mut(&1).unwrap().magnitude_db {
+            *value += 4.0;
+        }
+
+        let result = session
+            .generate_correction(CalibrationRequest {
+                target_curve: TargetCurve::Flat,
+                bass_adjust_db: 0.0,
+                treble_adjust_db: 0.0,
+                use_mixed_phase: false,
+                fir_length_ms: 120.0,
+            })
+            .unwrap();
+
+        assert_eq!(result.level_trim_channels_db, vec![-4.0, 0.0]);
     }
 
     #[test]
@@ -1353,9 +1652,9 @@ mod tests {
     }
 
     #[test]
-    fn correction_requires_all_five_stereo_measurements_bits_ut() {
+    fn correction_requires_all_seven_stereo_measurements_bits_ut() {
         let mut session = test_session();
-        session.measurements.remove(&10);
+        session.measurements.remove(&14);
 
         let error = session
             .generate_correction(CalibrationRequest {
@@ -1368,6 +1667,46 @@ mod tests {
             .unwrap_err();
 
         assert!(error.contains("缺少记录"));
+    }
+
+    #[test]
+    fn old_fixed_position_state_restores_legacy_five_points_bits_ut() {
+        let session = test_session();
+        let mut state = serde_json::to_value(session.persistent_state()).unwrap();
+        state.as_object_mut().unwrap().remove("measurement_points");
+        let restored_state: CalibrationSessionState = serde_json::from_value(state).unwrap();
+        let restored = CalibrationSession::restore(restored_state, BTreeMap::new());
+
+        assert_eq!(restored.measurement_points.len(), 5);
+        assert_eq!(restored.measurement_points[0].id, "center");
+        assert_eq!(restored.measurement_points[4].offset_cm, [30, 0, 0]);
+    }
+
+    #[test]
+    fn unstable_spatial_band_blocks_boost_but_keeps_stable_band_bits_ut() {
+        let frequencies = vec![100.0, 200.0, 500.0];
+        let measurements: Vec<MeasurementResult> = [-12.0, -8.0, -4.0, 0.0, 4.0, 8.0, 12.0]
+            .into_iter()
+            .map(|low_band| MeasurementResult {
+                sample_rate: 48_000,
+                sweep_offset_samples: 0,
+                impulse_response: vec![1.0],
+                frequencies_hz: frequencies.clone(),
+                magnitude_db: vec![low_band, 0.0, 0.0],
+                residual_db: None,
+            })
+            .collect();
+        let positioned: Vec<(&MeasurementResult, f32)> = measurements
+            .iter()
+            .map(|measurement| (measurement, 1.0))
+            .collect();
+
+        let protected =
+            protect_spatial_correction(&frequencies, &[6.0, 6.0, 6.0], &positioned, 200.0, 500.0);
+
+        assert_eq!(protected[0], 0.0);
+        assert_eq!(protected[1], 6.0);
+        assert_eq!(protected[2], 6.0);
     }
 
     #[test]
@@ -1442,7 +1781,7 @@ mod tests {
         let mut session = test_session();
         session.channels = channels_for_layout(ChannelLayout::Surround51);
         let template = session.measurements.get(&1).unwrap().clone();
-        session.measurements = (1..=30).map(|key| (key, template.clone())).collect();
+        session.measurements = (1..=42).map(|key| (key, template.clone())).collect();
         let distance_plan = session.prepare_distance_test().unwrap();
         session.distance_compensation = Some(DistanceCompensationResult {
             clock_drift_ppm: 80.0,
@@ -1495,7 +1834,7 @@ mod tests {
         let mut session = test_session();
         session.channels = channels_for_layout(ChannelLayout::Surround40);
         let template = session.measurements.get(&1).unwrap().clone();
-        session.measurements = (1..=20).map(|key| (key, template.clone())).collect();
+        session.measurements = (1..=28).map(|key| (key, template.clone())).collect();
 
         let result = session
             .generate_correction(CalibrationRequest {

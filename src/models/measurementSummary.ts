@@ -1,4 +1,4 @@
-import type { MeasurementResult } from '../services/backend'
+import type { MeasurementPoint, MeasurementResult } from '../services/backend'
 
 export interface MeasurementSummary {
   pointCount: number
@@ -9,6 +9,30 @@ export interface MeasurementSummary {
 }
 
 const referenceRange: [number, number] = [300, 1_000]
+
+export function weightedMeasurementAverage(
+  measurements: MeasurementResult[],
+  points: MeasurementPoint[] = [],
+): number[] {
+  const usable = measurements
+    .map((measurement, index) => ({
+      measurement,
+      weight: points[index]?.weight ?? 1,
+    }))
+    .filter(({ measurement, weight }) => measurement && Number.isFinite(weight) && weight > 0)
+  const first = usable[0]?.measurement
+  if (!first) return []
+  const weightSum = usable.reduce((sum, item) => sum + item.weight, 0)
+  return first.magnitude_db.map((_, frequencyIndex) => {
+    const linear = usable.reduce(
+      (sum, item) => (
+        sum + 10 ** (item.measurement.magnitude_db[frequencyIndex] / 20) * item.weight
+      ),
+      0,
+    ) / weightSum
+    return 20 * Math.log10(Math.max(linear, 1e-10))
+  })
+}
 
 export function summarizeMeasurements(
   measurements: MeasurementResult[],

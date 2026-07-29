@@ -274,7 +274,7 @@ const metricImprovement = computed(
   () => metricBeforeError.value - metricAfterError.value,
 )
 const beforeSeriesLabel = computed(() => (
-  responseMode.value === 'verification' ? '主位校正前' : '五点平均测量'
+  responseMode.value === 'verification' ? '主位校正前' : '三维多点平均'
 ))
 const afterSeriesLabel = computed(() => (
   responseMode.value === 'verification' ? '实际校正后' : '预测校正后'
@@ -291,7 +291,7 @@ const methodNote = computed(() => {
   if (responseMode.value === 'verification') {
     return '真实复测的校正前与校正后曲线分别按各自 200–1,000 Hz 参考电平归一化，用于比较音色形状；左右绝对电平差请查看复测面板。'
   }
-  return '设计预测来自五点平均与滤波器响应；它用于预览校正方向，最终结论以同位置真实复测为准。'
+  return '设计预测来自三维多点平均与滤波器响应；它用于预览校正方向，最终结论以同位置真实复测为准。'
 })
 const hoverData = computed(() => {
   const index = hoverIndex.value

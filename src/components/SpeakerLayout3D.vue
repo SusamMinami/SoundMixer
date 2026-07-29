@@ -86,6 +86,7 @@ interface SpeakerVisual {
   cabinetMaterials: THREE.MeshStandardMaterial[]
   coneMaterials: THREE.MeshStandardMaterial[]
   halo: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>
+  beacon: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>
 }
 
 const stage = ref<HTMLElement | null>(null)
@@ -140,10 +141,10 @@ function initializeScene() {
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
     renderer.outputColorSpace = THREE.SRGBColorSpace
     renderer.toneMapping = THREE.ACESFilmicToneMapping
-    renderer.toneMappingExposure = 1.05
+    renderer.toneMappingExposure = 1.3
 
     scene = new THREE.Scene()
-    scene.fog = new THREE.Fog(0x07111d, 7.5, 14)
+    scene.fog = new THREE.Fog(0x0a1b2a, 9, 17)
     camera = new THREE.PerspectiveCamera(34, 1, 0.1, 50)
     camera.position.set(6.8, 6.4, 7.8)
 
@@ -156,13 +157,16 @@ function initializeScene() {
     controls.maxPolarAngle = Math.PI * 0.47
     controls.target.set(0, 0.45, 0)
 
-    scene.add(new THREE.HemisphereLight(0xc8efff, 0x07111d, 2.2))
-    const keyLight = new THREE.DirectionalLight(0xffffff, 3.1)
+    scene.add(new THREE.HemisphereLight(0xdaf6ff, 0x173448, 3))
+    const keyLight = new THREE.DirectionalLight(0xffffff, 3.7)
     keyLight.position.set(3.5, 7, 4)
     scene.add(keyLight)
-    const rimLight = new THREE.PointLight(0x2dd4ff, 18, 11)
+    const rimLight = new THREE.PointLight(0x2dd4ff, 21, 13)
     rimLight.position.set(-4, 2.8, -2)
     scene.add(rimLight)
+    const fillLight = new THREE.PointLight(0xb5edff, 12, 12)
+    fillLight.position.set(4, 3.2, 3)
+    scene.add(fillLight)
 
     reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     resizeObserver = new ResizeObserver(resize)
@@ -211,11 +215,11 @@ function addFloor(root: THREE.Group) {
   const floor = new THREE.Mesh(
     new THREE.CircleGeometry(4.65, 96),
     new THREE.MeshStandardMaterial({
-      color: 0x0b1c2c,
+      color: 0x123047,
       metalness: 0.16,
-      roughness: 0.84,
+      roughness: 0.76,
       transparent: true,
-      opacity: 0.94,
+      opacity: 0.96,
     }),
   )
   floor.rotation.x = -Math.PI / 2
@@ -226,7 +230,7 @@ function addFloor(root: THREE.Group) {
   const materials = Array.isArray(grid.material) ? grid.material : [grid.material]
   materials.forEach((material) => {
     material.transparent = true
-    material.opacity = 0.34
+    material.opacity = 0.46
   })
   root.add(grid)
 
@@ -305,9 +309,9 @@ function addSpeaker(root: THREE.Group, speaker: SpeakerPlacement) {
       ? { width: 0.76, height: 0.72, depth: 0.68 }
       : { width: 0.48, height: 1.18, depth: 0.43 }
   const cabinetMaterial = new THREE.MeshStandardMaterial({
-    color: 0x263747,
-    emissive: 0x07111d,
-    emissiveIntensity: 0.2,
+    color: 0x3d566a,
+    emissive: 0x102536,
+    emissiveIntensity: 0.28,
     metalness: 0.28,
     roughness: 0.42,
   })
@@ -324,9 +328,9 @@ function addSpeaker(root: THREE.Group, speaker: SpeakerPlacement) {
   const edge = new THREE.LineSegments(
     new THREE.EdgesGeometry(cabinet.geometry),
     new THREE.LineBasicMaterial({
-      color: 0x688297,
+      color: 0xa1b7c7,
       transparent: true,
-      opacity: 0.48,
+      opacity: 0.7,
     }),
   )
   edge.position.copy(cabinet.position)
@@ -346,9 +350,9 @@ function addSpeaker(root: THREE.Group, speaker: SpeakerPlacement) {
         ]
   for (const cone of coneLayout) {
     const coneMaterial = new THREE.MeshStandardMaterial({
-      color: 0x8aa2b4,
-      emissive: 0x07111d,
-      emissiveIntensity: 0.2,
+      color: 0xc2d3df,
+      emissive: 0x102536,
+      emissiveIntensity: 0.28,
       metalness: 0.55,
       roughness: 0.32,
     })
@@ -378,12 +382,29 @@ function addSpeaker(root: THREE.Group, speaker: SpeakerPlacement) {
   halo.visible = false
   group.add(halo)
 
+  const beacon = new THREE.Mesh(
+    new THREE.RingGeometry(0.12, 0.2, 48),
+    new THREE.MeshBasicMaterial({
+      color: 0x6ee7ff,
+      transparent: true,
+      opacity: 0.98,
+      side: THREE.DoubleSide,
+      depthTest: false,
+      depthWrite: false,
+    }),
+  )
+  beacon.position.y = dimensions.height + 0.28
+  beacon.renderOrder = 20
+  beacon.visible = false
+  group.add(beacon)
+
   root.add(group)
   visuals.set(speaker.id, {
     group,
     cabinetMaterials,
     coneMaterials,
     halo,
+    beacon,
   })
 }
 
@@ -392,16 +413,17 @@ function updateVisualStates() {
   visuals.forEach((visual, id) => {
     const isActive = active.has(id)
     visual.cabinetMaterials.forEach((material) => {
-      material.color.setHex(isActive ? 0x0d8fb8 : 0x263747)
-      material.emissive.setHex(isActive ? 0x08769a : 0x07111d)
-      material.emissiveIntensity = isActive ? 0.95 : 0.2
+      material.color.setHex(isActive ? 0x12b7df : 0x3d566a)
+      material.emissive.setHex(isActive ? 0x0aaed4 : 0x102536)
+      material.emissiveIntensity = isActive ? 1.35 : 0.28
     })
     visual.coneMaterials.forEach((material) => {
-      material.color.setHex(isActive ? 0xe5fbff : 0x8aa2b4)
-      material.emissive.setHex(isActive ? 0x2dd4ff : 0x07111d)
-      material.emissiveIntensity = isActive ? 1.3 : 0.2
+      material.color.setHex(isActive ? 0xffffff : 0xc2d3df)
+      material.emissive.setHex(isActive ? 0x6ee7ff : 0x102536)
+      material.emissiveIntensity = isActive ? 1.75 : 0.28
     })
     visual.halo.visible = isActive
+    visual.beacon.visible = isActive
   })
 }
 
@@ -422,8 +444,12 @@ function animate(now = window.performance.now()) {
     const pulse = 1 + Math.sin((now - startedAt) / 260) * 0.09
     visuals.forEach((visual) => {
       if (visual.halo.visible) visual.halo.scale.setScalar(pulse)
+      if (visual.beacon.visible) visual.beacon.scale.setScalar(pulse)
     })
   }
+  visuals.forEach((visual) => {
+    if (visual.beacon.visible) visual.beacon.lookAt(camera!.position)
+  })
   renderer.render(scene, camera)
 }
 
@@ -510,7 +536,7 @@ header strong { margin-top: 4px; color: #f5fbfd; font-size: 15px; }
 header p { margin: 4px 0 0; color: #a9c1ce; font-size: 11px; line-height: 1.45; }
 .eyebrow { color: #47d7ff; font-size: 9px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; }
 .view-hint { padding: 5px 8px; border: 1px solid #24516a; border-radius: 999px; color: #b8d4df; font-size: 9px; white-space: nowrap; }
-.stage { position: relative; height: 310px; background: radial-gradient(circle at 50% 38%, #15384d 0, #0a1b2a 48%, #07111d 80%); }
+.stage { position: relative; height: 310px; background: radial-gradient(circle at 50% 38%, #24516a 0, #102b3d 50%, #091725 84%); }
 canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
 canvas:active { cursor: grabbing; }
 .active-callout {
@@ -543,7 +569,7 @@ canvas:active { cursor: grabbing; }
 .speaker-list button:hover:not(:disabled) { background: #102b3d; }
 .speaker-list button:focus-visible { outline: 2px solid #47d7ff; outline-offset: -3px; }
 .speaker-list button:disabled { cursor: default; opacity: 1; }
-.speaker-list button.active { background: #0d3448; color: #fff; }
+.speaker-list button.active { background: #12506a; color: #fff; box-shadow: inset 3px 0 0 #6ee7ff; }
 .speaker-list button span { float: left; display: grid; place-items: center; width: 23px; height: 23px; margin-right: 8px; border-radius: 7px; background: #18384a; color: #8ae8ff; font-size: 9px; font-weight: 800; }
 .speaker-list button.active span { background: #2dd4ff; color: #05202b; box-shadow: 0 0 18px rgba(45, 212, 255, .45); }
 .speaker-list strong, .speaker-list small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

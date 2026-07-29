@@ -155,11 +155,34 @@ pub fn play_stereo_sweep(
 pub fn play_calibration_noise(device_id: Option<&str>) -> Result<(), String> {
     const SAMPLE_RATE: u32 = 48_000;
     play_signal(
-        dsp_core::generate_pink_noise(SAMPLE_RATE, 3.0).map_err(|error| error.to_string())?,
+        generate_level_calibration_noise(SAMPLE_RATE, 3.0)?,
         SAMPLE_RATE,
         OutputRouting::StereoPair,
         device_id,
     )
+}
+
+const LEVEL_CALIBRATION_TARGET_RMS_DBFS: f32 = -18.0;
+const LEVEL_CALIBRATION_PEAK_LIMIT_DBFS: f32 = -6.0;
+
+fn generate_level_calibration_noise(
+    sample_rate: u32,
+    duration_seconds: f32,
+) -> Result<Vec<f32>, String> {
+    let mut samples = dsp_core::generate_pink_noise(sample_rate, duration_seconds)
+        .map_err(|error| error.to_string())?;
+    let rms = (samples.iter().map(|sample| sample * sample).sum::<f32>()
+        / samples.len().max(1) as f32)
+        .sqrt();
+    let peak = samples.iter().copied().map(f32::abs).fold(0.0, f32::max);
+    if rms <= 1e-8 || peak <= 1e-8 {
+        return Err("无法生成有效的音量校准粉红噪声".to_string());
+    }
+    let target_rms = 10.0_f32.powf(LEVEL_CALIBRATION_TARGET_RMS_DBFS / 20.0);
+    let peak_limit = 10.0_f32.powf(LEVEL_CALIBRATION_PEAK_LIMIT_DBFS / 20.0);
+    let gain = (target_rms / rms).min(peak_limit / peak);
+    samples.iter_mut().for_each(|sample| *sample *= gain);
+    Ok(samples)
 }
 
 pub fn play_channel_verification_tone(
@@ -646,14 +669,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn calibration_noise_has_safe_peak_and_fades_bits_ut() {
-        let samples = dsp_core::generate_pink_noise(48_000, 3.0).unwrap();
+    fn calibration_noise_matches_program_reference_and_fades_bits_ut() {
+        let samples = generate_level_calibration_noise(48_000, 3.0).unwrap();
         let peak = samples.iter().copied().map(f32::abs).fold(0.0, f32::max);
+        let rms = (samples.iter().map(|sample| sample * sample).sum::<f32>()
+            / samples.len() as f32)
+            .sqrt();
+        let peak_dbfs = 20.0 * peak.log10();
+        let rms_dbfs = 20.0 * rms.log10();
 
         assert_eq!(samples.len(), 144_000);
         assert_eq!(samples[0], 0.0);
         assert_eq!(*samples.last().unwrap(), 0.0);
-        assert!((peak - dsp_core::SAFE_MEASUREMENT_PEAK).abs() < 0.001);
+        assert!(peak_dbfs <= LEVEL_CALIBRATION_PEAK_LIMIT_DBFS + 0.01);
+        assert!((-19.0..=-18.0).contains(&rms_dbfs), "{rms_dbfs} dBFS");
         assert!(samples.iter().all(|sample| sample.is_finite()));
     }
 

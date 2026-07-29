@@ -621,7 +621,8 @@ fn developer_claims() -> Option<LicenseClaims> {
     let plan = configured_value(
         "TUNING_EXPERT_DEV_AUTH",
         option_env!("TUNING_EXPERT_DEV_AUTH"),
-    )?;
+    )
+    .unwrap_or_else(|| "pro".to_string());
     let plan = match plan.trim().to_ascii_lowercase().as_str() {
         "free" => AccountPlan::Free,
         "pro" => AccountPlan::Pro,

@@ -254,6 +254,7 @@ impl SystemEqBackend for MacProcessTapBackend {
             .peq_channels
             .len()
             .max(profile.fir_channels.len())
+            .max(profile.level_trim_channels_db.len())
             .max(profile.delay_channels_ms.len());
         if profile_channels == 0 {
             return Err("校正方案没有可应用的声道".to_string());
@@ -578,6 +579,13 @@ pub(crate) fn render_verification_channel(
     if !correction.preamp_db.is_finite() || !(-60.0..=0.0).contains(&correction.preamp_db) {
         return Err("校正方案包含无效预衰减".to_string());
     }
+    if correction
+        .level_trim_channels_db
+        .iter()
+        .any(|trim| !trim.is_finite() || !(-12.0..=0.0).contains(trim))
+    {
+        return Err("校正方案包含无效逐声道电平配平".to_string());
+    }
 
     let maximum_fir_length = correction
         .fir_channels
@@ -612,10 +620,18 @@ pub(crate) fn render_verification_channel(
             .get(channel_index)
             .copied()
             .unwrap_or(0.0);
+        let trim_gain = 10.0_f32.powf(
+            correction
+                .level_trim_channels_db
+                .get(channel_index)
+                .copied()
+                .unwrap_or(0.0)
+                / 20.0,
+        );
         let mut processor = ChannelProcessor::new(filters, fir, delay_ms, sample_rate)?;
         let mut output = Vec::with_capacity(samples.len() + flush_samples);
         for sample in samples.iter().copied().chain(vec![0.0; flush_samples]) {
-            let corrected = processor.process(sample * preamp_gain);
+            let corrected = processor.process(sample * preamp_gain * trim_gain);
             maximum_peak = maximum_peak.max(corrected.abs());
             output.push(corrected);
         }
@@ -659,6 +675,7 @@ impl EncodedCaptureProcessor {
             .peq_channels
             .len()
             .max(profile.fir_channels.len())
+            .max(profile.level_trim_channels_db.len())
             .max(profile.delay_channels_ms.len());
         if profile_channels != RENDERED_UPMIX_CHANNELS {
             return Err("encoded capture 校正方案必须包含六个逻辑声道".to_string());
@@ -737,6 +754,7 @@ struct RealtimeProcessor {
     input_peak_bits: AtomicU32,
     non_silent_callback_count: AtomicU64,
     preamp_gain: f32,
+    level_trim_gains: Vec<f32>,
     channels: Vec<ChannelProcessor>,
     upmix: Option<RealtimeUpmixRouter>,
     routed_scratch: Vec<f32>,
@@ -746,6 +764,13 @@ impl RealtimeProcessor {
     fn new(profile: &EqProfile, sample_rate: u32, channel_count: usize) -> Result<Self, String> {
         if !profile.preamp_db.is_finite() || !(-60.0..=0.0).contains(&profile.preamp_db) {
             return Err("macOS 实时校正预衰减必须在 -60 至 0 dB 之间".to_string());
+        }
+        if profile
+            .level_trim_channels_db
+            .iter()
+            .any(|trim| !trim.is_finite() || !(-12.0..=0.0).contains(trim))
+        {
+            return Err("macOS 逐声道电平配平必须在 -12 至 0 dB 之间".to_string());
         }
         if profile
             .delay_channels_ms
@@ -781,6 +806,18 @@ impl RealtimeProcessor {
             input_peak_bits: AtomicU32::new(0.0_f32.to_bits()),
             non_silent_callback_count: AtomicU64::new(0),
             preamp_gain: 10.0_f32.powf(profile.preamp_db / 20.0),
+            level_trim_gains: (0..channel_count)
+                .map(|channel| {
+                    10.0_f32.powf(
+                        profile
+                            .level_trim_channels_db
+                            .get(channel)
+                            .copied()
+                            .unwrap_or(0.0)
+                            / 20.0,
+                    )
+                })
+                .collect(),
             channels,
             upmix,
             routed_scratch: vec![0.0; MAXIMUM_REALTIME_FRAMES * channel_count],
@@ -822,7 +859,7 @@ impl RealtimeProcessor {
                     0.0
                 };
                 let wet = if routed_frame[channel].is_finite() {
-                    routed_frame[channel] * self.preamp_gain
+                    routed_frame[channel] * self.preamp_gain * self.level_trim_gains[channel]
                 } else {
                     0.0
                 };
@@ -1311,6 +1348,7 @@ mod tests {
             peq_channels: vec![Vec::new(), Vec::new()],
             fir_channels: Vec::new(),
             channel_names: vec!["L".to_string(), "R".to_string()],
+            level_trim_channels_db: vec![0.0, 0.0],
             delay_channels_ms: vec![0.0, 0.0],
             upmix_config: None,
         };
@@ -1321,6 +1359,28 @@ mod tests {
         let expected = 10.0_f32.powf(-6.0 / 20.0);
         assert!((output[0] - expected).abs() < 1e-6);
         assert!((output[1] + expected).abs() < 1e-6);
+    }
+
+    #[test]
+    fn realtime_level_trim_only_attenuates_louder_wet_channel_bits_ut() {
+        let profile = EqProfile {
+            name: "level trim".to_string(),
+            output_device_id: None,
+            preamp_db: 0.0,
+            peq_channels: vec![Vec::new(), Vec::new()],
+            fir_channels: Vec::new(),
+            channel_names: vec!["L".to_string(), "R".to_string()],
+            level_trim_channels_db: vec![-6.0, 0.0],
+            delay_channels_ms: vec![0.0, 0.0],
+            upmix_config: None,
+        };
+        let mut processor = RealtimeProcessor::new(&profile, 48_000, 2).unwrap();
+        let mut output = [0.0; 2];
+        processor.process_interleaved(&[1.0, 1.0], &mut output, 2);
+
+        let expected_left = 10.0_f32.powf(-6.0 / 20.0);
+        assert!((output[0] - expected_left).abs() < 1e-6);
+        assert!((output[1] - 1.0).abs() < 1e-6);
     }
 
     fn upmix_profile(channel_count: usize, fft_size: usize) -> EqProfile {
@@ -1336,6 +1396,7 @@ mod tests {
             peq_channels: vec![Vec::new(); channel_count],
             fir_channels: Vec::new(),
             channel_names: (1..=channel_count).map(|index| index.to_string()).collect(),
+            level_trim_channels_db: vec![0.0; channel_count],
             delay_channels_ms: vec![0.0; channel_count],
             upmix_config: Some(upmix),
         }
@@ -1511,6 +1572,7 @@ mod tests {
             preamp_db: -6.0,
             fir_channels: Vec::new(),
             noise_profile: None,
+            level_trim_channels_db: vec![0.0],
             delay_channels_ms: vec![0.0],
             distance_compensation: None,
         };

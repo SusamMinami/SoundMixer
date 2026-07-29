@@ -13,12 +13,13 @@
         <div class="status-copy" aria-live="polite">
           <template v-if="resultStatus === 'idle'">
             <span class="eyebrow">主听音位 · 手机相对校准</span>
-            <h2>桌面近场不需要开到房间音响的音量</h2>
+            <h2>先用接近常见内容的参考响度</h2>
             <p>
-              手机放在耳朵位置、麦克风朝上。从轻声交谈音量开始，系统会相对上一步记录的本机底噪判断。
+              手机放在耳朵位置、麦克风朝上。测试粉噪已与正式扫频响度靠近，请把它调到舒适且不刺激的音量。
             </p>
             <div class="volume-targets">
               <span><strong>45–55 dBA</strong>外部声级计参考</span>
+              <span><strong>约 -19 dBFS</strong>测试粉噪数字 RMS</span>
               <span><strong>{{ noiseFloorLabel }}</strong>本手机底噪基线</span>
               <span><strong>≥ {{ MIN_SIGNAL_TO_NOISE_DB }} dB</strong>高于基线</span>
               <span><strong>≥ {{ MIN_SIGNAL_RMS_DBFS }} dBFS</strong>最低输入保护</span>
@@ -58,6 +59,9 @@
           <small v-if="signalAvailable">
             相对通过：RMS ≥ {{ MIN_SIGNAL_RMS_DBFS }} dBFS、比底噪高
             {{ MIN_SIGNAL_TO_NOISE_DB }} dB、峰值低于 {{ MAX_SIGNAL_PEAK_DBFS }} dBFS
+          </small>
+          <small v-if="signalAvailable" class="program-hint">
+            外部节目仍会因母带和播放器设置产生约数 dB 差异；建议同时开启播放器的响度标准化。
           </small>
           <small v-else>
             正在等待手机实时音频
@@ -180,9 +184,9 @@ const resultTitle = computed(() => ({
 }[resultStatus.value]))
 
 const resultMessage = computed(() => ({
-  idle: '该测试只校准手机录音是否清晰且不削波，不代表绝对声压级。',
-  running: '保持手机和音量不动。测试结束后，结果会直接显示在这里。',
-  passed: '当前信号相对本手机底噪已有足够余量，不需要继续调大。',
+  idle: '粉噪使用约 -19 dBFS RMS、-6 dBFS 峰值参考，接近正式扫频但不代表绝对声压级。',
+  running: '保持手机和音量不动。该参考比旧粉噪更接近正式扫频和常见节目响度。',
+  passed: '当前信号相对底噪已有足够余量；保持此音量，不需要为后续扫频继续调大。',
   low: '请小幅提高系统音量或音响音量，然后重新测试。',
   high: '请降低系统或音响音量，避免正式扫频时手机录音削波。',
   noisy: '优先降低环境噪声；房间已安静时，再小幅提高音量后重测。',
@@ -367,6 +371,7 @@ p { margin: 0; color: #6e6e73; line-height: 1.5; }
 .action-area .btn { width: 100%; }
 .action-area small { color: #6e6e73; font-size: 10px; line-height: 1.45; text-align: center; }
 .action-area .knob-hint { color: #9a6700; }
+.action-area .program-hint { color: #315c69; }
 .status-card.running { border-color: #9bc5ee; background: #f5f9fe; }
 .status-card.passed { border-color: #80c990; background: #f7fcf8; }
 .status-card.low, .status-card.high, .status-card.noisy, .status-card.failed { border-color: #efc27a; background: #fffaf2; }

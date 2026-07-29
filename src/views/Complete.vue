@@ -35,6 +35,10 @@
         <div><strong>{{ totalPeqFilters }}</strong><span>逐声道 PEQ 滤波器</span></div>
         <div><strong>{{ calibrationResult.preamp_db.toFixed(1) }} dB</strong><span>安全预衰减</span></div>
         <div><strong>{{ calibrationResult.channel_results.length }}</strong><span>独立校正声道</span></div>
+        <div v-if="levelTrimSummary">
+          <strong>{{ levelTrimSummary }}</strong>
+          <span>较响声道衰减配平</span>
+        </div>
         <div v-if="calibrationResult.distance_compensation">
           <strong>{{ maximumDistanceDelay.toFixed(2) }} ms</strong>
           <span>距离对齐最大延迟</span>
@@ -400,6 +404,16 @@ const totalPeqFilters = computed(() => (
 const maximumDistanceDelay = computed(() => Math.max(
   0,
   ...(calibrationResult.value?.delay_channels_ms ?? []),
+))
+const levelTrimSummary = computed(() => (
+  (calibrationResult.value?.level_trim_channels_db ?? [])
+    .map((trim, index) => {
+      if (trim >= -0.05) return null
+      const channel = calibrationResult.value?.channel_results[index]
+      return `${channel?.label ?? `声道 ${index + 1}`} ${trim.toFixed(1)} dB`
+    })
+    .filter((value): value is string => !!value)
+    .join(' / ')
 ))
 const viewingInactiveProfile = computed(() => (
   !!loadedProfileId.value

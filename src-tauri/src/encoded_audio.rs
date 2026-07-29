@@ -1815,6 +1815,7 @@ mod live_receiver_tests {
                 peq_channels: vec![Vec::new(); 2],
                 fir_channels: Vec::new(),
                 channel_names: vec!["L".to_string(), "R".to_string()],
+                level_trim_channels_db: vec![0.0; 2],
                 delay_channels_ms: vec![0.0; 2],
                 upmix_config: None,
             }))

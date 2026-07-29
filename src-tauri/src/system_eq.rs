@@ -26,6 +26,7 @@ pub struct EqProfile {
     pub peq_channels: Vec<Vec<BiquadFilter>>,
     pub fir_channels: Vec<MixedPhaseFir>,
     pub channel_names: Vec<String>,
+    pub level_trim_channels_db: Vec<f32>,
     pub delay_channels_ms: Vec<f32>,
     pub upmix_config: Option<UpmixConfig>,
 }
@@ -241,7 +242,15 @@ impl SystemEqBackend for EqualizerApoBackend {
             .fir_channels
             .len()
             .max(profile.peq_channels.len())
+            .max(profile.level_trim_channels_db.len())
             .max(profile.delay_channels_ms.len());
+        if profile
+            .level_trim_channels_db
+            .iter()
+            .any(|trim| !trim.is_finite() || !(-12.0..=0.0).contains(trim))
+        {
+            return Err("逐声道电平配平必须在 -12 至 0 dB 之间".to_string());
+        }
         if profile
             .delay_channels_ms
             .iter()
@@ -285,6 +294,13 @@ impl SystemEqBackend for EqualizerApoBackend {
                 .cloned()
                 .unwrap_or_else(|| default_apo_channel_name(index).to_string());
             lines.push(format!("Channel: {channel_name}"));
+            if let Some(trim_db) = profile
+                .level_trim_channels_db
+                .get(index)
+                .filter(|trim| **trim < -0.05)
+            {
+                lines.push(format!("Preamp: {trim_db:.1} dB"));
+            }
             if let Some(delay_ms) = profile
                 .delay_channels_ms
                 .get(index)
@@ -576,6 +592,7 @@ mod tests {
             peq_channels: vec![Vec::new(), Vec::new()],
             fir_channels: vec![fir.clone(), fir],
             channel_names: vec!["L".to_string(), "R".to_string()],
+            level_trim_channels_db: vec![-1.5, 0.0],
             delay_channels_ms: vec![1.25, 0.0],
             upmix_config: None,
         };
@@ -586,6 +603,7 @@ mod tests {
         assert!(managed.contains("# TUNING_EXPERT_ENABLED"));
         assert!(managed.contains("Channel: L"));
         assert!(managed.contains("Channel: R"));
+        assert!(managed.contains("Preamp: -1.5 dB"));
         assert!(managed.contains("Delay: 1.250 ms"));
         assert!(managed.contains("Convolution: tuning-expert/correction-ch1.wav"));
         assert!(root_config.contains("Include: peace.txt"));
@@ -632,6 +650,7 @@ mod tests {
             peq_channels: vec![Vec::new(); 6],
             fir_channels: Vec::new(),
             channel_names: (1..=6).map(|index| index.to_string()).collect(),
+            level_trim_channels_db: vec![0.0; 6],
             delay_channels_ms: vec![0.0; 6],
             upmix_config: Some(UpmixConfig::default()),
         };
@@ -671,6 +690,7 @@ mod tests {
             peq_channels: vec![Vec::new(); 4],
             fir_channels: Vec::new(),
             channel_names: (1..=4).map(|index| index.to_string()).collect(),
+            level_trim_channels_db: vec![0.0; 4],
             delay_channels_ms: vec![0.0; 4],
             upmix_config: Some(UpmixConfig::default()),
         };

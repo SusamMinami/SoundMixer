@@ -280,6 +280,7 @@ mod tests {
                 rms_dbfs: -50.0,
                 peak_dbfs: -30.0,
             }),
+            level_trim_channels_db: vec![0.0],
             delay_channels_ms: vec![0.0],
             distance_compensation: None,
         }

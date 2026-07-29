@@ -48,7 +48,7 @@
               @click="config.listeningMode = 'fixed-position'"
             >
               <strong>固定听音位</strong>
-              <span>沙发、桌面或家庭影院甜点位；五点 ESS，支持相位校正。</span>
+              <span>沙发、桌面或家庭影院甜点位；七点三维 ESS，支持相位校正。</span>
             </button>
             <button
               type="button"

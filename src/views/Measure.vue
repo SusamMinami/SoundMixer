@@ -20,6 +20,61 @@
         </span>
       </section>
 
+      <section
+        v-if="hasMeasuredResponse"
+        class="panel measurement-feedback"
+        :class="{ complete: allComplete }"
+      >
+        <div class="feedback-heading">
+          <div>
+            <span class="eyebrow">{{ allComplete ? '空间测量总结' : '实时测量反馈' }}</span>
+            <h3>
+              {{
+                wholeRoom
+                  ? '全屋空间响应已生成'
+                  : allComplete
+                    ? `${measurementPoints.length} 个三维位置已汇总`
+                    : `${completedCount} 条位置曲线已加入`
+              }}
+            </h3>
+          </div>
+          <div class="feedback-count" aria-live="polite">
+            <strong>{{ completedCount }}</strong>
+            <span>/ {{ totalMeasurements }} {{ wholeRoom ? '声道' : '位置' }}</span>
+          </div>
+        </div>
+        <p class="feedback-copy">
+          {{
+            allComplete
+              ? wholeRoom
+                ? '曲线来自逐声道移动麦克风扫描，下一步将生成适合大范围聆听的稳定 PEQ。'
+                : '水平与高度采样已经完成。亮蓝线为加权空间平均，校正会保留主听音位相位并避开位置不稳定的提升。'
+              : latestCompletedPoint === null
+                ? '已恢复之前完成的位置；继续测量后，新曲线会在这里叠加。'
+                : `${measurementPoints[latestCompletedPoint]?.label ?? '当前位置'}已完成，新曲线和空间平均已更新。`
+          }}
+        </p>
+        <canvas
+          ref="chartCanvas"
+          width="720"
+          height="276"
+          role="img"
+          :aria-label="chartAriaLabel"
+        ></canvas>
+        <div class="result-legend">
+          <span
+            v-for="entry in completedPointResults"
+            :key="entry.point.id"
+            :class="{ latest: entry.index === latestCompletedPoint }"
+          >
+            <i :style="{ background: pointColor(entry.index) }"></i>{{ entry.point.label }}
+          </span>
+          <span class="average-label">
+            <i class="average"></i>{{ wholeRoom ? '全屋空间平均' : '加权空间平均' }}
+          </span>
+        </div>
+      </section>
+
       <section class="panel">
         <div class="progress-row">
           <span class="eyebrow">测量进度</span>
@@ -27,8 +82,8 @@
         </div>
         <div v-if="!wholeRoom" class="points">
           <button
-            v-for="(name, index) in pointNames"
-            :key="name"
+            v-for="(point, index) in measurementPoints"
+            :key="point.id"
             class="point"
             :class="{
               active: currentPoint === index + 1,
@@ -40,8 +95,8 @@
           >
             <span>{{ index + 1 }}</span>
             <div>
-              <strong>{{ name }}</strong>
-              <small>{{ pointStatus(index + 1) }}</small>
+              <strong>{{ point.label }}</strong>
+              <small>{{ pointOffsetLabel(point) }} · {{ pointStatus(index + 1) }}</small>
             </div>
           </button>
         </div>
@@ -74,9 +129,10 @@
           <span class="eyebrow">{{ currentPointName }}</span>
           <h3>{{ measuring ? phaseText : '把手机移动到该位置' }}</h3>
           <p>
-            手机麦克风朝上并保持与耳朵高度一致。点击开始后请保持安静，系统会依次播放
+            手机麦克风朝上并保持姿态一致。点击开始后请保持安静，系统会依次播放
             {{ channelSequenceDescription }}扫频。
           </p>
+          <p class="position-hint">{{ currentPointHint }}</p>
           <SpeakerLayout3D
             v-if="measuring"
             class="measurement-model"
@@ -164,25 +220,14 @@
 
         <div v-else class="result-area">
           <span class="eyebrow">真实测量结果</span>
-          <h3>{{ wholeRoom ? '全屋覆盖扫描已完成' : '五个位置已完成' }}</h3>
+          <h3>{{ wholeRoom ? '全屋覆盖扫描已完成' : '三维听音区域测量已完成' }}</h3>
           <p>
             {{
               wholeRoom
-                ? '曲线来自移动麦克风的 Welch 功率谱平均；下一步只生成适合大范围聆听的稳定 PEQ。'
-                : '细线为五个听音位置，亮蓝线为空间平均频响。下一步将基于该数据生成校正。'
+                ? '所有声道均已完成空间扫描，可以进入目标曲线设置。'
+                : `已完成 ${measurementPoints.length} 个位置、共 ${measurementPoints.length * roomChannels.length} 次逐声道扫频。下一步将基于三维空间数据生成校正。`
             }}
           </p>
-          <canvas
-            ref="chartCanvas"
-            width="680"
-            height="280"
-            role="img"
-            :aria-label="wholeRoom ? '全屋移动麦克风空间平均频率响应' : '五个听音位置的频率响应和空间平均曲线'"
-          ></canvas>
-          <div class="result-legend">
-            <span><i class="positions"></i>{{ wholeRoom ? '逐声道空间平均' : '五个位置' }}</span>
-            <span><i class="average"></i>空间平均</span>
-          </div>
         </div>
       </section>
     </div>
@@ -214,8 +259,9 @@ import {
   playRoomScanSignal,
   submitMeasurementRecording,
   submitRoomScanRecording,
-  type MeasurementChannel,
   type FailedMeasurementInfo,
+  type MeasurementChannel,
+  type MeasurementPoint,
 } from '../services/backend'
 import { measurementPeer } from '../services/webrtc'
 import {
@@ -241,6 +287,7 @@ const phaseText = ref('')
 const errorMessage = ref('')
 const nextPointNotice = ref('')
 const chartCanvas = ref<HTMLCanvasElement | null>(null)
+const latestCompletedPoint = ref<number | null>(null)
 const activeChannels = ref<SpeakerChannelId[]>([])
 const captured: number[] = []
 let capturedSampleRate = 48000
@@ -251,15 +298,26 @@ let captureSequence = 0
 let activeCaptureId: number | null = null
 let forcedRetryChannelIndex: number | null = null
 
-const pointNames = [
-  '主听音位',
-  '前方 30 cm',
-  '后方 30 cm',
-  '左侧 30 cm',
-  '右侧 30 cm',
+const fallbackMeasurementPoints: MeasurementPoint[] = [
+  { id: 'center', label: '主听音位', offset_cm: [0, 0, 0], weight: 0.30 },
+  { id: 'front', label: '前方 30 cm', offset_cm: [0, 30, 0], weight: 0.11666667 },
+  { id: 'back', label: '后方 30 cm', offset_cm: [0, -30, 0], weight: 0.11666667 },
+  { id: 'left', label: '左侧 30 cm', offset_cm: [-30, 0, 0], weight: 0.11666667 },
+  { id: 'right', label: '右侧 30 cm', offset_cm: [30, 0, 0], weight: 0.11666667 },
+  { id: 'above', label: '上方 15 cm', offset_cm: [0, 0, 15], weight: 0.11666667 },
+  { id: 'below', label: '下方 15 cm', offset_cm: [0, 0, -15], weight: 0.11666667 },
 ]
-const currentPointName = computed(() => pointNames[currentPoint.value - 1])
 const wholeRoom = computed(() => config.listeningMode === 'whole-room')
+const measurementPoints = computed(() => (
+  measurementSession.value?.measurement_points.length
+    ? measurementSession.value.measurement_points
+    : fallbackMeasurementPoints
+))
+const currentMeasurementPoint = computed(
+  () => measurementPoints.value[currentPoint.value - 1] ?? measurementPoints.value[0],
+)
+const currentPointName = computed(() => currentMeasurementPoint.value?.label ?? '当前位置')
+const currentPointHint = computed(() => placementHint(currentMeasurementPoint.value))
 const roomChannels = computed(() => (
   measurementSession.value?.channels
   ?? (config.deviceType === '5.1'
@@ -291,7 +349,7 @@ const currentRoomChannelLabel = computed(
   () => roomChannels.value[currentRoomChannel.value]?.label ?? '当前声道',
 )
 const totalMeasurements = computed(() => (
-  wholeRoom.value ? roomChannels.value.length : pointNames.length
+  wholeRoom.value ? roomChannels.value.length : measurementPoints.value.length
 ))
 const completedCount = computed(() => (
   wholeRoom.value
@@ -302,6 +360,24 @@ const allComplete = computed(() => (
   completedCount.value === totalMeasurements.value
   && failedMeasurements.value.length === 0
 ))
+const completedPointResults = computed(() => (
+  wholeRoom.value
+    ? []
+    : measurementPoints.value.flatMap((point, index) => {
+        const result = measurementResults.value[index]
+        return result ? [{ point, index, result }] : []
+      })
+))
+const hasMeasuredResponse = computed(() => (
+  wholeRoom.value
+    ? allComplete.value && measurementResults.value.some(Boolean)
+    : completedPointResults.value.length > 0
+))
+const chartAriaLabel = computed(() => (
+  wholeRoom.value
+    ? '全屋移动麦克风空间平均频率响应'
+    : `${completedPointResults.value.map(({ point }) => point.label).join('、')}的频率响应，以及当前加权空间平均曲线`
+))
 const layoutId = computed(() => layoutForDeviceType(config.deviceType))
 const currentPointFailures = computed(() => pointFailures(currentPoint.value))
 const currentRoomFailure = computed(
@@ -310,6 +386,35 @@ const currentRoomFailure = computed(
       && failure.channel_index === currentRoomChannel.value,
   ) ?? null,
 )
+
+function placementHint(point?: MeasurementPoint) {
+  if (!point || point.id === 'center') {
+    return '手机位于日常听音时耳朵所在位置，麦克风朝上。'
+  }
+  const [x, y, z] = point.offset_cm
+  if (z > 0) {
+    return `从主听音位垂直抬高约 ${z} cm，手机不要前后偏移，麦克风继续朝上。`
+  }
+  if (z < 0) {
+    return `从主听音位垂直降低约 ${Math.abs(z)} cm，手机不要前后偏移，麦克风继续朝上。`
+  }
+  if (y > 0) return `从主听音位向前、朝音箱方向移动约 ${y} cm，保持耳朵高度。`
+  if (y < 0) return `从主听音位向后移动约 ${Math.abs(y)} cm，保持耳朵高度。`
+  if (x > 0) return `从主听音位向右移动约 ${x} cm，保持耳朵高度。`
+  return `从主听音位向左移动约 ${Math.abs(x)} cm，保持耳朵高度。`
+}
+
+function pointOffsetLabel(point: MeasurementPoint) {
+  const [x, y, z] = point.offset_cm
+  if (x === 0 && y === 0 && z === 0) return '相位与时间基准'
+  if (z !== 0) return `垂直 ${z > 0 ? '+' : ''}${z} cm`
+  return `水平 ${Math.max(Math.abs(x), Math.abs(y))} cm`
+}
+
+function pointColor(index: number, alpha = 1) {
+  const hues = [198, 224, 258, 292, 164, 42, 14]
+  return `hsla(${hues[index % hues.length]}, 76%, 70%, ${alpha})`
+}
 
 function pointFailures(point: number) {
   return failedMeasurements.value.filter((failure) => failure.point_index === point)
@@ -338,6 +443,7 @@ function selectRoomChannel(index: number) {
 }
 
 async function measurePoint() {
+  const measuredPointIndex = currentPoint.value - 1
   errorMessage.value = ''
   nextPointNotice.value = ''
   measuring.value = true
@@ -357,7 +463,7 @@ async function measurePoint() {
     measurementPeer.send({
       type: 'measurement-point',
       point: currentPoint.value,
-      total: pointNames.length,
+      total: measurementPoints.value.length,
       name: currentPointName.value,
     })
     const channels = session.channels
@@ -407,16 +513,18 @@ async function measurePoint() {
     if (failures.length) {
       await restoreMeasurementSession()
       errorMessage.value = `以下声道未完成，可单独重测：${failures.join('；')}`
+    } else if (measurementResults.value[measuredPointIndex]) {
+      latestCompletedPoint.value = measuredPointIndex
     }
-    const nextIncomplete = pointNames.findIndex(
+    const nextIncomplete = measurementPoints.value.findIndex(
       (_, index) => !measurementResults.value[index] || pointFailures(index + 1).length > 0,
     )
     if (!failures.length && nextIncomplete >= 0) {
       currentPoint.value = nextIncomplete + 1
-      nextPointNotice.value = `当前位置完成，下一步：${pointNames[nextIncomplete]}`
+      nextPointNotice.value = `当前位置完成，下一步：${measurementPoints.value[nextIncomplete].label}`
     }
     await nextTick()
-    if (allComplete.value) drawChart()
+    if (hasMeasuredResponse.value) drawChart()
   } catch (error) {
     if (activeCaptureId !== null) {
       try { await measurementPeer.stopMeasurement(activeCaptureId) } catch {}
@@ -542,7 +650,17 @@ function retryFailedMeasurement(failure: FailedMeasurementInfo) {
 
 function drawChart() {
   const canvas = chartCanvas.value
-  if (!canvas || measurementResults.value.length === 0) return
+  if (!canvas) return
+  const chartEntries = wholeRoom.value
+    ? measurementResults.value.flatMap((result, index) => (
+        result ? [{ result, index, weight: 1 }] : []
+      ))
+    : completedPointResults.value.map(({ result, index, point }) => ({
+        result,
+        index,
+        weight: point.weight,
+      }))
+  if (!chartEntries.length) return
   const context = canvas.getContext('2d')
   if (!context) return
   const width = canvas.width
@@ -581,23 +699,35 @@ function drawChart() {
     context.fillText(frequency >= 1000 ? `${frequency / 1000}k` : `${frequency}`, x, plot.bottom + 19)
   }
 
-  const reference = measurementResults.value[0]
-  const normalizedResults = measurementResults.value.map((result) => {
+  const reference = chartEntries[0].result
+  const normalizedResults = chartEntries.map((entry) => {
+    const result = entry.result
     const mid = result.magnitude_db.filter((_, index) => {
       const frequency = result.frequencies_hz[index]
       return frequency >= 300 && frequency <= 1000
     })
     const level = mid.reduce((sum, value) => sum + value, 0) / Math.max(1, mid.length)
-    return result.magnitude_db.map((value) => value - level)
+    return {
+      ...entry,
+      values: result.magnitude_db.map((value) => value - level),
+    }
   })
-  normalizedResults.forEach((values, resultIndex) => {
-    drawResultLine(values, `hsla(${194 + resultIndex * 8}, 62%, 66%, .28)`, 1)
+  normalizedResults.forEach(({ values, index }) => {
+    const latest = index === latestCompletedPoint.value
+    context.save()
+    if (latest) {
+      context.shadowColor = pointColor(index, 0.72)
+      context.shadowBlur = 8
+    }
+    drawResultLine(values, pointColor(index, latest ? 0.94 : 0.42), latest ? 1.9 : 1.1)
+    context.restore()
   })
+  const weightSum = chartEntries.reduce((sum, entry) => sum + entry.weight, 0)
   const average = reference.magnitude_db.map((_, index) => {
-    const linear = measurementResults.value.reduce(
-      (sum, result) => sum + 10 ** (result.magnitude_db[index] / 20),
+    const linear = chartEntries.reduce(
+      (sum, entry) => sum + 10 ** (entry.result.magnitude_db[index] / 20) * entry.weight,
       0,
-    ) / measurementResults.value.length
+    ) / Math.max(weightSum, 1e-6)
     return 20 * Math.log10(linear)
   })
   const averageMid = average.filter((_, index) => {
@@ -640,19 +770,14 @@ function setPhase(value: string) {
 function publishMobileWorkflow() {
   const complete = allComplete.value
   const title = complete
-    ? wholeRoom.value ? '全屋覆盖扫描已完成' : '五个位置测量已完成'
+    ? wholeRoom.value
+      ? '全屋覆盖扫描已完成'
+      : `${measurementPoints.value.length} 个三维位置测量已完成`
     : measuring.value
       ? phaseText.value || '正在开始测量'
       : wholeRoom.value
         ? `准备扫描${currentRoomChannelLabel.value}`
         : `准备测量${currentPointName.value}`
-  const positionHints = [
-    '手机位于日常听音时耳朵所在位置，麦克风朝上。',
-    '从主听音位向前、朝音箱方向移动约 30 cm，保持耳朵高度。',
-    '从主听音位向后移动约 30 cm，保持耳朵高度。',
-    '从主听音位向左移动约 30 cm，保持耳朵高度。',
-    '从主听音位向右移动约 30 cm，保持耳朵高度。',
-  ]
   measurementPeer.publishWorkflow({
     stage: complete ? 'complete' : 'measurement',
     eyebrow: wholeRoom.value ? '全屋移动测量' : '固定听音位测量',
@@ -664,7 +789,7 @@ function publishMobileWorkflow() {
         : '开始后会逐声道播放扫频。保持手机静止、房间安静，并等待该位置全部声道完成。',
     placementHint: wholeRoom.value
       ? '不要靠近音箱、遮挡麦克风或在扫描过程中调整音量。'
-      : positionHints[currentPoint.value - 1],
+      : currentPointHint.value,
     levelMode: 'signal',
     busy: measuring.value,
     progress: {
@@ -716,7 +841,7 @@ onMounted(() => {
   disposeStatus = measurementPeer.onStatus((status) => {
     if (status.connected) publishMobileWorkflow()
   })
-  if (allComplete.value) nextTick(drawChart)
+  if (hasMeasuredResponse.value) nextTick(drawChart)
 })
 onUnmounted(() => {
   if (activeCaptureId !== null) {
@@ -743,6 +868,14 @@ const back = () => router.push(routeBeforeMeasurement(
 .recovery-banner small { max-width: 560px; margin-top: 2px; overflow: hidden; color: #6e6e73; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
 .failure-count { flex: none; color: #9a4d00; font-size: 10px; font-weight: 700; }
 .panel { padding: 22px; border: 1px solid #e5e5e7; border-radius: 18px; background: #fff; }
+.measurement-feedback { grid-column: 1 / -1; padding: 18px 20px; background: linear-gradient(145deg, #fbfeff, #f4fbfd); }
+.measurement-feedback.complete { border-color: #b8dfc2; background: linear-gradient(145deg, #fbfffc, #f2fbf5); }
+.feedback-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
+.feedback-heading h3 { margin: 5px 0 0; font-size: 19px; }
+.feedback-count { display: flex; align-items: baseline; gap: 4px; flex: none; color: #6e6e73; }
+.feedback-count strong { color: #087f9a; font: 700 28px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.feedback-count span { font-size: 10px; }
+.feedback-copy { margin: 7px 0 0; font-size: 11px; }
 .progress-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
 .eyebrow { color: #0066cc; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .6px; }
 .points { display: flex; flex-direction: column; gap: 8px; }
@@ -758,6 +891,7 @@ const back = () => router.push(routeBeforeMeasurement(
 .instruction, .result-area { width: 100%; text-align: center; }
 h3 { margin: 9px 0; color: #1d1d1f; font-size: 24px; }
 p { color: #6e6e73; line-height: 1.55; }
+.position-hint { margin: 10px 0 0; padding: 9px 11px; border-radius: 9px; background: #f2f8ff; color: #31566b; font-size: 11px; }
 .measurement-waveform { margin: 18px 0; }
 .measurement-model { margin: 18px 0 12px; }
 .failed-channel-list { display: grid; gap: 6px; margin: 12px 0; }
@@ -769,12 +903,23 @@ p { color: #6e6e73; line-height: 1.55; }
 .scan-guidance strong { display: block; margin-bottom: 3px; color: #1d1d1f; font-size: 11px; }
 .next-point-notice { margin-top: 10px; color: #187a31; font-size: 12px; font-weight: 600; }
 .error { margin-top: 14px; color: #b42318; }
-canvas { width: 100%; height: auto; margin-top: 20px; border-radius: 10px; background: #071521; }
-.result-legend { display: flex; justify-content: center; gap: 20px; margin-top: 10px; color: #6e6e73; font-size: 10px; }
+canvas { display: block; width: 100%; height: auto; margin-top: 14px; border-radius: 10px; background: #071521; }
+.result-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 15px; margin-top: 10px; color: #6e6e73; font-size: 10px; }
+.result-legend span { transition: color .2s ease, font-weight .2s ease; }
+.result-legend span.latest { color: #087f9a; font-weight: 700; animation: curve-arrive .35s ease-out; }
 .result-legend i { display: inline-block; width: 18px; height: 3px; margin-right: 6px; vertical-align: middle; }
-.result-legend .positions { background: rgba(45, 170, 210, .45); }
 .result-legend .average { background: #2dd4ff; box-shadow: 0 0 8px rgba(45, 212, 255, .5); }
+@keyframes curve-arrive {
+  from { opacity: .35; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
 @media (max-width: 700px) {
   .measure-page, .scan-guidance { grid-template-columns: 1fr; }
+  .feedback-heading { align-items: center; }
+  .feedback-copy { text-align: left; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .result-legend span { transition: none; }
+  .result-legend span.latest { animation: none; }
 }
 </style>

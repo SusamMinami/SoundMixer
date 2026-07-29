@@ -93,7 +93,7 @@
       <section class="panel">
         <canvas ref="curveCanvas" width="760" height="300"></canvas>
         <div class="legend">
-          <span><i class="measured"></i>{{ wholeRoom ? '全屋空间平均' : '五点平均' }}</span>
+          <span><i class="measured"></i>{{ wholeRoom ? '全屋空间平均' : '三维多点平均' }}</span>
           <span><i class="target"></i>目标曲线</span>
         </div>
 
@@ -135,13 +135,14 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import WizardLayout from '../components/WizardLayout.vue'
 import { curveStep, wizardTotalSteps } from '../models/workflow'
-import { summarizeMeasurements } from '../models/measurementSummary'
+import { summarizeMeasurements, weightedMeasurementAverage } from '../models/measurementSummary'
 import { clearFormalMeasurements, generateCorrection } from '../services/backend'
 import { isPro } from '../stores/account'
 import {
   calibrationResult,
   config,
   measurementResults,
+  measurementSession,
   resetFormalMeasurements,
   subwooferHardwareValidated,
   subwooferIntegration,
@@ -285,13 +286,10 @@ function drawCurve() {
     context.fillText(`${db > 0 ? '+' : ''}${db}`, 10, y + 4)
   }
 
-  const average = first.magnitude_db.map((_, index) => {
-    const linear = measurementResults.value.reduce(
-      (sum, result) => sum + 10 ** (result.magnitude_db[index] / 20),
-      0,
-    ) / measurementResults.value.length
-    return 20 * Math.log10(linear)
-  })
+  const average = weightedMeasurementAverage(
+    measurementResults.value,
+    wholeRoom.value ? [] : measurementSession.value?.measurement_points,
+  )
   const mid = average.filter((_, index) => {
     const frequency = first.frequencies_hz[index]
     return frequency >= 300 && frequency <= 1000
