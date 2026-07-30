@@ -1,12 +1,12 @@
 # AI Handoff：调音专家
 
-> 最后更新：2026-07-29
+> 最后更新：2026-07-30
 >
 > 当前平台：Windows APO 与 macOS Core Audio Process Tap 共享同一测量、校正和真实复测流程
 >
-> 状态：`0.2.0` 已接入 `samluo.top` 自有域名、游客/邮箱账户与人工会员、完整测量/校正/真实复测、命名方案、Windows VST2、macOS Process Tap PCM 上混，以及可从首页一键启动的 AC-3/DTS Core IEC 61937 实时上混原型；真实 30 分钟源码流、热插拔/睡眠、精确声道映射、授权生产编码器和正式 Developer ID 发布仍待验收
+> 状态：`0.2.0` 已接入 `samluo.top` 自有域名、游客/邮箱账户与人工会员、完整测量/校正/真实复测、命名方案、Windows VST2、macOS Process Tap PCM 上混，以及 Windows/macOS Dolby Digital Plus/AC-3/DTS Core IEC 61937 实时上混原型；真实 30 分钟源码流、热插拔/睡眠、精确声道映射、授权生产编码器和正式签名发布仍待验收
 
-> Git 整合基线：`origin/main@3777aea`（自有域名与 Windows 流程）；账户、校正和实时环绕上混功能提交已 rebase 到该基线之后。
+> Git 整合基线：`origin/main@b4faadb`；当前分支继续包含 LPCM/DD+/AC-3/DTS 输出策略、Windows 源码桥和全功能测试 Release 特性。
 
 ## 0. 商业模式与授权
 
@@ -43,14 +43,14 @@
 
 - Vue 生产构建已修复，状态迁移到 `src/stores/tuning.ts`。
 - Tauri 2 动态状态栏已接通：工作中与旁路/未配置使用不同波形图标；右键菜单显示当前状态、校正勾选开关和全部本地方案，前端应用/保存/删除/旁路与托盘切换后都会重建菜单和 tooltip。
-- 首页改为紧凑双栏控制台：左侧集中输出/校正选择和测量入口，右侧由 `UpmixControlPanel.vue` 独占并作为主要操作；响应式断点从 800/900px 下调到约 660px，标准 800–900px Tauri 窗口不会再纵向堆叠。“先浏览，再决定是否注册”横幅已移除，账户入口仍固定在右上角。上混面板统一原生多声道 PCM 与 macOS HDMI 源码路径，不依赖测量，默认可使用中性 4.0/5.1 处理链；已有方案仅作为 PEQ/FIR、Delay、逐声道电平配平和用户 EQ 的可选叠加层。
+- 首页改为紧凑双栏控制台：左侧集中输出/校正选择和测量入口，右侧由 `UpmixControlPanel.vue` 独占并作为主要操作；响应式断点从 800/900px 下调到约 660px，标准 800–900px Tauri 窗口不会再纵向堆叠。“先浏览，再决定是否注册”横幅已移除，账户入口仍固定在右上角。上混面板提供自动、多声道 LPCM、Dolby Digital Plus、DTS Core 和 AC-3 五档方案；自动模式按 `LPCM → Dolby Digital Plus → DTS Core → AC-3` 选择，手动锁定不可用格式时不会静默回退。Windows 压缩源码要求选择不同的 48 kHz loopback 源，首版只支持纯上混。
 - `PageBackButton.vue` 统一所有非首页页面的左下角返回入口；向导第一页显示“返回首页”，其余步骤显示“上一步”，登录、账户和完成页复用同一组件。
 - `buttonFeedback.ts` 通过事件委托为全部桌面按钮提供按压缩放、亮度变化和低音量双音反馈；手机控制台同步实现相同反馈，减少动态效果模式只保留颜色反馈。
 - Rust 平台能力表统一隔离 Windows/macOS 文案、按钮和后端能力，不再用浏览器 UA 决定生产功能。
 - CPAL 枚举 Windows 输出设备，UI 选择结果会传入每次扫频。
 - Windows 输出设备使用 MMDevice endpoint GUID 稳定标识，并显示采样率、声道数和 APO 状态。
 - Windows 额外读取 endpoint form factor、共享模式扬声器掩码和位置；HDMI/DisplayPort 会明确标记，UI 不把驱动回报的声道数表述为已识别实体音箱。
-- HDMI 电视可能透传 AC-3/DTS/Atmos 压缩码流，但系统若只协商双声道 PCM，应用不能直接写入第 3–6 声道。日常上混与逐声道测量已在 UI 中明确拆开：双声道 HDMI 可从首页走 AC-3/DTS 源码上混，测量向导仍要求 4/6 声道 PCM，因为扫频必须逐个寻址音箱；不再显示“正式输出仍不发送 AC-3/DTS”的过时文案。macOS 设备不依赖 CPAL 的 `is_hdmi` 标记，而是自动探测 encoded physical format；合格 `cac3` 路径同时作为 AC-3 与 DTS Core 的 IEC 61937 候选，DTS 仍标记为依赖电视/功放兼容。
+- HDMI 电视可能透传 DD+/AC-3/DTS/Atmos 压缩码流，但系统若只协商双声道 PCM，应用不能直接写入第 3–6 声道。日常上混与逐声道测量已在 UI 中明确拆开：端点公开 4/6 声道时首页优先走无损 LPCM，双声道 HDMI 再按能力走压缩源码；测量向导仍要求 4/6 声道 PCM。macOS 自动探测 encoded physical format；Windows 用 Endpoint GUID 打开 `IAudioClient`，分别探测 DD+/Dolby Digital/DTS IEC 61937 独占格式，驱动未报告支持时不会仅凭 HDMI 名称启用方案。
 - 桌面生成 5 秒、20 Hz–20 kHz ESS；立体声播放左右声道，4.0 按 `FL/FR/RL/RR` 播放四个离散声道，5.1 按 `L/R/C/LFE/SL/SR` 播放六个离散声道。
 - 输出设备断开、流错误或超时会终止扫频，不再无限等待。
 - 七个三维空间位置；2.0/2.1 共 14 个后端记录，4.0 共 28 个，5.1 共 42 个。点位的 `x/y/z` 偏移与权重随会话持久化，旧清单缺少点位字段时恢复为原五点。
@@ -218,26 +218,26 @@ Include: tuning-expert.txt
 
 ```text
 src-tauri/target/release/tuning-expert.exe
-src-tauri/target/release/bundle/nsis/调音专家_0.2.0_x64-setup.exe
+src-tauri/target/release/bundle/nsis/调音专家_0.2.0_x64-test-setup.exe
 ```
 
 当前源码开发构建 SHA-256：
 
 ```text
 tuning-expert.exe
-8FE87ED27D837938EE45CC6643FC827A5BB8EF5FFE331152CEDF72C8F82212E3
+F3CED201B71081D83E0B1ECA64AF1A9AF8D1FC0BA34B3AC5BE05C66483E759EE
 
-调音专家_0.2.0_x64-setup.exe
-E235A8C0B844BBB2D48C0F56C8446D8C860E025A1578B0EF9698FBBB141251A3
+调音专家_0.2.0_x64-test-setup.exe
+A7065FA6D68E0721F942B1C1A4D4D7C975F74B5C9145266037E5C9257EB2C7C1
 
 tuning_expert_upmix.dll（6×6）
-4FABC846642CCD1FF00D8B0476C4E49B6D9DCDF1364B078D42E629F7C9CC21FA
+931F8F34AA85ED20ECA17A58BC486D47BBCA1919D41F9EDF8988BE7EF1233643
 
 tuning_expert_upmix_40.dll（4×4）
-6C4A15FBCCFA2039CE7EA2A525BC296B3324E620954743C49362B31937EFF2E8
+9A6CEE212CE2621E7990D75C85C32514E8F15B7FF452F993F4834896375AA21B
 ```
 
-该构建使用 `--no-sign` 完成本地 release/NSIS 打包，安装包大小为 `6,981,603` 字节，未做 Authenticode 或 Updater 签名。打包内容包含最新 `mobile-web/index.html`、内置 LAN HTTPS 服务、`mobile.samluo.top` / `api.samluo.top` 默认入口，以及 `plugins/tuning-expert-upmix-40.dll` 和 `plugins/tuning-expert-upmix-51.dll`。生产发布前必须配置许可证公钥、代码签名证书和 `TAURI_SIGNING_PRIVATE_KEY` 后重新构建并重算哈希。
+该构建使用 `--no-sign --features test-entitlement` 完成本地 release/NSIS 打包，安装包大小为 `4,845,801` 字节，未做 Authenticode 或 Updater 签名。`test-entitlement` 会在 Rust 后端直接开放 Pro 并在账户页显示“全功能测试构建”，只允许用于本地实机验证。打包内容包含最新 `mobile-web/index.html`、内置 LAN HTTPS 服务、`mobile.samluo.top` / `api.samluo.top` 默认入口，以及 `plugins/tuning-expert-upmix-40.dll` 和 `plugins/tuning-expert-upmix-51.dll`。生产发布前必须移除测试特性，配置许可证公钥、代码签名证书和 `TAURI_SIGNING_PRIVATE_KEY` 后重新构建并重算哈希。
 
 ### 2.6 账户与授权
 
@@ -253,7 +253,7 @@ tuning_expert_upmix_40.dll（4×4）
 - 账户页改为人工核款说明，不显示占位二维码；用户付款备注注册邮箱，管理员核对后执行 `npm run grant-pro`。
 - 授权 Worker 使用 D1 保存用户、会话和订单。
 - 微信使用 API v3 Native Pay；支付宝使用当面付预下单和订单查询。
-- 所有 debug 构建默认启用本地 Pro 测试授权，可通过 `TUNING_EXPERT_DEV_AUTH=free` 覆盖为免费版；该路径由 `debug_assertions` 隔离，不会进入 release 构建。release 仍必须通过真实 Ed25519 许可证。
+- 所有 debug 构建默认启用本地 Pro 测试授权，可通过 `TUNING_EXPERT_DEV_AUTH=free` 覆盖为免费版。Windows 测试 Release 显式使用 Cargo `test-entitlement` 特性开放全部功能；不带该特性的普通 Release 仍必须通过真实 Ed25519 许可证。
 - 授权 Worker 已部署到 `https://api.samluo.top`；`workers.dev` 地址仅保留为底层服务地址。
 - D1 位于 APAC，`0001`–`0004` 迁移、Ed25519/会话 Secret、Owner 专业版账户、邮箱登录、人工会员审计和许可证验签冒烟测试已完成。
 - `/v1/auth/config` 当前返回邮箱登录 `true`，微信、支付宝、QQ 登录均为 `false`；只有对应 Worker Secrets 完整配置后，桌面按钮才会启用。
@@ -309,7 +309,7 @@ src/views/ChannelVerification.vue    逐声道物理映射确认
 src/views/PlacementGuide.vue         左右声道自动摆位检查
 src/views/Measure.vue                布局驱动的 2/6 声道采集编排
 src/views/Welcome.vue                输出设备/方案/开关为主的日常调音控制台
-src/components/UpmixControlPanel.vue PCM/AC-3/DTS 统一上混启停、预填充和故障状态
+src/components/UpmixControlPanel.vue LPCM/DD+/AC-3/DTS 策略、启停、预填充和故障状态
 src/components/GraphicEqualizer.vue  自动校正 + 用户音色的 32 段 EQ
 src/services/appUpdater.ts           GitHub Releases 自动更新
 src-tauri/src/auth.rs                桌面账户与离线许可证
@@ -325,7 +325,7 @@ crates/dsp-core/src/measurement.rs   ESS 与反卷积
 crates/dsp-core/src/peq.rs           PEQ
 crates/dsp-core/src/fir.rs           混合相位 FIR
 crates/dsp-core/src/upmix.rs         流式 2.0→4.0/5.1 中心/环境上混
-crates/encoded-audio/                AC-3/DTS Core FFmpeg 原型、帧解析与 IEC 61937 自检
+crates/encoded-audio/                DD+/AC-3/DTS Core FFmpeg 原型、帧解析与 IEC 61937 自检
 crates/upmix-vst-common/             共享 VST2 实时处理适配层
 crates/upmix-vst/                    Equalizer APO 6 入 6 出 VST2 与 host smoke
 crates/upmix-vst40/                  Equalizer APO 4 入 4 出 VST2
@@ -425,10 +425,10 @@ open_apo_device_selector
 ```text
 Python DSP              5 passed
 Rust dsp-core           16 passed
-Rust encoded-audio      17 passed
+Rust encoded-audio      19 passed
 Rust VST2 host smoke    passed (4x4/6x6 center, ambience, native bypass)
 Tauri backend macOS     47 passed, 2 ignored live tests
-Tauri backend Windows   36 passed（远端基线）
+Tauri backend Windows   50 passed; test-entitlement 51 passed
 Windows-only APO        5 tests
 Vue typecheck/build     passed, Vite 8.1.5
 Auth Worker check       passed
@@ -497,8 +497,9 @@ Windows SDK NuGet 内容位于忽略目录 `.tooling/windows-sdk`。不要再放
 - Equalizer APO 安装器未捆绑。
 - 命名方案库已保存校正结果和设备绑定，测量原始 PCM 已按会话归档；仍缺算法版本迁移和 endpoint 插拔后自动切换方案。
 - Windows 4×4/6×6 VST2 与 macOS Process Tap 4.0/5.1 上混、原生多声道自动旁路和固定延迟队列已实现；仍需真实 HDMI/USB 验收 Spotify、浏览器、格式切换、声道顺序、CPU 占用和驱动异常恢复。
+- Windows 双声道 HDMI 源码链已实现：CPAL 从用户选择的不同 48 kHz 输出端点做 WASAPI loopback，Rust 上混后进入常驻 DD+/AC-3/DTS 编码器，原生桥以独占 `IAudioClient` 写入 IEC 61937；启动前按 codec 探测驱动格式，停止和故障会释放独占。DD+ 使用 1024 kbps、48 kHz 5.1 编码和 192 kHz 载波，每个完整 1536-sample syncframe 对应 24576-byte burst。当前 Windows 源码只支持纯上混，不叠加 PEQ/FIR/Delay；开发机没有活动 HDMI，真实电视/功放锁定仍未验收。
 - AC-3/DTS Phase 0B 已在 `LG TV SSCR2 -> 功放` 链路实测：AC-3 640 kbps 与 DTS Core 1411.2 kbps 均完成 60 秒独占 HDMI 输出，功放能稳定解码并产生不同方向的声音；每次停止后 PCM physical format 与 hog mode 都成功恢复。稳定签名应用下的 3 秒 Process Tap + HDMI hog mode 共存 smoke 已通过，外部 PCM 在独占阶段保持非静音捕获，最大 callback 停顿 208 ms。实时原型默认继续复用 Process Tap；精确 `FL/FR/C/LFE/SL/SR` 映射、直连 AVR、30 分钟运行及崩溃/热插拔/睡眠恢复仍未测试。DTS 1509.75 kbps 已通过本机 FFmpeg 编码和 IEC 61937 封装验证，但未实机播放。商业实现仍需要 Dolby 与 Xperi/DTS 书面授权。
-- AC-3/DTS Phase 1 工程链已贯通：`FfmpegPersistentEncoder` 在单次会话内保持一个 AC-3/DTS 进程，以独立 PCM submit 和 stdout 帧解析避免交叉背压；32 帧测试实测 AC-3 约保留 3 帧、DTS 约保留 8 帧内部 pipeline。统一 `EncodedStreamingController` 按真实 ring 水位预填充 AC-3 2 burst / DTS 6 burst，8 秒超时后才允许切换 HDMI；每 20 ms 监控 PCM 丢帧、编码器、provider 与 pause bytes，连续欠载超过 100 ms 自动停止 IOProc、恢复 PCM/hog、停止 capture/encoder 并进入 `Faulted`。首页控制台已接入可选校正 profile、能力探测、安全确认、预填充和故障反馈；无方案时使用中性 5.1 上混 profile。单元测试覆盖真实常驻编码预填充与 99/101 ms 欠载边界。尚缺完整 controller 的真实连续硬件流、热插拔/睡眠/崩溃验收和获得授权的生产编码器；当前 FFmpeg/DCA 仍是 experimental/GPL 工程原型，不得随闭源商业包分发。
+- 压缩源码 Phase 1 工程链已贯通：`FfmpegPersistentEncoder` 在单次会话内保持一个 DD+/AC-3/DTS 进程，以独立 PCM submit 和 stdout 帧解析避免交叉背压。统一 `EncodedStreamingController` 按真实 ring 水位预填充 DD+/AC-3 2 burst、DTS 6 burst，8 秒超时后才允许切换 HDMI；每 20 ms 监控 PCM 丢帧、编码器、provider 与 pause bytes，连续欠载超过 100 ms 自动停止输出、恢复 PCM、停止 capture/encoder 并进入 `Faulted`。首页控制台已接入能力探测、安全确认、预填充、自动优先级和手动方案锁定；无校正方案时使用中性 5.1 上混 profile。单元测试覆盖三种编码的帧解析、IEC 61937、常驻编码预填充与 99/101 ms 欠载边界。尚缺 DD+ 真实接收器锁定、完整 controller 的连续硬件流、热插拔/睡眠/崩溃验收和获得授权的生产编码器；当前 FFmpeg/DCA 仍是 experimental/GPL 工程原型，不得随闭源商业包分发。
 - 校正后真实验证测量已实现；true peak 仍未实现。
 - USB 输入设备枚举和校准文件导入已完成；CPAL 实时输入流、USB 波形/采集编排、可独立寻址的 USB/多声道 2.1 低音炮校正和正式 ESS 反卷积的采样率漂移校正未完成。普通模拟 2.1 已通过手动切换电源/相位的三次整合测量覆盖。
 - 2.1 固定听音位路由和两轮硬件验证已完成；全屋模式仍需要区域低频平均方案。
@@ -548,9 +549,9 @@ pub trait SystemEqBackend: Send + Sync {
 
 ## 9. 下一步建议顺序
 
-1. 安装当前 debug DMG，将功放音量调低，首页选择 `LG TV SSCR2` 和“纯上混”，先启动 AC-3 短测。播放浏览器或音乐应用的立体声，确认 controller 进入 `Streaming`、功放持续解码、停止后 PCM/hog 恢复；不要从测量向导启动，该向导仍要求离散 4/6 声道 PCM。
-2. 用同一流程测试 DTS Core，记录功放格式、是否失锁、停止恢复、主观方向变化和 `output_pause_bytes`；若失败先回退 AC-3，不要提高音量反复尝试。
-3. AC-3/DTS 短测通过后分别执行 30 分钟 CPU、欠载、A/V 延迟、停止恢复测试，再测试热插拔和睡眠。当前完整 controller/UI 尚未完成这轮实机验收。
+1. 先用公开 4/6 声道的 HDMI/USB 端点验收自动模式确实选择多声道 LPCM，并确认手动 LPCM 不会回退到压缩源码。
+2. 将功放音量调低，在真实 `PC -> TV -> eARC/ARC -> AVR` 链路依次手动测试 Dolby Digital Plus、DTS Core 和 AC-3，记录功放格式、是否失锁、停止恢复、主观方向变化和 `output_pause_bytes`；不要从测量向导启动，该向导仍要求离散 4/6 声道 PCM。
+3. 三种压缩格式短测后分别执行 30 分钟 CPU、欠载、A/V 延迟、停止恢复测试，再测试热插拔和睡眠；同时验证自动模式在 DD+ 不可用时按 DTS Core、AC-3 顺序回退。
 4. 手机重新配对当前 debug 包，用新的复测专用播放命令验证低延迟 PEQ；必须同时记录全频、100–300 Hz、300 Hz–2 kHz 和左右参考电平，再验证 FIR。
 5. 用真实房间七点数据调优跨位置稳定性和深窄零点阈值，增加复数相干性估计；同时为全屋 2.1 设计区域低频平均。
 6. 用真实手机完成环境声、音量校准、左右摆位和两轮低音炮验证，记录阈值是否适合不同手机。

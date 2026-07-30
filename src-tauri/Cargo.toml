@@ -45,6 +45,7 @@ tauri-plugin-updater = "2"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+test-entitlement = []
 
 # The development app runs the same real-time FFT graph as a release build.
 # Unoptimized FFT callbacks can miss Core Audio deadlines even at 48 kHz.

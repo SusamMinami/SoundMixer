@@ -33,6 +33,7 @@ pub struct FfmpegPrototypeAvailability {
     pub version: Option<String>,
     pub gpl_enabled: bool,
     pub ac3_available: bool,
+    pub eac3_available: bool,
     pub dts_core_available: bool,
     pub codecs: Vec<PrototypeCodecAvailability>,
     pub prototype_only: bool,
@@ -411,6 +412,7 @@ fn read_persistent_frame<R: Read>(
 ) -> Result<Vec<u8>, String> {
     let header_bytes = match codec {
         EncodedAudioCodec::Ac3 => 7,
+        EncodedAudioCodec::Eac3 => 6,
         EncodedAudioCodec::DtsCore => 10,
     };
     let mut encoded = vec![0_u8; header_bytes];
@@ -419,6 +421,7 @@ fn read_persistent_frame<R: Read>(
         .map_err(|error| format!("读取 {} 帧头失败: {error}", codec.display_name()))?;
     let frame_bytes = match codec {
         EncodedAudioCodec::Ac3 => ac3_frame_bytes(&encoded),
+        EncodedAudioCodec::Eac3 => eac3_frame_bytes(&encoded),
         EncodedAudioCodec::DtsCore => dts_frame_bytes(&encoded),
     }
     .map_err(|error| error.to_string())?;
@@ -442,6 +445,31 @@ fn ac3_frame_bytes(header: &[u8]) -> Result<usize, EncodeError> {
         .get(((header[4] & 0x3f) / 2) as usize)
         .map(|bitrate| bitrate * 4)
         .ok_or_else(|| EncodeError::InvalidBitstream("AC-3 frmsizecod 无效".to_string()))
+}
+
+fn eac3_frame_bytes(header: &[u8]) -> Result<usize, EncodeError> {
+    if header.len() < 6 || header[0..2] != [0x0b, 0x77] {
+        return Err(EncodeError::InvalidBitstream(
+            "常驻 E-AC-3 输出帧头无效".to_string(),
+        ));
+    }
+    let stream_type = header[2] >> 6;
+    let frame_bytes = ((((header[2] & 0x07) as usize) << 8) | header[3] as usize) + 1;
+    let frame_bytes = frame_bytes * 2;
+    let fscod = header[4] >> 6;
+    let numblkscod = (header[4] >> 4) & 0x03;
+    let bsid = header[5] >> 3;
+    if stream_type > 2
+        || fscod != 0
+        || numblkscod != 3
+        || !(11..=16).contains(&bsid)
+        || frame_bytes < 6
+    {
+        return Err(EncodeError::InvalidBitstream(
+            "常驻 E-AC-3 输出不是 48 kHz 六块独立子流帧".to_string(),
+        ));
+    }
+    Ok(frame_bytes)
 }
 
 fn dts_frame_bytes(header: &[u8]) -> Result<usize, EncodeError> {
@@ -480,25 +508,27 @@ pub fn probe_ffmpeg_encoders() -> FfmpegPrototypeAvailability {
             version: None,
             gpl_enabled: false,
             ac3_available: false,
+            eac3_available: false,
             dts_core_available: false,
-            codecs: codec_availability(false, false),
+            codecs: codec_availability(false, false, false),
             prototype_only: true,
             message: format!("未找到 FFmpeg；工程自检需要本机安装 FFmpeg 或设置 {FFMPEG_PATH_ENV}"),
         };
     };
     let ac3_available = probe.encoders.contains("ac3");
+    let eac3_available = probe.encoders.contains("eac3");
     let dts_core_available = probe.encoders.contains("dca");
     let gpl_enabled = probe.configuration.contains("--enable-gpl");
-    let message = if ac3_available && dts_core_available {
+    let message = if ac3_available && eac3_available && dts_core_available {
         if gpl_enabled {
-            "检测到 AC-3 与 DTS Core 原型编码器；当前 FFmpeg 启用了 GPL 组件，只能用于本机工程验证"
+            "检测到 Dolby Digital Plus、AC-3 与 DTS Core 原型编码器；当前 FFmpeg 启用了 GPL 组件，只能用于本机工程验证"
                 .to_string()
         } else {
-            "检测到 AC-3 与 DTS Core 原型编码器；正式分发前仍需完成编解码授权与许可证审查"
+            "检测到 Dolby Digital Plus、AC-3 与 DTS Core 原型编码器；正式分发前仍需完成编解码授权与许可证审查"
                 .to_string()
         }
     } else {
-        "FFmpeg 可用，但没有同时提供 AC-3 与 DTS Core 原型编码器".to_string()
+        "FFmpeg 可用，但没有同时提供 Dolby Digital Plus、AC-3 与 DTS Core 原型编码器".to_string()
     };
     FfmpegPrototypeAvailability {
         ffmpeg_available: true,
@@ -506,8 +536,9 @@ pub fn probe_ffmpeg_encoders() -> FfmpegPrototypeAvailability {
         version: Some(probe.version),
         gpl_enabled,
         ac3_available,
+        eac3_available,
         dts_core_available,
-        codecs: codec_availability(ac3_available, dts_core_available),
+        codecs: codec_availability(ac3_available, eac3_available, dts_core_available),
         prototype_only: true,
         message,
     }
@@ -743,10 +774,12 @@ fn finish_process_with_input(
 
 fn codec_availability(
     ac3_available: bool,
+    eac3_available: bool,
     dts_core_available: bool,
 ) -> Vec<PrototypeCodecAvailability> {
     [
         (EncodedAudioCodec::Ac3, ac3_available, false),
+        (EncodedAudioCodec::Eac3, eac3_available, false),
         (EncodedAudioCodec::DtsCore, dts_core_available, true),
     ]
     .into_iter()
@@ -966,9 +999,14 @@ mod tests {
     #[test]
     fn installed_ffmpeg_encoders_pass_round_trip_bits_ut() {
         let availability = probe_ffmpeg_encoders();
-        for codec in [EncodedAudioCodec::Ac3, EncodedAudioCodec::DtsCore] {
+        for codec in [
+            EncodedAudioCodec::Ac3,
+            EncodedAudioCodec::Eac3,
+            EncodedAudioCodec::DtsCore,
+        ] {
             let available = match codec {
                 EncodedAudioCodec::Ac3 => availability.ac3_available,
+                EncodedAudioCodec::Eac3 => availability.eac3_available,
                 EncodedAudioCodec::DtsCore => availability.dts_core_available,
             };
             if available {
@@ -983,9 +1021,14 @@ mod tests {
     #[test]
     fn persistent_ffmpeg_encoder_emits_frames_without_closing_stdin_bits_ut() {
         let availability = probe_ffmpeg_encoders();
-        for codec in [EncodedAudioCodec::Ac3, EncodedAudioCodec::DtsCore] {
+        for codec in [
+            EncodedAudioCodec::Ac3,
+            EncodedAudioCodec::Eac3,
+            EncodedAudioCodec::DtsCore,
+        ] {
             let available = match codec {
                 EncodedAudioCodec::Ac3 => availability.ac3_available,
+                EncodedAudioCodec::Eac3 => availability.eac3_available,
                 EncodedAudioCodec::DtsCore => availability.dts_core_available,
             };
             if !available {
@@ -1014,6 +1057,7 @@ mod tests {
             }
             let maximum_pipeline_frames = match codec {
                 EncodedAudioCodec::Ac3 => 4,
+                EncodedAudioCodec::Eac3 => 4,
                 EncodedAudioCodec::DtsCore => 8,
             };
             assert!(
@@ -1027,9 +1071,14 @@ mod tests {
     #[test]
     fn iec61937_burst_matches_ffmpeg_spdif_muxer_bits_ut() {
         let availability = probe_ffmpeg_encoders();
-        for codec in [EncodedAudioCodec::Ac3, EncodedAudioCodec::DtsCore] {
+        for codec in [
+            EncodedAudioCodec::Ac3,
+            EncodedAudioCodec::Eac3,
+            EncodedAudioCodec::DtsCore,
+        ] {
             let available = match codec {
                 EncodedAudioCodec::Ac3 => availability.ac3_available,
+                EncodedAudioCodec::Eac3 => availability.eac3_available,
                 EncodedAudioCodec::DtsCore => availability.dts_core_available,
             };
             if !available {

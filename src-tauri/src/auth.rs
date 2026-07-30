@@ -180,7 +180,7 @@ pub struct AuthService {
     client: Client,
     access_token: Mutex<Option<String>>,
     guest_claims: Mutex<Option<LicenseClaims>>,
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "test-entitlement"))]
     developer_claims: Option<LicenseClaims>,
 }
 
@@ -207,7 +207,7 @@ impl AuthService {
                 .expect("failed to build authorization HTTP client"),
             access_token: Mutex::new(None),
             guest_claims: Mutex::new(None),
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "test-entitlement"))]
             developer_claims: developer_claims(),
         }
     }
@@ -226,7 +226,7 @@ impl AuthService {
     }
 
     pub async fn status(&self) -> AuthStatus {
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, feature = "test-entitlement"))]
         if let Some(claims) = self.developer_claims.clone() {
             let is_pro = claims.plan == AccountPlan::Pro;
             return AuthStatus {
@@ -240,7 +240,11 @@ impl AuthService {
                 offline: true,
                 offline_expires_at: None,
                 api_configured: false,
-                message: "本地开发测试授权，仅用于未签名 debug 构建".to_string(),
+                message: if cfg!(feature = "test-entitlement") {
+                    "全功能测试构建：已开放专业版功能，不得作为正式发行包".to_string()
+                } else {
+                    "本地开发测试授权，仅用于未签名 debug 构建".to_string()
+                },
             };
         }
         match self.load_claims() {
@@ -364,7 +368,7 @@ impl AuthService {
     }
 
     pub async fn require_authenticated(&self) -> Result<LicenseClaims, String> {
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, feature = "test-entitlement"))]
         if let Some(claims) = self.developer_claims.clone() {
             return Ok(claims);
         }
@@ -616,26 +620,48 @@ fn configured_value(name: &str, compiled: Option<&str>) -> Option<String> {
         })
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "test-entitlement"))]
 fn developer_claims() -> Option<LicenseClaims> {
-    let plan = configured_value(
-        "TUNING_EXPERT_DEV_AUTH",
-        option_env!("TUNING_EXPERT_DEV_AUTH"),
-    )
-    .unwrap_or_else(|| "pro".to_string());
-    let plan = match plan.trim().to_ascii_lowercase().as_str() {
-        "free" => AccountPlan::Free,
-        "pro" => AccountPlan::Pro,
-        invalid => {
-            eprintln!("忽略无效的 TUNING_EXPERT_DEV_AUTH={invalid:?}，仅支持 free 或 pro");
-            return None;
+    #[cfg(feature = "test-entitlement")]
+    let plan = AccountPlan::Pro;
+    #[cfg(not(feature = "test-entitlement"))]
+    let plan = {
+        let configured = configured_value(
+            "TUNING_EXPERT_DEV_AUTH",
+            option_env!("TUNING_EXPERT_DEV_AUTH"),
+        )
+        .unwrap_or_else(|| "pro".to_string());
+        match configured.trim().to_ascii_lowercase().as_str() {
+            "free" => AccountPlan::Free,
+            "pro" => AccountPlan::Pro,
+            invalid => {
+                eprintln!("忽略无效的 TUNING_EXPERT_DEV_AUTH={invalid:?}，仅支持 free 或 pro");
+                return None;
+            }
         }
     };
+    let test_release = cfg!(feature = "test-entitlement");
     Some(LicenseClaims {
-        license_id: "local-debug-license".to_string(),
-        user_id: "local-debug-user".to_string(),
-        email: "debug@localhost".to_string(),
-        display_name: Some("Mac 实机测试".to_string()),
+        license_id: if test_release {
+            "local-test-release-license".to_string()
+        } else {
+            "local-debug-license".to_string()
+        },
+        user_id: if test_release {
+            "local-test-release-user".to_string()
+        } else {
+            "local-debug-user".to_string()
+        },
+        email: if test_release {
+            "test-release@localhost".to_string()
+        } else {
+            "debug@localhost".to_string()
+        },
+        display_name: Some(if test_release {
+            "全功能测试版".to_string()
+        } else {
+            "本地实机测试".to_string()
+        }),
         plan,
         issued_at: now_unix(),
         offline_expires_at: None,
@@ -807,6 +833,20 @@ mod tests {
         assert!(status.offline);
         service.require_pro().await.unwrap();
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(feature = "test-entitlement")]
+    #[tokio::test]
+    async fn test_entitlement_build_forces_local_pro_access_bits_ut() {
+        let root = std::env::temp_dir().join(format!("tuning-test-release-{}", Uuid::new_v4()));
+        let service = AuthService::new(root);
+
+        let status = service.status().await;
+        assert!(status.signed_in);
+        assert!(status.is_pro);
+        assert_eq!(status.display_name.as_deref(), Some("全功能测试版"));
+        assert!(status.message.contains("不得作为正式发行包"));
+        assert_eq!(service.require_pro().await.unwrap().plan, AccountPlan::Pro);
     }
 
     #[tokio::test]

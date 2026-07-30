@@ -45,6 +45,7 @@ pub struct EqBackendStatus {
     pub message: String,
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct EqRealtimeDiagnostics {
     pub callback_count: u64,
@@ -58,6 +59,7 @@ pub trait SystemEqBackend: Send + Sync {
     async fn apply(&self, profile: &EqProfile) -> Result<(), String>;
     async fn set_enabled(&self, enabled: bool) -> Result<(), String>;
     async fn prepare_measurement(&self) -> Result<(), String>;
+    #[cfg(target_os = "macos")]
     fn realtime_diagnostics(
         &self,
         _output_device_id: Option<&str>,

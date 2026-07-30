@@ -11,8 +11,8 @@ pub use ffmpeg::{
     FfmpegPrototypeAvailability,
 };
 pub use iec61937::{
-    build_iec61937_pause_burst, inspect_encoded_frames, pack_iec61937_burst,
-    validate_iec61937_burst, EncodedFrame, Iec61937Burst,
+    build_iec61937_pause_burst, build_iec61937_pause_burst_for_codec, inspect_encoded_frames,
+    pack_iec61937_burst, validate_iec61937_burst, EncodedFrame, Iec61937Burst,
 };
 
 pub const ENCODED_SAMPLE_RATE: u32 = 48_000;
@@ -23,6 +23,7 @@ const SELF_TEST_FRAME_COUNT: usize = 3;
 #[serde(rename_all = "kebab-case")]
 pub enum EncodedAudioCodec {
     Ac3,
+    Eac3,
     DtsCore,
 }
 
@@ -30,6 +31,7 @@ impl EncodedAudioCodec {
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Ac3 => "AC-3",
+            Self::Eac3 => "Dolby Digital Plus",
             Self::DtsCore => "DTS Core",
         }
     }
@@ -37,6 +39,7 @@ impl EncodedAudioCodec {
     pub fn ffmpeg_encoder(self) -> &'static str {
         match self {
             Self::Ac3 => "ac3",
+            Self::Eac3 => "eac3",
             Self::DtsCore => "dca",
         }
     }
@@ -44,6 +47,7 @@ impl EncodedAudioCodec {
     pub fn ffmpeg_muxer(self) -> &'static str {
         match self {
             Self::Ac3 => "ac3",
+            Self::Eac3 => "eac3",
             Self::DtsCore => "dts",
         }
     }
@@ -51,6 +55,7 @@ impl EncodedAudioCodec {
     pub fn nominal_bitrate(self) -> u32 {
         match self {
             Self::Ac3 => 640_000,
+            Self::Eac3 => 1_024_000,
             Self::DtsCore => 1_411_200,
         }
     }
@@ -58,7 +63,15 @@ impl EncodedAudioCodec {
     pub fn frame_samples(self) -> usize {
         match self {
             Self::Ac3 => 1_536,
+            Self::Eac3 => 1_536,
             Self::DtsCore => 512,
+        }
+    }
+
+    pub fn carrier_sample_rate(self) -> u32 {
+        match self {
+            Self::Eac3 => 192_000,
+            Self::Ac3 | Self::DtsCore => 48_000,
         }
     }
 }
@@ -321,10 +334,11 @@ fn encode_pcm_carrier_fixture(
     Ok(EncodedCarrierFixture {
         codec,
         sample_rate: ENCODED_SAMPLE_RATE,
-        period_samples: frames[0].samples,
+        period_samples: frames[0].samples * codec.carrier_sample_rate() as usize
+            / ENCODED_SAMPLE_RATE as usize,
         burst_count: frames.len(),
         encoded_bytes: encoded.len(),
-        duration_ms: (total_samples as u64 * 1_000 / ENCODED_SAMPLE_RATE as u64) as u32,
+        duration_ms: (total_samples as u64 * 1_000 / codec.carrier_sample_rate() as u64) as u32,
         carrier,
     })
 }
@@ -367,6 +381,10 @@ pub fn run_encoder_self_test(
         EncodedAudioCodec::Ac3 => {
             warnings.push("AC-3 商业发布前仍需确认 Dolby 专利、商标与编码授权。".to_string())
         }
+        EncodedAudioCodec::Eac3 => warnings.push(
+            "Dolby Digital Plus 商业发布前需使用获得 Dolby 授权的生产编码器并完成实现测试。"
+                .to_string(),
+        ),
         EncodedAudioCodec::DtsCore => warnings.push(
             "FFmpeg dca 编码器属于 experimental；商业发布前需获得 Xperi/DTS 书面授权。".to_string(),
         ),
@@ -430,6 +448,8 @@ mod tests {
     #[test]
     fn codec_transport_contract_is_fixed_to_legacy_avr_format_bits_ut() {
         assert_eq!(EncodedAudioCodec::Ac3.frame_samples(), 1_536);
+        assert_eq!(EncodedAudioCodec::Eac3.frame_samples(), 1_536);
+        assert_eq!(EncodedAudioCodec::Eac3.carrier_sample_rate(), 192_000);
         assert_eq!(EncodedAudioCodec::DtsCore.frame_samples(), 512);
         assert_eq!(EncoderPcmFormat::default().sample_rate, 48_000);
         assert_eq!(EncoderPcmFormat::default().channels, 6);
@@ -438,9 +458,14 @@ mod tests {
     #[test]
     fn installed_ffmpeg_builds_bounded_silence_carriers_bits_ut() {
         let availability = probe_ffmpeg_encoders();
-        for codec in [EncodedAudioCodec::Ac3, EncodedAudioCodec::DtsCore] {
+        for codec in [
+            EncodedAudioCodec::Ac3,
+            EncodedAudioCodec::Eac3,
+            EncodedAudioCodec::DtsCore,
+        ] {
             let available = match codec {
                 EncodedAudioCodec::Ac3 => availability.ac3_available,
+                EncodedAudioCodec::Eac3 => availability.eac3_available,
                 EncodedAudioCodec::DtsCore => availability.dts_core_available,
             };
             if available {
@@ -448,7 +473,8 @@ mod tests {
                 assert!(fixture.duration_ms >= 2_000);
                 assert_eq!(
                     fixture.duration_ms,
-                    (fixture.carrier.len() as u64 * 1_000 / (48_000 * 4)) as u32
+                    (fixture.carrier.len() as u64 * 1_000
+                        / (codec.carrier_sample_rate() as u64 * 4)) as u32
                 );
                 assert!(fixture.burst_count > 1);
                 let sequence = build_channel_sequence_carrier_fixture(codec).unwrap();

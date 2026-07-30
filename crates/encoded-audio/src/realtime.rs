@@ -1,5 +1,5 @@
 use crate::{
-    build_iec61937_pause_burst, inspect_encoded_frames, pack_iec61937_burst,
+    build_iec61937_pause_burst_for_codec, inspect_encoded_frames, pack_iec61937_burst,
     validate_iec61937_burst, EncodeError, EncodedAudioCodec, Iec61937Burst,
     StreamingSurroundEncoder, SurroundEncoder, ENCODED_CHANNELS, ENCODED_SAMPLE_RATE,
 };
@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-pub const MAX_IEC61937_BURST_BYTES: usize = 8_192;
+pub const MAX_IEC61937_BURST_BYTES: usize = 24_576;
 const DEFAULT_PCM_CAPACITY_FRAMES: usize = 24_576;
 const DEFAULT_BURST_CAPACITY: usize = 64;
 const DEFAULT_IDLE_POLL_MICROS: u64 = 500;
@@ -336,7 +336,7 @@ impl Iec61937BurstQueueReader {
         consumer: HeapCons<Iec61937BurstSlot>,
         control: Arc<RealtimeControl>,
     ) -> Result<Self, EncodeError> {
-        let pause = build_iec61937_pause_burst();
+        let pause = build_iec61937_pause_burst_for_codec(control.codec);
         Ok(Self {
             consumer,
             pause: Iec61937BurstSlot::from_burst(control.codec, &pause)?,
@@ -1256,6 +1256,17 @@ mod tests {
     }
 
     #[test]
+    fn eac3_pause_burst_uses_four_carrier_frames_bits_ut() {
+        let control = Arc::new(RealtimeControl::new(EncodedAudioCodec::Eac3));
+        let (_producer, consumer) = HeapRb::<Iec61937BurstSlot>::new(2).split();
+        let mut reader = Iec61937BurstQueueReader::new(consumer, control).unwrap();
+        let mut carrier = [0_u8; 32];
+        let report = reader.fill_carrier(&mut carrier).unwrap();
+        assert_eq!(report.pause_bursts_completed, 2);
+        assert_eq!(&carrier[..16], &carrier[16..]);
+    }
+
+    #[test]
     fn encoder_thread_moves_exact_pcm_frames_to_burst_ring_bits_ut() {
         let config = RealtimeEncoderConfig {
             pcm_capacity_frames: EncodedAudioCodec::Ac3.frame_samples() * 2,
@@ -1294,9 +1305,14 @@ mod tests {
     #[test]
     fn persistent_encoder_reaches_real_burst_prefill_watermark_bits_ut() {
         let availability = probe_ffmpeg_encoders();
-        for codec in [EncodedAudioCodec::Ac3, EncodedAudioCodec::DtsCore] {
+        for codec in [
+            EncodedAudioCodec::Ac3,
+            EncodedAudioCodec::Eac3,
+            EncodedAudioCodec::DtsCore,
+        ] {
             let available = match codec {
                 EncodedAudioCodec::Ac3 => availability.ac3_available,
+                EncodedAudioCodec::Eac3 => availability.eac3_available,
                 EncodedAudioCodec::DtsCore => availability.dts_core_available,
             };
             if !available {
@@ -1310,6 +1326,7 @@ mod tests {
             .unwrap();
             let (submitted_frames, target_bursts) = match codec {
                 EncodedAudioCodec::Ac3 => (16, 2),
+                EncodedAudioCodec::Eac3 => (16, 2),
                 EncodedAudioCodec::DtsCore => (24, 6),
             };
             let pcm_frames = submitted_frames * codec.frame_samples();

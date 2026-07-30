@@ -219,11 +219,13 @@ export interface AudioOutputDevice {
   speaker_positions: string[]
 }
 
-export type EncodedAudioCodec = 'ac3' | 'dts-core'
+export type EncodedAudioCodec = 'ac3' | 'eac3' | 'dts-core'
+export type AudioOutputMode = 'auto' | 'lpcm' | EncodedAudioCodec
 export type EncodedPhysicalFormatKind =
   | 'linear-pcm'
   | 'iec60958-ac3'
   | 'ac3'
+  | 'dts'
   | 'enhanced-ac3'
   | 'other-encoded'
 
@@ -255,6 +257,7 @@ export interface EncodedAudioCapabilities {
   formats: EncodedPhysicalFormat[]
   has_encoded_physical_format: boolean
   supports_ac3_transport: boolean
+  supports_eac3_transport: boolean
   supports_dts_transport: boolean
   dts_receiver_test_required: boolean
   safe_to_stream: boolean
@@ -276,6 +279,7 @@ export interface FfmpegPrototypeAvailability {
   version: string | null
   gpl_enabled: boolean
   ac3_available: boolean
+  eac3_available: boolean
   dts_core_available: boolean
   codecs: PrototypeCodecAvailability[]
   prototype_only: boolean

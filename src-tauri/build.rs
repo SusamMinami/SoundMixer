@@ -15,5 +15,18 @@ fn main() {
         println!("cargo:rustc-link-lib=framework=AudioToolbox");
         println!("cargo:rustc-link-lib=framework=Foundation");
     }
+    #[cfg(target_os = "windows")]
+    {
+        println!("cargo:rerun-if-changed=native/windows_encoded_output.cpp");
+        cc::Build::new()
+            .cpp(true)
+            .static_crt(true)
+            .file("native/windows_encoded_output.cpp")
+            .flag_if_supported("/std:c++17")
+            .flag_if_supported("/utf-8")
+            .compile("soundmixer_windows_encoded_output");
+        println!("cargo:rustc-link-lib=ole32");
+        println!("cargo:rustc-link-lib=uuid");
+    }
     tauri_build::build()
 }

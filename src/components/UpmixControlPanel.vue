@@ -28,6 +28,26 @@
       </div>
     </div>
 
+    <div class="output-mode-section">
+      <div class="section-label">
+        <span>输出方案</span>
+        <small>{{ outputModeResolutionLabel }}</small>
+      </div>
+      <div class="output-mode-picker" role="group" aria-label="输出方案">
+        <button
+          v-for="option in outputModeOptions"
+          :key="option.id"
+          type="button"
+          :class="{ active: outputMode === option.id, unavailable: !outputModeAvailable(option.id) }"
+          :disabled="busy || isRunning"
+          :aria-pressed="outputMode === option.id"
+          @click="outputMode = option.id"
+        >
+          <strong>{{ option.name }}</strong><span>{{ option.detail }}</span>
+        </button>
+      </div>
+    </div>
+
     <fieldset class="preset-picker" :disabled="busy || isRunning || transport === 'unavailable'">
       <legend>声场预设</legend>
       <button
@@ -50,29 +70,29 @@
     </label>
 
     <div v-if="transport === 'encoded'" class="encoded-options">
-      <label class="console-intro">
-        立体声来源
-        <select v-model="captureSource" :disabled="busy || isRunning">
-          <option value="">与 HDMI 输出相同</option>
-          <option v-for="o in sourceOptions" :key="o.id" :value="o.id">{{ o.name }}</option>
+      <label v-if="platformCapabilities.platform === 'windows'" class="capture-source">
+        <span>Windows 立体声源</span>
+        <select v-model="captureDeviceId" :disabled="busy || isRunning">
+          <option value="">请选择独立的 48 kHz 输出端点</option>
+          <option v-for="output in windowsCaptureOptions" :key="output.id" :value="output.id">
+            {{ output.name }} · {{ output.sample_rate / 1000 }} kHz
+          </option>
         </select>
+        <small>先把 Windows 或播放器的声音路由到此端点；它不能与目标 HDMI 相同，推荐使用虚拟声卡。</small>
       </label>
-      <p v-if="captureSource" class="console-intro">请将播放应用或 Mac 的输出设为「{{ captureSource }}」，停止上混后恢复原输出。</p>
-      <p v-else-if="transportReady && selectedOutput && !selectedOutput.is_default && !isRunning" class="console-intro">
-        请将播放应用或 Mac 的输出设为「{{ selectedOutput.name }}」，上混只处理发往此设备的声音。
-      </p>
-      <div class="codec-picker" role="group" aria-label="源码编码格式">
-        <button
-          v-for="option in codecOptions"
-          :key="option.id"
-          type="button"
-          :class="{ active: codec === option.id }"
-          :disabled="busy || isRunning"
-          @click="codec = option.id"
-        >
-          <strong>{{ option.name }}</strong><span>{{ option.detail }}</span>
-        </button>
-      </div>
+      <template v-else>
+        <label class="console-intro">
+          立体声来源
+          <select v-model="captureSource" :disabled="busy || isRunning">
+            <option value="">与 HDMI 输出相同</option>
+            <option v-for="o in sourceOptions" :key="o.id" :value="o.id">{{ o.name }}</option>
+          </select>
+        </label>
+        <p v-if="captureSource" class="console-intro">请将播放应用或 Mac 的输出设为「{{ captureSource }}」，停止上混后恢复原输出。</p>
+        <p v-else-if="transportReady && selectedOutput && !selectedOutput.is_default && !isRunning" class="console-intro">
+          请将播放应用或 Mac 的输出设为「{{ selectedOutput.name }}」，上混只处理发往此设备的声音。
+        </p>
+      </template>
       <p v-if="cutLabels" class="console-intro">
         临时试听 · {{ cutLabels }}
         <button type="button" :disabled="busy || isRunning" @click="audition = null">清除</button>
@@ -108,6 +128,12 @@
       <span v-if="transport === 'encoded'" :class="{ ready: codecReady }">
         <i aria-hidden="true"></i>{{ codecReadinessLabel }}
       </span>
+      <span
+        v-if="transport === 'encoded' && platformCapabilities.platform === 'windows'"
+        :class="{ ready: windowsCaptureReady }"
+      >
+        <i aria-hidden="true"></i>{{ windowsCaptureReadinessLabel }}
+      </span>
     </div>
 
     <p v-if="visibleError" class="console-error" role="alert">{{ visibleError }}</p>
@@ -138,7 +164,7 @@
     </div>
 
     <p v-if="transport === 'encoded'" class="prototype-note">
-      源码路径使用本机 FFmpeg 编码器；商业分发需替换为已授权编码器。
+      {{ encodedPrototypeNote }}
     </p>
   </section>
 </template>
@@ -159,6 +185,7 @@ import {
   startPcmUpmix,
   stopEncodedStreaming,
   type AudioOutputDevice,
+  type AudioOutputMode,
   type EncodedAudioCapabilities,
   type EncodedAudioCodec,
   type EncodedStreamingStatus,
@@ -188,7 +215,8 @@ const router = useRouter()
 
 const profileId = ref('')
 const mode = ref<UpmixMode>('music')
-const codec = ref<EncodedAudioCodec>('ac3')
+const outputMode = ref<AudioOutputMode>('auto')
+const captureDeviceId = ref('')
 const lfeEnabled = ref(false)
 const captureSource = ref('')
 const sourceOptions = computed(() => props.outputs.filter(o =>
@@ -214,14 +242,28 @@ const presets: Array<{ id: UpmixMode; name: string; short: string }> = [
   { id: 'cinema', name: '电影', short: '稳定对白中置' },
   { id: 'ambient', name: '氛围', short: '增强空间包围' },
 ]
-const codecOptions: Array<{ id: EncodedAudioCodec; name: string; detail: string }> = [
-  { id: 'ac3', name: 'AC-3', detail: '640 kbps · 推荐' },
+const outputModeOptions: Array<{ id: AudioOutputMode; name: string; detail: string }> = [
+  { id: 'auto', name: '自动', detail: '按音质优先' },
+  { id: 'lpcm', name: '多声道 LPCM', detail: '无损 · 首选' },
+  { id: 'eac3', name: 'Dolby Digital Plus', detail: '1024 kbps' },
   { id: 'dts-core', name: 'DTS Core', detail: '1411.2 kbps' },
+  { id: 'ac3', name: 'AC-3', detail: '640 kbps' },
 ]
 
+const automaticCodecPriority: EncodedAudioCodec[] = ['eac3', 'dts-core', 'ac3']
+const explicitCodec = computed<EncodedAudioCodec | null>(() => (
+  outputMode.value === 'eac3' || outputMode.value === 'dts-core' || outputMode.value === 'ac3'
+    ? outputMode.value
+    : null
+))
+const explicitEncodedMode = computed(() => explicitCodec.value !== null)
 const eligibleProfiles = computed(() => {
   const output = props.selectedOutput
   if (!output) return []
+  if (explicitEncodedMode.value) {
+    if (platformCapabilities.platform === 'windows') return []
+    return props.profiles.filter((profile) => profile.channel_count === 6)
+  }
   return props.profiles.filter((profile) => (
     (profile.channel_count === 4 || profile.channel_count === 6)
     && (
@@ -240,7 +282,56 @@ const eligibleProfiles = computed(() => {
 const selectedControlProfile = computed(
   () => eligibleProfiles.value.find((profile) => profile.id === profileId.value) ?? null,
 )
+const windowsCaptureOptions = computed(() => {
+  if (platformCapabilities.platform !== 'windows' || !props.selectedOutput) return []
+  return props.outputs.filter((output) => (
+    output.id !== props.selectedOutput?.id
+    && output.channels >= 2
+    && output.sample_rate === 48_000
+  ))
+})
+const windowsCaptureReady = computed(() => (
+  platformCapabilities.platform !== 'windows'
+  || (
+    !!captureDeviceId.value
+    && windowsCaptureOptions.value.some((output) => output.id === captureDeviceId.value)
+  )
+))
+const lpcmCompatible = computed(() => {
+  const output = props.selectedOutput
+  if (!output || (output.channels !== 4 && output.channels !== 6)) return false
+  return !selectedControlProfile.value
+    || selectedControlProfile.value.channel_count === output.channels
+})
+const encodedDeviceCompatible = computed(() => {
+  const output = props.selectedOutput
+  if (!output) return false
+  if (platformCapabilities.platform === 'macos') return true
+  return platformCapabilities.platform === 'windows' && output.is_hdmi
+})
+function capabilitySupportsCodec(value: EncodedAudioCodec) {
+  if (value === 'eac3') return encodedCapabilities.value?.supports_eac3_transport === true
+  if (value === 'dts-core') return encodedCapabilities.value?.supports_dts_transport === true
+  return encodedCapabilities.value?.supports_ac3_transport === true
+}
+function encoderSupportsCodec(value: EncodedAudioCodec) {
+  if (value === 'eac3') return encoderAvailability.value?.eac3_available === true
+  if (value === 'dts-core') return encoderAvailability.value?.dts_core_available === true
+  return encoderAvailability.value?.ac3_available === true
+}
+function codecAvailable(value: EncodedAudioCodec) {
+  return capabilitySupportsCodec(value) && encoderSupportsCodec(value)
+}
+const automaticCodec = computed<EncodedAudioCodec | null>(() => (
+  automaticCodecPriority.find((candidate) => codecAvailable(candidate)) ?? null
+))
+const effectiveCodec = computed<EncodedAudioCodec | null>(() => (
+  explicitCodec.value ?? (
+    outputMode.value === 'auto' && !lpcmCompatible.value ? automaticCodec.value : null
+  )
+))
 const outputLayout = computed(() => {
+  if (transport.value === 'encoded') return 6
   if (selectedControlProfile.value) return selectedControlProfile.value.channel_count
   if (props.selectedOutput?.channels === 4) return 4
   return 6
@@ -252,16 +343,11 @@ function requestPreview() {
 const playingLayout = computed(() => runningLayout(props.selectedOutput, encodedStatus.value, eqStatus.value))
 
 const transport = computed<'pcm' | 'encoded' | 'unavailable'>(() => {
-  const output = props.selectedOutput
-  const profile = selectedControlProfile.value
-  if (!output) return 'unavailable'
-  if (profile) {
-    if (output.channels === profile.channel_count) return 'pcm'
-    if (platformCapabilities.platform === 'macos' && profile.channel_count === 6) return 'encoded'
-    return 'unavailable'
-  }
-  if (output.channels === 4 || output.channels === 6) return 'pcm'
-  if (platformCapabilities.platform === 'macos') return 'encoded'
+  if (!props.selectedOutput) return 'unavailable'
+  if (outputMode.value === 'lpcm') return lpcmCompatible.value ? 'pcm' : 'unavailable'
+  if (explicitEncodedMode.value) return encodedDeviceCompatible.value ? 'encoded' : 'unavailable'
+  if (lpcmCompatible.value) return 'pcm'
+  if (encodedDeviceCompatible.value) return 'encoded'
   return 'unavailable'
 })
 const encodedPhaseActive = computed(() => !!encodedStatus.value && [
@@ -270,7 +356,7 @@ const encodedPhaseActive = computed(() => !!encodedStatus.value && [
 const pcmActive = computed(() => eqStatus.value?.upmix_enabled === true)
 const isRunning = computed(() => encodedPhaseActive.value || pcmActive.value)
 const isFaulted = computed(() => (
-  transport.value === 'encoded' && encodedStatus.value?.phase === 'faulted'
+  encodedStatus.value?.phase === 'faulted'
 ))
 const selectedModeName = computed(
   () => presets.find((preset) => preset.id === mode.value)?.name ?? '音乐',
@@ -283,20 +369,26 @@ const transportReady = computed(() => {
     }
     return eqStatus.value?.installed === true
   }
-  if (transport.value === 'encoded') return (encodedCapabilities.value?.supports_ac3_transport === true || encodedCapabilities.value?.supports_dts_transport === true)
+  if (transport.value === 'encoded') {
+    return (
+      encodedCapabilities.value?.supports_ac3_transport === true
+      || encodedCapabilities.value?.supports_dts_transport === true
+      || encodedCapabilities.value?.supports_eac3_transport === true
+    )
+  }
   return false
 })
 const codecReady = computed(() => {
   if (transport.value !== 'encoded') return true
-  return codec.value === 'ac3'
-    ? encodedCapabilities.value?.supports_ac3_transport === true && encoderAvailability.value?.ac3_available === true
-    : encodedCapabilities.value?.supports_dts_transport === true && encoderAvailability.value?.dts_core_available === true
+  return effectiveCodec.value !== null && codecAvailable(effectiveCodec.value)
 })
 const transportLabel = computed(() => {
   if (transport.value === 'pcm') {
     return platformCapabilities.platform === 'windows' ? 'Equalizer APO 多声道' : 'Core Audio 多声道 PCM'
   }
-  if (transport.value === 'encoded') return `${codecName(codec.value)} HDMI 源码`
+  if (transport.value === 'encoded') {
+    return effectiveCodec.value ? `${codecName(effectiveCodec.value)} HDMI 源码` : '正在选择 HDMI 源码'
+  }
   return '等待兼容输出'
 })
 const transportDetail = computed(() => {
@@ -315,17 +407,64 @@ const transportReadinessLabel = computed(() => {
 })
 const codecReadinessLabel = computed(() => {
   if (probing.value) return '正在探测本机编码器'
-  if (encoderAvailability.value && !encoderAvailability.value.ac3_available && !encoderAvailability.value.dts_core_available) {
-    return '未找到可用编码器，请检查 FFmpeg 路径及 AC-3/DTS 支持'
+  if (effectiveCodec.value) {
+    return codecReady.value
+      ? `${codecName(effectiveCodec.value)} 编码器与传输能力已就绪`
+      : `${codecName(effectiveCodec.value)} 编码器或传输能力不可用`
   }
-  return codecReady.value ? `${codecName(codec.value)} 编码器已就绪` : `${codecName(codec.value)} 编码器或传输能力不可用`
+  return 'DD+、DTS Core 和 AC-3 均不可用'
+})
+const windowsCaptureReadinessLabel = computed(() => {
+  if (windowsCaptureReady.value) return '独立 48 kHz loopback 源已选择'
+  if (!windowsCaptureOptions.value.length) return '未找到独立的 48 kHz 立体声源'
+  return '请选择 Windows/播放器实际输出声音的端点'
+})
+const encodedPrototypeNote = computed(() => (
+  platformCapabilities.platform === 'windows'
+    ? 'Windows 使用 WASAPI loopback → FFmpeg → IEC 61937；目标 HDMI 会被独占，商业分发仍需授权编码器。'
+    : '当前源码路径使用本机 FFmpeg 编码器；商业分发仍需替换为获得授权的编码器。'
+))
+const outputModeResolutionLabel = computed(() => {
+  if (outputMode.value === 'auto') {
+    if (transport.value === 'pcm') return '自动选择：多声道 LPCM'
+    if (effectiveCodec.value) return `自动回退：${codecName(effectiveCodec.value)}`
+    return probing.value ? '自动检测：LPCM → DD+ → DTS → AC-3' : '未找到可用自动方案'
+  }
+  if (outputMode.value === 'lpcm') return '手动锁定，不会回退到压缩源码'
+  return `手动锁定 ${codecName(outputMode.value)}，不可用时不会静默切换`
+})
+const requestedModeBlockingReason = computed(() => {
+  const output = props.selectedOutput
+  if (!output) return '请先选择输出设备'
+  if (outputMode.value === 'lpcm' && !lpcmCompatible.value) {
+    if (output.channels !== 4 && output.channels !== 6) {
+      return `所选设备仅公开 ${output.channels} 声道，无法使用多声道 LPCM`
+    }
+    return '所选校正方案的声道数与 LPCM 输出不匹配'
+  }
+  if (explicitEncodedMode.value && !encodedDeviceCompatible.value) {
+    return platformCapabilities.platform === 'windows'
+      ? 'Windows 压缩源码输出只对 HDMI/DisplayPort 端点开放'
+      : '当前平台或输出设备不支持 HDMI 压缩源码'
+  }
+  if (
+    outputMode.value === 'auto'
+    && !lpcmCompatible.value
+    && !encodedDeviceCompatible.value
+  ) {
+    return '当前设备既未公开 4/6 声道 LPCM，也不支持 HDMI 压缩源码'
+  }
+  return ''
 })
 function blockingReason(confirmed: boolean) {
   if (!props.proEnabled) return '专业版账户才能应用实时上混'
-  if (!props.selectedOutput) return '请先选择输出设备'
+  if (requestedModeBlockingReason.value) return requestedModeBlockingReason.value
   if (transport.value === 'unavailable') return '当前输出无法承载此环绕方案'
+  if (transport.value === 'encoded' && !codecReady.value) {
+    return probing.value ? '正在检查编码器' : codecReadinessLabel.value
+  }
   if (!transportReady.value) return probing.value ? '正在检查输出能力' : transportReadinessLabel.value
-  if (!codecReady.value) return probing.value ? '正在检查编码器' : codecReadinessLabel.value
+  if (transport.value === 'encoded' && !windowsCaptureReady.value) return windowsCaptureReadinessLabel.value
   if (transport.value === 'encoded' && !confirmed) return '请确认功放音量已调低'
   return ''
 }
@@ -343,7 +482,11 @@ const phaseLabel = computed(() => {
 })
 const visibleError = computed(() => (
   localError.value
-  || (transport.value === 'encoded' ? encodedStatus.value?.last_error : '')
+  || (
+    transport.value === 'encoded' || isFaulted.value
+      ? encodedStatus.value?.last_error
+      : ''
+  )
   || ''
 ))
 const primaryDisabled = computed(() => {
@@ -366,7 +509,11 @@ const prefillPercent = computed(() => {
     ? Math.min(100, Math.round(status.prefill_actual_bursts / status.prefill_target_bursts * 100))
     : 0
 })
-const activeTransportLabel = computed(() => encodedPhaseActive.value ? codecName(encodedStatus.value?.codec ?? codec.value) : '多声道 PCM')
+const activeTransportLabel = computed(() => {
+  if (!encodedPhaseActive.value) return '多声道 PCM'
+  const activeCodec = encodedStatus.value?.codec ?? effectiveCodec.value
+  return activeCodec ? codecName(activeCodec) : 'HDMI 源码'
+})
 const recoveryLabel = computed(() => {
   if (!encodedPhaseActive.value) return '系统旁路'
   const pauseBytes = encodedStatus.value?.output_pause_bytes ?? 0
@@ -374,7 +521,20 @@ const recoveryLabel = computed(() => {
 })
 
 function codecName(value: EncodedAudioCodec) {
+  if (value === 'eac3') return 'Dolby Digital Plus'
   return value === 'ac3' ? 'AC-3' : 'DTS Core'
+}
+function outputModeAvailable(value: AudioOutputMode) {
+  if (value === 'auto') {
+    if (lpcmCompatible.value) return true
+    if (!encodedDeviceCompatible.value) return false
+    if (!encodedCapabilities.value || !encoderAvailability.value) return true
+    return automaticCodec.value !== null
+  }
+  if (value === 'lpcm') return lpcmCompatible.value
+  if (!encodedDeviceCompatible.value) return false
+  if (!encodedCapabilities.value || !encoderAvailability.value) return true
+  return codecAvailable(value)
 }
 function formatBytes(bytes: number) {
   return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`
@@ -386,6 +546,11 @@ function selectDefaultProfile() {
   profileId.value = options.find(
     (profile) => profile.id === props.preferredProfileId,
   )?.id ?? ''
+}
+function selectDefaultCaptureSource() {
+  const options = windowsCaptureOptions.value
+  if (options.some((output) => output.id === captureDeviceId.value)) return
+  captureDeviceId.value = options.find((output) => output.is_default)?.id ?? options[0]?.id ?? ''
 }
 function buildUpmixConfig(): UpmixConfig {
   const output = props.selectedOutput
@@ -432,7 +597,6 @@ async function probeEncodedPath() {
     if (generation !== probeGeneration) return
     encodedCapabilities.value = capabilities
     encoderAvailability.value = availability
-    if (!availability.ac3_available && availability.dts_core_available) codec.value = 'dts-core'
   } catch (error) {
     if (generation === probeGeneration) localError.value = error instanceof Error ? error.message : String(error)
   } finally {
@@ -466,8 +630,13 @@ async function start(once = false) {
   localError.value = ''
   try {
     if (transport.value === 'encoded') {
+      const codec = effectiveCodec.value
+      if (!codec) throw new Error('没有可用的 HDMI 源码编码与传输格式')
+      const captureDevice = platformCapabilities.platform === 'windows'
+        ? captureDeviceId.value || captureSource.value || null
+        : captureSource.value || null
       encodedStatus.value = await startEncodedStreaming(
-        profileId.value || null, output.id, codec.value, buildUpmixConfig(), true, audition.value, captureSource.value || null,
+        profileId.value || null, output.id, codec, buildUpmixConfig(), true, audition.value, captureDevice,
       )
       safetyConfirmed.value = false
     } else {
@@ -514,8 +683,17 @@ function primaryAction() {
 }
 
 watch(
-  () => [props.selectedOutput?.id, props.profiles, props.preferredProfileId],
-  () => selectDefaultProfile(),
+  () => [
+    props.selectedOutput?.id,
+    props.outputs,
+    props.profiles,
+    props.preferredProfileId,
+    outputMode.value,
+  ],
+  () => {
+    selectDefaultProfile()
+    selectDefaultCaptureSource()
+  },
   { immediate: true, deep: true },
 )
 watch(selectedControlProfile, (profile) => {
@@ -526,10 +704,14 @@ watch(selectedControlProfile, (profile) => {
 watch([profileId, () => props.selectedOutput?.id], () => { audition.value = null })
 watch(() => props.selectedOutput?.id, () => {
   captureSource.value = ''
+  captureDeviceId.value = ''
   eqStatus.value = null
   void refreshRuntime()
 }, { flush: 'sync' })
-watch([codec, mode, lfeEnabled, audition, captureSource], () => { safetyConfirmed.value = false })
+watch([outputMode, mode, lfeEnabled, audition, captureSource, captureDeviceId], () => {
+  safetyConfirmed.value = false
+  localError.value = ''
+})
 watch(() => props.selectedOutput?.id, () => {
   safetyConfirmed.value = false
   lfeEnabled.value = selectedControlProfile.value?.upmix_config?.lfe_enabled ?? false
@@ -556,11 +738,12 @@ async function prepareAudition(device: string, preset: string, cuts: AuditionCut
   safetyConfirmed.value = false
   await nextTick()
   if (transport.value !== 'encoded' || props.selectedOutput?.id !== device) throw new Error('需要 HDMI 码流输出')
-  codec.value = 'ac3'
+  outputMode.value = 'ac3'
   mode.value = selected
   requestPreview()
   lfeEnabled.value = false
   captureSource.value = source
+  if (platformCapabilities.platform === 'windows') captureDeviceId.value = source
   audition.value = Object.keys(cuts).length ? cuts : null
   return { device, source: source || device, preset, cuts, requires_confirmation: true, lfe: false, started: false }
 }
@@ -568,21 +751,23 @@ defineExpose({ prepareAudition, playingLayout, targetLayout, transport, transpor
 
 useLocalControl({
   panel: () => ({
-    device: props.selectedOutput?.id, codec: codec.value, lfe: lfeEnabled.value,
+    device: props.selectedOutput?.id, codec: effectiveCodec.value ?? 'ac3', lfe: lfeEnabled.value,
     preset: { music: 'music', cinema: 'movie', ambient: 'ambience' }[mode.value],
-    source: captureSource.value || props.selectedOutput?.id, cuts: audition.value, confirmed: safetyConfirmed.value, busy: busy.value,
+    source: (platformCapabilities.platform === 'windows' ? captureDeviceId.value : captureSource.value) || props.selectedOutput?.id,
+    cuts: audition.value, confirmed: safetyConfirmed.value, busy: busy.value,
     blocked: startBlockingReason.value, error: localError.value,
   }),
   'upmix.start': ({ device, preset, source = '', confirm_low_volume }) => {
     const selected = { music: 'music', movie: 'cinema', ambience: 'ambient' }[preset]
-    if (transport.value !== 'encoded' || props.selectedOutput?.id !== device || !selected || selected !== mode.value || source !== captureSource.value)
+    const expectedSource = (platformCapabilities.platform === 'windows' ? captureDeviceId.value : captureSource.value) || device
+    if (transport.value !== 'encoded' || props.selectedOutput?.id !== device || !selected || selected !== mode.value || source !== expectedSource)
       throw new Error('请在首页选中匹配的 HDMI 设备和上混预设')
     const once = confirm_low_volume === true
     const reason = blockingReason(once || safetyConfirmed.value)
     if (busy.value || isRunning.value || isFaulted.value || reason)
       throw new Error(reason || '请检查上混状态')
     void start(once)
-    return { accepted: true, device, preset, codec: codec.value, lfe: lfeEnabled.value }
+    return { accepted: true, device, preset, codec: effectiveCodec.value ?? 'ac3', lfe: lfeEnabled.value }
   },
 })
 </script>
@@ -840,7 +1025,7 @@ useLocalControl({
   font-weight: 600;
   line-height: 1.3;
 }
-.preset-picker button, .codec-picker button {
+.preset-picker button, .output-mode-picker button {
   min-width: 0;
   padding: 8px 9px;
   border: 1px solid var(--line);
@@ -851,33 +1036,33 @@ useLocalControl({
   text-align: left;
   transition: border-color .18s ease, background-color .18s ease, color .18s ease;
 }
-.preset-picker button:hover:not(:disabled), .codec-picker button:hover:not(:disabled) {
+.preset-picker button:hover:not(:disabled), .output-mode-picker button:hover:not(:disabled) {
   border-color: #8fb1d0;
   background: #f4f9fd;
   color: var(--ink);
 }
-.preset-picker button.active, .codec-picker button.active {
+.preset-picker button.active, .output-mode-picker button.active {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--accent-strong);
   box-shadow: inset 0 -2px 0 var(--accent);
 }
-.preset-picker strong, .preset-picker span, .codec-picker strong, .codec-picker span { display: block; }
-.preset-picker strong, .codec-picker strong {
+.preset-picker strong, .preset-picker span, .output-mode-picker strong, .output-mode-picker span { display: block; }
+.preset-picker strong, .output-mode-picker strong {
   font-size: 11.5px;
   font-weight: 600;
   line-height: 1.35;
 }
-.preset-picker span, .codec-picker span {
+.preset-picker span, .output-mode-picker span {
   margin-top: 2px;
   color: var(--muted);
   font-size: 9.5px;
   line-height: 1.35;
 }
-.preset-picker button.active span, .codec-picker button.active span { color: #2f5f8c; }
+.preset-picker button.active span, .output-mode-picker button.active span { color: #2f5f8c; }
 .preset-picker:disabled { opacity: .55; }
 .preset-picker:disabled button { cursor: not-allowed; }
-.codec-picker button:disabled { cursor: not-allowed; opacity: .55; }
+.output-mode-picker button:disabled { cursor: not-allowed; opacity: .55; }
 .encoded-options {
   margin-top: 10px;
   padding-top: 10px;
@@ -900,12 +1085,26 @@ useLocalControl({
 }
 .encoded-options .console-intro button:hover:not(:disabled) { color: var(--accent-strong); }
 .encoded-options .console-intro button:disabled { cursor: not-allowed; opacity: .45; }
-.codec-picker {
+.output-mode-picker {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 6px;
   margin-top: 8px;
 }
+.output-mode-picker button.unavailable:not(.active) { opacity: .48; }
+.output-mode-section { margin-top: 10px; }
+.section-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.section-label span { color: var(--ink-soft); font-size: 10.5px; font-weight: 600; line-height: 1.3; }
+.section-label small { overflow: hidden; color: var(--muted); font-size: 9.5px; text-overflow: ellipsis; white-space: nowrap; }
+.capture-source { display: grid; gap: 4px; margin-top: 8px; color: var(--ink-soft); }
+.capture-source > span { font-size: 10px; font-weight: 600; }
+.capture-source small { color: var(--muted); font-size: 9.5px; line-height: 1.45; }
 .safety-confirmation {
   display: flex;
   align-items: flex-start;
@@ -1108,9 +1307,11 @@ useLocalControl({
 }
 @media (max-width: 640px) {
   .configuration-grid { grid-template-columns: 1fr; }
+  .output-mode-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .section-label { align-items: flex-start; flex-direction: column; gap: 2px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .upmix-console, .preset-picker button, .codec-picker button, .power-button, .progress-track i, .console-intro button { transition: none; }
+  .upmix-console, .preset-picker button, .output-mode-picker button, .power-button, .progress-track i, .console-intro button { transition: none; }
   .phase-pill.active i, .route-line.active i { animation: none; }
 }
 </style>

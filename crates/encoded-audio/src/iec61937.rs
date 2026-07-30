@@ -8,7 +8,9 @@ const IEC61937_PAUSE: u16 = 0x03;
 const IEC61937_DTS_TYPE_I: u16 = 0x0b;
 const IEC61937_DTS_TYPE_II: u16 = 0x0c;
 const IEC61937_DTS_TYPE_III: u16 = 0x0d;
+const IEC61937_EAC3: u16 = 0x15;
 const AC3_FRAME_SAMPLES: usize = 1_536;
+const EAC3_CARRIER_MULTIPLIER: usize = 4;
 const PAUSE_REPETITION_FRAMES: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +34,7 @@ pub fn inspect_encoded_frames(
 ) -> Result<Vec<EncodedFrame>, EncodeError> {
     match codec {
         EncodedAudioCodec::Ac3 => inspect_ac3_frames(encoded),
+        EncodedAudioCodec::Eac3 => inspect_eac3_frames(encoded),
         EncodedAudioCodec::DtsCore => inspect_dts_frames(encoded),
     }
 }
@@ -49,23 +52,31 @@ pub fn pack_iec61937_burst(
     let frame = &frames[0];
     let data_type = match codec {
         EncodedAudioCodec::Ac3 => IEC61937_AC3,
+        EncodedAudioCodec::Eac3 => IEC61937_EAC3,
         EncodedAudioCodec::DtsCore => dts_data_type(frame.samples)?,
     };
     let burst_info = match codec {
         EncodedAudioCodec::Ac3 => ((encoded_frame[5] & 0x07) as u16) << 8,
-        EncodedAudioCodec::DtsCore => 0,
+        EncodedAudioCodec::Eac3 | EncodedAudioCodec::DtsCore => 0,
     };
     let payload_bits = encoded_frame
         .len()
         .checked_mul(8)
         .ok_or_else(|| EncodeError::InvalidBurst("IEC 61937 payload 长度溢出".to_string()))?;
-    if payload_bits > u16::MAX as usize {
+    let length_code = match codec {
+        EncodedAudioCodec::Eac3 => encoded_frame.len(),
+        EncodedAudioCodec::Ac3 | EncodedAudioCodec::DtsCore => payload_bits,
+    };
+    if length_code > u16::MAX as usize {
         return Err(EncodeError::InvalidBurst(
             "IEC 61937 Pd 无法表示当前 payload 长度".to_string(),
         ));
     }
-    let burst_bytes = frame
-        .samples
+    let period_samples = match codec {
+        EncodedAudioCodec::Eac3 => frame.samples * EAC3_CARRIER_MULTIPLIER,
+        EncodedAudioCodec::Ac3 | EncodedAudioCodec::DtsCore => frame.samples,
+    };
+    let burst_bytes = period_samples
         .checked_mul(4)
         .ok_or_else(|| EncodeError::InvalidBurst("IEC 61937 burst 周期长度溢出".to_string()))?;
     let padded_payload_bytes = (encoded_frame.len() + 1) & !1;
@@ -82,7 +93,7 @@ pub fn pack_iec61937_burst(
     write_u16_le(&mut bytes[0..2], IEC61937_PA);
     write_u16_le(&mut bytes[2..4], IEC61937_PB);
     write_u16_le(&mut bytes[4..6], data_type | burst_info);
-    write_u16_le(&mut bytes[6..8], payload_bits as u16);
+    write_u16_le(&mut bytes[6..8], length_code as u16);
     for (index, pair) in encoded_frame.chunks(2).enumerate() {
         bytes[8 + index * 2] = pair.get(1).copied().unwrap_or(0);
         bytes[8 + index * 2 + 1] = pair[0];
@@ -92,13 +103,22 @@ pub fn pack_iec61937_burst(
         data_type,
         burst_info,
         payload_bits,
-        period_samples: frame.samples,
+        period_samples,
         bytes,
     })
 }
 
 pub fn build_iec61937_pause_burst() -> Iec61937Burst {
-    let mut bytes = vec![0_u8; PAUSE_REPETITION_FRAMES * 4];
+    build_iec61937_pause_burst_for_codec(EncodedAudioCodec::Ac3)
+}
+
+pub fn build_iec61937_pause_burst_for_codec(codec: EncodedAudioCodec) -> Iec61937Burst {
+    let period_samples = if codec == EncodedAudioCodec::Eac3 {
+        4
+    } else {
+        PAUSE_REPETITION_FRAMES
+    };
+    let mut bytes = vec![0_u8; period_samples * 4];
     write_u16_le(&mut bytes[0..2], IEC61937_PA);
     write_u16_le(&mut bytes[2..4], IEC61937_PB);
     write_u16_le(&mut bytes[4..6], IEC61937_PAUSE);
@@ -107,7 +127,7 @@ pub fn build_iec61937_pause_burst() -> Iec61937Burst {
         data_type: IEC61937_PAUSE,
         burst_info: 0,
         payload_bits: 0,
-        period_samples: PAUSE_REPETITION_FRAMES,
+        period_samples,
         bytes,
     }
 }
@@ -126,13 +146,23 @@ pub fn validate_iec61937_burst(codec: EncodedAudioCodec, burst: &[u8]) -> Result
     }
     let pc = read_u16_le(&burst[4..6]);
     let data_type = pc & 0x1f;
-    let payload_bits = read_u16_le(&burst[6..8]) as usize;
-    if payload_bits == 0 || payload_bits % 8 != 0 {
+    let length_code = read_u16_le(&burst[6..8]) as usize;
+    let payload_bytes = match codec {
+        EncodedAudioCodec::Eac3 => length_code,
+        EncodedAudioCodec::Ac3 | EncodedAudioCodec::DtsCore => {
+            if length_code == 0 || length_code % 8 != 0 {
+                return Err(EncodeError::InvalidBurst(
+                    "IEC 61937 Pd 必须是非零整字节 payload".to_string(),
+                ));
+            }
+            length_code / 8
+        }
+    };
+    if payload_bytes == 0 {
         return Err(EncodeError::InvalidBurst(
-            "IEC 61937 Pd 必须是非零整字节 payload".to_string(),
+            "IEC 61937 Pd 不能为零".to_string(),
         ));
     }
-    let payload_bytes = payload_bits / 8;
     let padded_payload_bytes = (payload_bytes + 1) & !1;
     if 8 + padded_payload_bytes > burst.len() {
         return Err(EncodeError::InvalidBurst(
@@ -154,6 +184,7 @@ pub fn validate_iec61937_burst(codec: EncodedAudioCodec, burst: &[u8]) -> Result
     }
     let expected_data_type = match codec {
         EncodedAudioCodec::Ac3 => IEC61937_AC3,
+        EncodedAudioCodec::Eac3 => IEC61937_EAC3,
         EncodedAudioCodec::DtsCore => dts_data_type(frames[0].samples)?,
     };
     if data_type != expected_data_type {
@@ -169,7 +200,10 @@ pub fn validate_iec61937_burst(codec: EncodedAudioCodec, burst: &[u8]) -> Result
             ));
         }
     }
-    let expected_burst_bytes = frames[0].samples * 4;
+    let expected_burst_bytes = match codec {
+        EncodedAudioCodec::Eac3 => frames[0].samples * EAC3_CARRIER_MULTIPLIER * 4,
+        EncodedAudioCodec::Ac3 | EncodedAudioCodec::DtsCore => frames[0].samples * 4,
+    };
     if burst.len() != expected_burst_bytes {
         return Err(EncodeError::InvalidBurst(format!(
             "IEC 61937 burst 应为 {expected_burst_bytes} 字节，实际为 {} 字节",
@@ -233,6 +267,51 @@ fn inspect_ac3_frames(encoded: &[u8]) -> Result<Vec<EncodedFrame>, EncodeError> 
     }
     if frames.is_empty() {
         return Err(EncodeError::InvalidBitstream("AC-3 输出为空".to_string()));
+    }
+    Ok(frames)
+}
+
+fn inspect_eac3_frames(encoded: &[u8]) -> Result<Vec<EncodedFrame>, EncodeError> {
+    let mut frames = Vec::new();
+    let mut offset = 0;
+    while offset < encoded.len() {
+        let remaining = &encoded[offset..];
+        if remaining.len() < 6 || remaining[0..2] != [0x0b, 0x77] {
+            return Err(EncodeError::InvalidBitstream(format!(
+                "E-AC-3 帧在字节 {offset} 缺少 0x0b77 syncword"
+            )));
+        }
+        let stream_type = remaining[2] >> 6;
+        let substream_id = (remaining[2] >> 3) & 0x07;
+        let frame_bytes =
+            (((((remaining[2] & 0x07) as usize) << 8) | remaining[3] as usize) + 1) * 2;
+        let fscod = remaining[4] >> 6;
+        let numblkscod = (remaining[4] >> 4) & 0x03;
+        let bsid = remaining[5] >> 3;
+        if stream_type != 0
+            || substream_id != 0
+            || fscod != 0
+            || numblkscod != 3
+            || !(11..=16).contains(&bsid)
+        {
+            return Err(EncodeError::InvalidBitstream(
+                "E-AC-3 原型只接受 48 kHz、六音频块的独立主子流".to_string(),
+            ));
+        }
+        if frame_bytes < 6 || frame_bytes > remaining.len() {
+            return Err(EncodeError::InvalidBitstream(
+                "E-AC-3 输出末尾包含不完整帧".to_string(),
+            ));
+        }
+        frames.push(EncodedFrame {
+            payload: remaining[..frame_bytes].to_vec(),
+            samples: AC3_FRAME_SAMPLES,
+        });
+        offset += frame_bytes;
+    }
+
+    if frames.is_empty() {
+        return Err(EncodeError::InvalidBitstream("E-AC-3 输出为空".to_string()));
     }
     Ok(frames)
 }
@@ -325,6 +404,12 @@ mod tests {
         frame
     }
 
+    fn eac3_frame() -> Vec<u8> {
+        let mut frame = vec![0_u8; 4_096];
+        frame[0..6].copy_from_slice(&[0x0b, 0x77, 0x07, 0xff, 0x3f, 0x87]);
+        frame
+    }
+
     fn write_bits(bytes: &mut [u8], start_bit: usize, bit_count: usize, value: u32) {
         for offset in 0..bit_count {
             let bit = (value >> (bit_count - offset - 1)) & 1;
@@ -358,6 +443,22 @@ mod tests {
             assert_eq!(burst.bytes.len(), samples * 4);
             validate_iec61937_burst(EncodedAudioCodec::DtsCore, &burst.bytes).unwrap();
         }
+    }
+
+    #[test]
+    fn eac3_frame_uses_192khz_carrier_and_byte_length_code_bits_ut() {
+        let frame = eac3_frame();
+        let parsed = inspect_encoded_frames(EncodedAudioCodec::Eac3, &frame).unwrap();
+        assert_eq!(parsed[0].samples, 1_536);
+        let burst = pack_iec61937_burst(EncodedAudioCodec::Eac3, &frame).unwrap();
+        assert_eq!(
+            &burst.bytes[..8],
+            &[0x72, 0xf8, 0x1f, 0x4e, 0x15, 0x00, 0x00, 0x10]
+        );
+        assert_eq!(&burst.bytes[8..12], &[0x77, 0x0b, 0xff, 0x07]);
+        assert_eq!(burst.bytes.len(), 24_576);
+        assert_eq!(burst.period_samples, 6_144);
+        validate_iec61937_burst(EncodedAudioCodec::Eac3, &burst.bytes).unwrap();
     }
 
     #[test]

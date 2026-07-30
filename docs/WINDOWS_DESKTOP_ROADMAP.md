@@ -67,6 +67,24 @@ Windows 端已经具备从手机录音、左右声道扫频、Rust 校正计算�
 - Windows 后端 36 项测试和 Vue 生产构建通过；真实 Windows 防火墙、手机扫码和 APO
   硬件链路仍需人工验收。
 
+## 2.4 2026-07-30 HDMI 输出策略
+
+- 首页提供自动、多声道 LPCM、Dolby Digital Plus、DTS Core 和 AC-3 五档策略。自动
+  模式按 `LPCM → Dolby Digital Plus → DTS Core → AC-3` 选择；手动锁定不可用格式时
+  显示具体原因，不静默回退。
+- 端点公开 4/6 声道时优先使用 Equalizer APO 4×4/6×6 多声道 LPCM；双声道 HDMI
+  不再直接判定为“不支持上混”，而是继续探测压缩源码能力。
+- 后端使用 Endpoint GUID 和 WASAPI `IAudioClient::IsFormatSupported` 分别探测
+  Dolby Digital Plus、AC-3 和 DTS IEC 61937 独占格式。
+- 新增 Windows 原生独占输出桥、持续 burst provider、停止释放和故障恢复；页面仅在
+  HDMI 驱动报告真实格式能力后将对应方案标为可用。
+- 实时音频从用户选择的另一个 48 kHz 输出端点做 WASAPI loopback，再进入 Rust
+  2.0→5.1 上混和常驻 FFmpeg 编码。采集源不能与目标 HDMI 相同，推荐虚拟声卡。
+- Dolby Digital Plus 原型固定为 1024 kbps、48 kHz 5.1，每个 1536-sample E-AC-3
+  syncframe 封装为 24576-byte IEC 61937 burst，并通过 192 kHz 双声道载波输出。
+- Windows 源码首版只支持纯上混，不叠加 PEQ/FIR/Delay。当前开发机没有活动 HDMI，
+  因此 DD+/AC-3/DTS 格式锁定、实际声道映射、连续运行和电视/功放兼容性仍需实机验收。
+
 ## 3. 后续优先级
 
 ### P0：真实硬件与发布阻断项

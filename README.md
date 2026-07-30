@@ -65,7 +65,7 @@ Tauri 2 + Vue 3 桌面端音响校准工具。Windows 使用 Equalizer APO，mac
 - 正式校正使用主听音位左右前置的 200–1000 Hz 参考电平做宽带配平：差值低于 `0.5 dB` 不处理，超过时只衰减较响声道、最多 `6 dB`，不提升较弱声道。配平写入 Windows APO、macOS 实时 DSP、HDMI 编码前处理、方案保存和真实复测；复测继续保留未归一化参考电平用于核验。
 - ESS 结果同时保存线性重建的“失真 + 噪声残差估计”；它反映录音相对线性模型的残差，不等同实验室 THD，且全屋移动粉红噪声不提供该值。
 - Equalizer APO endpoint 启用检测、设备限定配置、逐声道 Delay/FIR WAV/PEQ、配置备份及等响度 A/B；4.0/5.1 分别使用数字通道 1–4/1–6，兼容 Windows 对后置/侧环绕的命名差异。
-- 电视能透传 AC-3/DTS 压缩音轨不代表系统开放了 4/6 声道线性 PCM。首页上混控制台无需校正方案即可启动纯上混，也可选择已有方案叠加 PEQ/FIR、距离和用户 EQ；客户端自动选择原生多声道 PCM 或 macOS HDMI 源码路径。源码模式先探测 physical format 和本机编码器，要求用户确认功放低音量，按真实 burst 水位预填充后才申请 hog mode，停止或连续欠载时自动恢复 PCM。`LG TV SSCR2 -> 功放` 已实测 AC-3/DTS 多声道解码及 Process Tap 共存；精确声道映射、30 分钟运行、热插拔/睡眠和授权生产编码器仍是正式商业发布门槛。
+- 电视能透传压缩音轨不代表系统开放了 4/6 声道线性 PCM。首页允许选择自动、多声道 LPCM、Dolby Digital Plus、DTS Core 或 AC-3；自动模式按 `LPCM → Dolby Digital Plus → DTS Core → AC-3` 选择，手动模式不可用时明确报错且不会静默切换。DD+ 原型使用 1024 kbps、48 kHz 5.1 编码和 192 kHz IEC 61937 载波。macOS 使用 Process Tap 和 Core Audio physical format，Windows 使用独立 48 kHz 输出端点的 WASAPI loopback、常驻编码器和目标 HDMI 独占输出；Windows 的采集源不能与独占 HDMI 相同，推荐虚拟声卡，压缩源码首版只支持纯上混。源码模式要求功放低音量确认并完成 burst 预填充，停止或连续欠载时恢复共享 PCM。`LG TV SSCR2 -> 功放` 已完成 macOS AC-3/DTS 实测；DD+ 与 Windows 全部源码格式仍需真实电视/功放验收格式锁定、声道映射、长时间运行和异常恢复。
 - macOS Process Tap 排除本应用输出；macOS 14/15 使用物理输出时钟 Aggregate，macOS 26 优先使用 Tap-only Aggregate，经无锁环形缓冲送入 AUHAL；Rust 实时处理逐声道 Biquad、分区 FIR、Delay、预衰减、响度匹配旁路和 4.0/5.1 上混。为避免应用自身扫频绕过 Tap，校正后复测会先用同一逐声道处理器离线渲染测试信号，再以所有声道统一安全增益直出。
 - Windows 界面遵循 Metro 的排版优先和平面信息层级；macOS 保留独立平台外观。
 - 原创 Rust 流式 2.0→4.0/5.1 上混：STFT 相关度/能量分析、中心与环境分离、steering 平滑、可选 LFE 和 ITU 回落兼容；Windows 使用 Equalizer APO 4 入 4 出/6 入 6 出 VST2，macOS 在 Process Tap 回调内实时路由到 AUHAL。两端检测到原生多声道时都会保持两秒自动旁路。macOS 必须先在“音频 MIDI 设置”中让目标设备暴露精确的 4/6 声道布局。
@@ -84,7 +84,7 @@ src/stores/                  校准会话共享状态
 src-tauri/src/               Tauri 命令、CPAL、校准会话、系统 EQ
 src-tauri/native/            macOS Process Tap、Aggregate Device 与 AUHAL 桥
 crates/dsp-core/             跨平台 Rust DSP
-crates/encoded-audio/        AC-3/DTS Core FFmpeg 原型、帧解析与 IEC 61937 自检
+crates/encoded-audio/        DD+/AC-3/DTS Core FFmpeg 原型、帧解析与 IEC 61937 自检
 crates/upmix-vst-common/     共享 VST2 实时处理适配层
 crates/upmix-vst/            Windows 6 入 6 出 VST2 与独立 host smoke
 crates/upmix-vst40/          Windows 4 入 4 出 VST2
@@ -129,25 +129,27 @@ cargo test --manifest-path src-tauri\Cargo.toml
 ```powershell
 scripts\cargo-local.ps1 test --manifest-path crates\dsp-core\Cargo.toml
 scripts\cargo-local.ps1 test --manifest-path src-tauri\Cargo.toml
-scripts\tauri-local.ps1 --bundles nsis --no-sign
+scripts\tauri-local.ps1 --bundles nsis --no-sign --features test-entitlement
 ```
 
-已重新生成当前源码对应的开发构建：
+`test-entitlement` 只用于本地测试 Release：它在 Rust 后端直接提供 Pro 权限并在账户页标记“全功能测试构建”。不带该特性的普通 Release 仍要求有效的 Ed25519 许可证。
+
+已重新生成当前源码对应的全功能测试构建：
 
 ```text
 src-tauri/target/release/tuning-expert.exe
-src-tauri/target/release/bundle/nsis/调音专家_0.2.0_x64-setup.exe
+src-tauri/target/release/bundle/nsis/调音专家_0.2.0_x64-test-setup.exe
 ```
 
 NSIS SHA-256：
 
 ```text
-E235A8C0B844BBB2D48C0F56C8446D8C860E025A1578B0EF9698FBBB141251A3
+A7065FA6D68E0721F942B1C1A4D4D7C975F74B5C9145266037E5C9257EB2C7C1
 ```
 
-当前自动验证覆盖 Python DSP、Rust DSP、AC-3/DTS 编码与 IEC 61937、macOS/Windows Tauri 后端、严格 Clippy、4×4/6×6 VST2 host smoke、Vue 生产构建、Worker dry-run 和手机脚本语法检查。最终精确计数见 [AI Handoff](docs/AI_HANDOFF.md)。
+当前自动验证覆盖 Python DSP、Rust DSP、DD+/AC-3/DTS 编码与 IEC 61937、macOS/Windows Tauri 后端、严格 Clippy、4×4/6×6 VST2 host smoke、Vue 生产构建、Worker dry-run 和手机脚本语法检查。最终精确计数见 [AI Handoff](docs/AI_HANDOFF.md)。
 
-该开发构建已写入 `samluo.top` 默认服务地址，但未写入生产许可证公钥，只用于构建验证。发布包必须按商业授权说明注入公钥、签名并重新构建。
+该测试构建已写入 `samluo.top` 默认服务地址，但未写入生产许可证公钥，并通过 `test-entitlement` 开放全部专业版功能，只用于构建和实机验证。正式发布包必须移除该特性，按商业授权说明注入公钥、签名并重新构建。
 
 macOS 首轮测量链路测试使用：
 
@@ -156,7 +158,7 @@ TUNING_EXPERT_MOBILE_URL='https://mobile.samluo.top' \
   scripts/build-macos-test.sh
 ```
 
-所有 debug 构建默认使用本地专业版测试授权，可用 `TUNING_EXPERT_DEV_AUTH=free` 覆盖为免费版测试；该路径受 `debug_assertions` 隔离，不进入 release。上述脚本只生成 arm64 debug 包，不用于分发。测试范围和通过标准见 [macOS 首轮实机测试](docs/MACOS_FIRST_DEVICE_TEST.md)。
+所有 debug 构建默认使用本地专业版测试授权，可用 `TUNING_EXPERT_DEV_AUTH=free` 覆盖为免费版测试；Windows 测试 Release 则必须显式启用 `test-entitlement`。上述 macOS 脚本只生成 arm64 debug 包，不用于分发。测试范围和通过标准见 [macOS 首轮实机测试](docs/MACOS_FIRST_DEVICE_TEST.md)。
 
 当前本机产物：
 

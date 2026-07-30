@@ -692,7 +692,7 @@ impl EncodedCaptureProcessor {
             return Err("encoded capture 需要明确的 2.0 -> 5.1 上混配置".to_string());
         }
         if sample_rate != 48_000 {
-            return Err("AC-3/DTS encoded capture 当前固定为 48 kHz".to_string());
+            return Err("HDMI 压缩源码 capture 当前固定为 48 kHz".to_string());
         }
         let silence_drain_frames =
             Self::calculate_silence_drain_frames(profile, sample_rate);

@@ -63,9 +63,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 #[cfg(all(debug_assertions, target_os = "macos"))]
 use std::time::Duration;
+#[cfg(all(debug_assertions, target_os = "macos"))]
+use system_eq::EqRealtimeDiagnostics;
 use system_eq::{
     create_system_eq_backend, open_equalizer_apo_device_selector, EqBackendStatus, EqProfile,
-    EqRealtimeDiagnostics, SystemEqBackend,
+    SystemEqBackend,
 };
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -355,6 +357,7 @@ async fn start_pcm_upmix(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn start_encoded_streaming(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -376,12 +379,12 @@ async fn start_encoded_streaming(
             let saved = state.profiles.load(profile_id)?;
             let correction = saved.correction.clone();
             if correction.channel_results.len() != 6 {
-                return Err("AC-3/DTS 只能叠加六声道校正方案".to_string());
+                return Err("HDMI 压缩源码只能叠加六声道校正方案".to_string());
             }
             let user_eq = saved.user_eq.clone();
             let runtime_name = saved.name.clone();
             let profile = eq_profile(
-                format!("{} · 实时 AC-3/DTS", saved.name),
+                format!("{} · 实时 {}", saved.name, codec.display_name()),
                 output_device_id,
                 &correction,
                 saved.channel_names,
@@ -392,7 +395,7 @@ async fn start_encoded_streaming(
         } else {
             (
                 neutral_upmix_profile(
-                    "纯上混 · 实时 AC-3/DTS".to_string(),
+                    format!("纯上混 · 实时 {}", codec.display_name()),
                     output_device_id,
                     6,
                     upmix_config,

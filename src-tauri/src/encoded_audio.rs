@@ -1,19 +1,20 @@
 #[cfg(target_os = "macos")]
 use crate::macos_process_tap::MacEncodedCaptureEngine;
-#[cfg(target_os = "macos")]
 use crate::system_eq::EqProfile;
 use encoded_audio_core::realtime::RealtimeEncoderDiagnostics;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use encoded_audio_core::realtime::{
     spawn_streaming_realtime_encoder, RealtimeEncoderConfig, RealtimeEncoderState,
     RealtimeEncoderThread,
 };
-#[cfg(target_os = "macos")]
+use encoded_audio_core::EncodedAudioCodec;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use encoded_audio_core::FfmpegPersistentEncoder;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use encoded_audio_core::{
     build_channel_sequence_carrier_fixture, build_scaled_channel_sequence_carrier_fixture,
     build_selected_channel_sequence_carrier_fixture, build_silence_carrier_fixture,
-    build_timed_channel_sequence_carrier_fixture, EncodedAudioCodec,
+    build_timed_channel_sequence_carrier_fixture,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -22,9 +23,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const RECEIVER_TEST_DURATION_MS: u32 = 69_000;
 const RECEIVER_TEST_ARM_SECONDS: u64 = 120;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const STREAM_PREFILL_TIMEOUT: Duration = Duration::from_secs(8);
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const STREAM_MONITOR_INTERVAL: Duration = Duration::from_millis(20);
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 const STREAM_UNDERRUN_LIMIT: Duration = Duration::from_millis(100);
+
+#[cfg(target_os = "windows")]
+#[path = "windows_encoded_audio.rs"]
+mod windows;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -32,6 +40,7 @@ pub(crate) enum PhysicalFormatKind {
     LinearPcm,
     Iec60958Ac3,
     Ac3,
+    Dts,
     EnhancedAc3,
     OtherEncoded,
 }
@@ -66,6 +75,7 @@ pub(crate) struct EncodedAudioCapabilities {
     pub formats: Vec<EncodedPhysicalFormat>,
     pub has_encoded_physical_format: bool,
     pub supports_ac3_transport: bool,
+    pub supports_eac3_transport: bool,
     pub supports_dts_transport: bool,
     pub dts_receiver_test_required: bool,
     pub safe_to_stream: bool,
@@ -118,7 +128,11 @@ struct ArmedReceiverTest {
     token: String,
     codec: EncodedAudioCodec,
     device_name: String,
+    #[cfg(target_os = "windows")]
+    endpoint_id: String,
+    #[cfg(target_os = "macos")]
     target_format: EncodedPhysicalFormat,
+    #[cfg(target_os = "macos")]
     original_format: EncodedPhysicalFormat,
     expires_at: Instant,
 }
@@ -137,6 +151,7 @@ struct PendingReceiverObservation {
     device_name: String,
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct EncodedRecoveryRecord {
     device_name: String,
@@ -144,6 +159,7 @@ struct EncodedRecoveryRecord {
     created_at: u64,
 }
 
+#[cfg(target_os = "macos")]
 fn recover_stale_encoded_output(recovery_path: &Path) -> Result<bool, String> {
     if !recovery_path.exists() {
         return Ok(false);
@@ -152,13 +168,24 @@ fn recover_stale_encoded_output(recovery_path: &Path) -> Result<bool, String> {
         .map_err(|error| format!("无法读取 encoded output 恢复记录: {error}"))?;
     let record: EncodedRecoveryRecord = serde_json::from_slice(&contents)
         .map_err(|error| format!("encoded output 恢复记录无效: {error}"))?;
-    #[cfg(target_os = "macos")]
     macos::restore_format(&record.device_name, &record.original_format)?;
-    #[cfg(not(target_os = "macos"))]
-    return Err("encoded output 恢复只支持 macOS".to_string());
     std::fs::remove_file(recovery_path)
         .map_err(|error| format!("无法清除 encoded output 恢复记录: {error}"))?;
     Ok(true)
+}
+
+#[cfg(target_os = "windows")]
+fn recover_stale_encoded_output(_recovery_path: &Path) -> Result<bool, String> {
+    Ok(false)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn recover_stale_encoded_output(recovery_path: &Path) -> Result<bool, String> {
+    if recovery_path.exists() {
+        Err("encoded output 恢复只支持 macOS".to_string())
+    } else {
+        Ok(false)
+    }
 }
 
 pub(crate) struct EncodedReceiverTestController {
@@ -168,6 +195,7 @@ pub(crate) struct EncodedReceiverTestController {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum EncodedStreamingPhase {
     Idle,
@@ -208,7 +236,7 @@ struct EncodedStreamingControllerState {
     prefill_target_bursts: usize,
     prefill_actual_bursts: usize,
     last_error: Option<String>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     session: Option<EncodedStreamingSession>,
 }
 
@@ -222,13 +250,14 @@ impl Default for EncodedStreamingControllerState {
             prefill_target_bursts: 0,
             prefill_actual_bursts: 0,
             last_error: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             session: None,
         }
     }
 }
 
 pub(crate) struct EncodedStreamingController {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     recovery_path: PathBuf,
     state: Arc<Mutex<EncodedStreamingControllerState>>,
 }
@@ -244,6 +273,21 @@ struct EncodedStreamingSession {
     capture: Option<MacEncodedCaptureEngine>,
     encoder: Option<RealtimeEncoderThread>,
     output: Option<macos::EncodedOutputStream>,
+    pause_started: Option<Instant>,
+    last_audio_bytes: u64,
+    last_pause_bytes: u64,
+}
+
+#[cfg(target_os = "windows")]
+struct EncodedStreamingSession {
+    id: String,
+    codec: EncodedAudioCodec,
+    device_name: String,
+    prefill_target_bursts: usize,
+    prefill_actual_bursts: usize,
+    capture: Option<windows::WindowsEncodedCaptureEngine>,
+    encoder: Option<RealtimeEncoderThread>,
+    output: Option<windows::EncodedOutputStream>,
     pause_started: Option<Instant>,
     last_audio_bytes: u64,
     last_pause_bytes: u64,
@@ -585,6 +629,10 @@ mod macos {
             .map(convert_format)
             .collect::<Vec<_>>();
         let supports_ac3_transport = formats.iter().any(super::is_iec61937_carrier);
+        let supports_eac3_transport = formats.iter().any(|format| {
+            matches!(format.kind, PhysicalFormatKind::EnhancedAc3)
+                && (supports_48khz(format) || supports_192khz(format))
+        });
         let has_encoded_physical_format = formats
             .iter()
             .any(|format| !matches!(format.kind, PhysicalFormatKind::LinearPcm));
@@ -593,14 +641,19 @@ mod macos {
         let device_name = unsafe { CStr::from_ptr(native_result.name.as_ptr()) }
             .to_string_lossy()
             .into_owned();
-        let message = if supports_ac3_transport {
+        let message = if supports_eac3_transport && supports_ac3_transport {
+            "Core Audio 已确认 Dolby Digital Plus 与 AC-3 IEC 61937 路径；自动模式将优先使用 Dolby Digital Plus"
+                .to_string()
+        } else if supports_eac3_transport {
+            "Core Audio 已确认 Dolby Digital Plus IEC 61937 路径".to_string()
+        } else if supports_ac3_transport {
             "Core Audio 已枚举到 48 kHz IEC 60958/61937 载波路径；可用于客户端 AC-3 实时上混，也可尝试 DTS Core，DTS 最终兼容性仍由电视与功放决定"
                 .to_string()
         } else if has_encoded_physical_format {
             "Core Audio 枚举到非 PCM physical format，但没有确认 48 kHz AC-3 transport；DTS 仍需真实接收器锁定测试"
                 .to_string()
         } else {
-            "所选输出只公开了线性 PCM physical format，当前不能进入 AC-3/DTS 码流输出测试"
+            "所选输出只公开了线性 PCM physical format，当前不能进入 HDMI 压缩源码输出测试"
                 .to_string()
         };
         Ok(EncodedAudioCapabilities {
@@ -614,9 +667,10 @@ mod macos {
             formats,
             has_encoded_physical_format,
             supports_ac3_transport,
+            supports_eac3_transport,
             supports_dts_transport,
             dts_receiver_test_required,
-            safe_to_stream: supports_ac3_transport,
+            safe_to_stream: supports_ac3_transport || supports_eac3_transport,
             message,
         })
     }
@@ -724,6 +778,14 @@ mod macos {
         }
     }
 
+    fn supports_48khz(format: &EncodedPhysicalFormat) -> bool {
+        format.sample_rate_min <= 48_000.0 && format.sample_rate_max >= 48_000.0
+    }
+
+    fn supports_192khz(format: &EncodedPhysicalFormat) -> bool {
+        format.sample_rate_min <= 192_000.0 && format.sample_rate_max >= 192_000.0
+    }
+
     fn fourcc(value: u32) -> String {
         let bytes = value.to_be_bytes();
         if bytes
@@ -779,7 +841,7 @@ mod macos {
             );
             assert_eq!(
                 capabilities.safe_to_stream,
-                capabilities.supports_ac3_transport
+                capabilities.supports_ac3_transport || capabilities.supports_eac3_transport
             );
         }
     }
@@ -816,20 +878,40 @@ impl EncodedReceiverTestController {
             return Err("5.0 扫频仅支持 AC-3".into());
         }
         let capabilities = probe_encoded_audio_capabilities(Some(&output_device_id))?;
+        #[cfg(target_os = "windows")]
+        {
+            let supported = match codec {
+                EncodedAudioCodec::Ac3 => capabilities.supports_ac3_transport,
+                EncodedAudioCodec::Eac3 => capabilities.supports_eac3_transport,
+                EncodedAudioCodec::DtsCore => capabilities.supports_dts_transport,
+            };
+            if !supported {
+                return Err(format!(
+                    "所选 Windows HDMI 驱动未公开 {} IEC 61937 独占格式",
+                    codec.display_name()
+                ));
+            }
+        }
+        #[cfg(target_os = "macos")]
         let target_format = capabilities
             .formats
             .iter()
-            .find(|format| is_iec61937_carrier(format))
+            .find(|format| macos_transport_format_matches(format, codec))
             .cloned()
             .ok_or_else(|| {
-                "所选 HDMI 没有公开 48 kHz IEC 60958 AC-3 physical format".to_string()
+                format!(
+                    "所选 HDMI 没有公开 {} 对应的 Core Audio physical format",
+                    codec.display_name()
+                )
             })?;
+        #[cfg(target_os = "macos")]
         let original_format = capabilities
             .formats
             .iter()
             .find(|format| format.stream_id == target_format.stream_id && format.is_current)
             .cloned()
             .ok_or_else(|| "无法确定 HDMI 当前 PCM physical format".to_string())?;
+        #[cfg(target_os = "macos")]
         if !matches!(original_format.kind, PhysicalFormatKind::LinearPcm) {
             return Err("HDMI 当前已处于 encoded 模式，拒绝覆盖未知码流会话".to_string());
         }
@@ -848,7 +930,11 @@ impl EncodedReceiverTestController {
             token: token.clone(),
             codec,
             device_name: capabilities.device_name.clone(),
+            #[cfg(target_os = "windows")]
+            endpoint_id: output_device_id,
+            #[cfg(target_os = "macos")]
             target_format,
+            #[cfg(target_os = "macos")]
             original_format,
             expires_at: Instant::now() + Duration::from_secs(RECEIVER_TEST_ARM_SECONDS),
         });
@@ -966,75 +1052,19 @@ impl EncodedReceiverTestController {
         Ok(observation)
     }
 
-    fn play_armed(&self, armed: ArmedReceiverTest, tone:Option<(usize,u32,u32,i32)>) -> Result<EncodedReceiverTestReport, String> {
-        let silence_ms = std::env::var("SOUNDMIXER_TEST_SILENCE_MS")
-            .ok()
-            .map(|value| {
-                value
-                    .parse::<u32>()
-                    .map_err(|_| "SOUNDMIXER_TEST_SILENCE_MS 必须是毫秒整数".to_string())
-            })
-            .transpose()?;
-        let selected_channels = std::env::var("SOUNDMIXER_TEST_CHANNELS")
-            .ok()
-            .map(|value| parse_test_channels(&value))
-            .transpose()?;
-        let live_tone_ms = std::env::var("SOUNDMIXER_TEST_TONE_MS")
-            .ok()
-            .map(|value| {
-                value
-                    .parse::<usize>()
-                    .map_err(|_| "SOUNDMIXER_TEST_TONE_MS 必须是毫秒整数".to_string())
-            })
-            .transpose()?;
-        let live_amplitude = std::env::var("SOUNDMIXER_TEST_AMPLITUDE")
-            .ok()
-            .map(|value| {
-                value
-                    .parse::<f64>()
-                    .map_err(|_| "SOUNDMIXER_TEST_AMPLITUDE 必须是数值".to_string())
-            })
-            .transpose()?;
-        let fixture = if let Some((channel, duration, frequency, level)) = tone {
-            encoded_audio_core::build_isolated_tone_fixture(channel, duration, frequency, level)
-        } else if armed.sweep_50 {
-            let sweep = dsp_core::generate_log_sweep(dsp_core::SweepConfig {
-                start_hz: 40.0,
-                end_hz: 12_000.0,
-                amplitude: 0.02,
-                ..Default::default()
-            })
-            .map_err(|e| e.to_string())?;
-            encoded_audio_core::build_five_speaker_sweep(&sweep)
-        } else if let Some(duration_ms) = silence_ms {
-            build_silence_carrier_fixture(armed.codec, duration_ms)
-        } else if let Some(channels) = selected_channels {
-            if let Some(tone_ms) = live_tone_ms {
-                if let Some(amplitude) = live_amplitude {
-                    build_scaled_channel_sequence_carrier_fixture(
-                        armed.codec,
-                        &channels,
-                        tone_ms,
-                        0,
-                        amplitude,
-                    )
-                } else {
-                    build_timed_channel_sequence_carrier_fixture(armed.codec, &channels, tone_ms, 0)
-                }
-            } else {
-                build_selected_channel_sequence_carrier_fixture(armed.codec, &channels)
-            }
-        } else {
-            build_channel_sequence_carrier_fixture(armed.codec)
-        }
-        .map_err(|error| error.to_string())?;
+    #[cfg(target_os = "macos")]
+    fn play_armed(
+        &self,
+        armed: ArmedReceiverTest,
+        tone: Option<(usize, u32, u32, i32)>,
+    ) -> Result<EncodedReceiverTestReport, String> {
+        let fixture = build_armed_test_fixture(armed.codec, armed.sweep_50, tone)?;
         let recovery = EncodedRecoveryRecord {
             device_name: armed.device_name.clone(),
             original_format: armed.original_format.clone(),
             created_at: unix_time_seconds(),
         };
         write_json_atomic(&self.recovery_path, &recovery)?;
-        #[cfg(target_os = "macos")]
         let playback =
             match macos::play_fixture(&armed.device_name, &armed.target_format, &fixture.carrier) {
                 Ok(playback) => playback,
@@ -1045,8 +1075,6 @@ impl EncodedReceiverTestController {
                     return Err(error);
                 }
             };
-        #[cfg(not(target_os = "macos"))]
-        return Err("功放码流锁定测试只支持 macOS".to_string());
         if !playback.format_restored || !playback.hog_released {
             return Err("测试结束后 HDMI PCM 格式或 hog mode 未恢复".to_string());
         }
@@ -1069,6 +1097,45 @@ impl EncodedReceiverTestController {
             hog_released: playback.hog_released,
             awaiting_receiver_confirmation: !armed.sweep_50 && tone.is_none(),
         })
+    }
+
+    #[cfg(target_os = "windows")]
+    fn play_armed(
+        &self,
+        armed: ArmedReceiverTest,
+        tone: Option<(usize, u32, u32, i32)>,
+    ) -> Result<EncodedReceiverTestReport, String> {
+        let fixture = build_armed_test_fixture(armed.codec, armed.sweep_50, tone)?;
+        let playback = windows::play_fixture(&armed.endpoint_id, armed.codec, &fixture.carrier)?;
+        if !playback.format_restored || !playback.hog_released {
+            return Err("测试结束后 Windows HDMI 独占模式未释放".to_string());
+        }
+        Ok(EncodedReceiverTestReport {
+            sweep_50: armed.sweep_50,
+            test_id: uuid::Uuid::new_v4().to_string(),
+            codec: armed.codec,
+            codec_name: armed.codec.display_name().to_string(),
+            device_name: armed.device_name,
+            fixture_duration_ms: fixture.duration_ms,
+            burst_count: fixture.burst_count,
+            encoded_bytes: fixture.encoded_bytes,
+            carrier_bytes: fixture.carrier.len(),
+            callbacks: playback.callbacks,
+            bytes_written: playback.bytes_written,
+            actual_duration_ms: playback.actual_duration_ms,
+            format_restored: playback.format_restored,
+            hog_released: playback.hog_released,
+            awaiting_receiver_confirmation: !armed.sweep_50 && tone.is_none(),
+        })
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn play_armed(
+        &self,
+        _armed: ArmedReceiverTest,
+        _tone: Option<(usize, u32, u32, i32)>,
+    ) -> Result<EncodedReceiverTestReport, String> {
+        Err("功放码流锁定测试只支持 Windows 与 macOS".to_string())
     }
 
     fn append_observation(&self, observation: &EncodedReceiverObservation) -> Result<(), String> {
@@ -1097,7 +1164,10 @@ impl EncodedReceiverTestController {
 
 impl EncodedStreamingController {
     pub(crate) fn new(state_dir: &Path) -> Self {
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let _ = state_dir;
         Self {
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             recovery_path: state_dir.join("encoded-output-recovery.json"),
             state: Arc::new(Mutex::new(EncodedStreamingControllerState::default())),
         }
@@ -1108,12 +1178,12 @@ impl EncodedStreamingController {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if let Some(session) = state.session.as_ref() {
             let capture = session
                 .capture
                 .as_ref()
-                .map(MacEncodedCaptureEngine::diagnostics);
+                .map(|capture| capture.diagnostics());
             let encoder = session
                 .encoder
                 .as_ref()
@@ -1174,7 +1244,7 @@ impl EncodedStreamingController {
         capture_device_id: Option<String>,
     ) -> Result<EncodedStreamingStatus, String> {
         if !safety_confirmed {
-            return Err("请先确认功放音量已调低，再启动实时 AC-3/DTS 上混".to_string());
+            return Err("请先确认功放音量已调低，再启动实时 HDMI 压缩源码上混".to_string());
         }
         if self.recovery_path.exists() {
             return Err("存在未处理的 encoded output 恢复记录，拒绝开始新会话".to_string());
@@ -1184,7 +1254,7 @@ impl EncodedStreamingController {
             .clone()
             .ok_or_else(|| "实时码流必须绑定明确的 HDMI 输出设备".to_string())?;
         let (device_name, target_format, original_format) =
-            select_stream_formats(&output_device_id)?;
+            select_stream_formats(&output_device_id, codec)?;
         // Keep the transport bound to HDMI. A separate 48 kHz source lets
         // the tap retain a PCM clock when HDMI switches to IEC 61937.
         if let Some(source) = capture_device_id {
@@ -1193,6 +1263,7 @@ impl EncodedStreamingController {
         }
         let prefill_target_bursts = match codec {
             EncodedAudioCodec::Ac3 => 2,
+            EncodedAudioCodec::Eac3 => 2,
             EncodedAudioCodec::DtsCore => 6,
         };
         let session_id = uuid::Uuid::new_v4().to_string();
@@ -1349,19 +1420,212 @@ impl EncodedStreamingController {
         Ok(self.status())
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     pub(crate) fn start(
         &self,
-        _profile: (),
+        profile: EqProfile,
+        codec: EncodedAudioCodec,
+        safety_confirmed: bool,
+        capture_device_id: Option<String>,
+    ) -> Result<EncodedStreamingStatus, String> {
+        if !safety_confirmed {
+            return Err("请先确认功放音量已调低，再启动实时 HDMI 压缩源码上混".to_string());
+        }
+        let output_device_id = profile
+            .output_device_id
+            .clone()
+            .ok_or_else(|| "实时码流必须绑定明确的 HDMI 输出设备".to_string())?;
+        let capture_device_id = capture_device_id
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| "Windows 源码输出需要选择独立的 48 kHz 立体声源".to_string())?;
+        if output_device_id.eq_ignore_ascii_case(&capture_device_id) {
+            return Err(
+                "Windows 不能在独占 HDMI 的同时从同一端点回环采集；请选择虚拟声卡或另一个输出端点"
+                    .to_string(),
+            );
+        }
+        let capabilities = windows::probe(Some(&output_device_id))?;
+        let codec_supported = match codec {
+            EncodedAudioCodec::Ac3 => capabilities.supports_ac3_transport,
+            EncodedAudioCodec::Eac3 => capabilities.supports_eac3_transport,
+            EncodedAudioCodec::DtsCore => capabilities.supports_dts_transport,
+        };
+        if !codec_supported {
+            return Err(format!(
+                "所选 Windows HDMI 驱动未公开 {} IEC 61937 独占格式",
+                codec.display_name()
+            ));
+        }
+        let device_name = if capabilities.device_name.is_empty() {
+            output_device_id.clone()
+        } else {
+            capabilities.device_name
+        };
+        let prefill_target_bursts = match codec {
+            EncodedAudioCodec::Ac3 => 2,
+            EncodedAudioCodec::Eac3 => 2,
+            EncodedAudioCodec::DtsCore => 6,
+        };
+        let session_id = uuid::Uuid::new_v4().to_string();
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if state.phase != EncodedStreamingPhase::Idle
+                && state.phase != EncodedStreamingPhase::Faulted
+            {
+                return Err("已有 encoded streaming 会话或启动操作正在运行".to_string());
+            }
+            if state.session.is_some() {
+                return Err("已有 encoded streaming 会话正在运行".to_string());
+            }
+            state.phase = EncodedStreamingPhase::Priming;
+            state.starting_session_id = Some(session_id.clone());
+            state.starting_codec = Some(codec);
+            state.starting_device_name = Some(device_name.clone());
+            state.prefill_target_bursts = prefill_target_bursts;
+            state.prefill_actual_bursts = 0;
+            state.last_error = None;
+        }
+
+        let start_result = (|| -> Result<EncodedStreamingSession, String> {
+            let encoder =
+                FfmpegPersistentEncoder::discover(codec).map_err(|error| error.to_string())?;
+            let (writer, reader, encoder_thread) = spawn_streaming_realtime_encoder(
+                Box::new(encoder),
+                RealtimeEncoderConfig::for_codec(codec),
+            )
+            .map_err(|error| error.to_string())?;
+            let mut encoder_thread = Some(encoder_thread);
+            let capture = match windows::WindowsEncodedCaptureEngine::start(
+                &capture_device_id,
+                &profile,
+                writer,
+            ) {
+                Ok(capture) => capture,
+                Err(error) => {
+                    if let Some(encoder) = encoder_thread.take() {
+                        encoder.stop();
+                    }
+                    return Err(error);
+                }
+            };
+            let mut capture = Some(capture);
+            let mut reader = Some(reader);
+            let deadline = Instant::now() + STREAM_PREFILL_TIMEOUT;
+            let prefill_actual_bursts = loop {
+                let actual = reader.as_ref().map_or(0, |reader| reader.queued_bursts());
+                {
+                    let mut state = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if state.starting_session_id.as_deref() != Some(&session_id) {
+                        drop(capture.take());
+                        if let Some(encoder) = encoder_thread.take() {
+                            encoder.stop();
+                        }
+                        return Err("encoded streaming 启动已被取消".to_string());
+                    }
+                    state.prefill_actual_bursts = actual;
+                }
+                let diagnostics = encoder_thread
+                    .as_ref()
+                    .expect("encoder thread exists during priming")
+                    .diagnostics();
+                if diagnostics.state == RealtimeEncoderState::Faulted {
+                    return Err(diagnostics
+                        .last_error
+                        .unwrap_or_else(|| "编码线程在预填充阶段失败".to_string()));
+                }
+                let capture_diagnostics = capture
+                    .as_ref()
+                    .expect("capture exists during priming")
+                    .diagnostics();
+                if capture_diagnostics.dropped_frames > 0 {
+                    return Err("Windows loopback 预填充阶段发生 PCM 丢帧".to_string());
+                }
+                if actual >= prefill_target_bursts {
+                    break actual;
+                }
+                if Instant::now() >= deadline {
+                    return Err(
+                        "Windows 源码预填充超时；请确认播放器正在向所选立体声源输出声音"
+                            .to_string(),
+                    );
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+
+            let output = match windows::EncodedOutputStream::start(
+                &output_device_id,
+                codec,
+                reader.take().expect("prefilled reader exists"),
+            ) {
+                Ok(output) => output,
+                Err(error) => {
+                    drop(capture.take());
+                    if let Some(encoder) = encoder_thread.take() {
+                        encoder.stop();
+                    }
+                    return Err(error);
+                }
+            };
+            Ok(EncodedStreamingSession {
+                id: session_id.clone(),
+                codec,
+                device_name,
+                prefill_target_bursts,
+                prefill_actual_bursts,
+                capture,
+                encoder: encoder_thread,
+                output: Some(output),
+                pause_started: None,
+                last_audio_bytes: 0,
+                last_pause_bytes: 0,
+            })
+        })();
+
+        let session = match start_result {
+            Ok(session) => session,
+            Err(error) => {
+                self.fail_start(&session_id, error.clone());
+                return Err(error);
+            }
+        };
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if state.starting_session_id.as_deref() != Some(&session_id) {
+                drop(state);
+                let _ = stop_streaming_session(session, &self.recovery_path);
+                return Err("encoded streaming 启动状态已变化".to_string());
+            }
+            state.phase = EncodedStreamingPhase::Streaming;
+            state.prefill_actual_bursts = session.prefill_actual_bursts;
+            state.session = Some(session);
+            state.starting_session_id = None;
+        }
+        spawn_stream_monitor(self.state.clone(), self.recovery_path.clone(), session_id);
+        Ok(self.status())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    pub(crate) fn start(
+        &self,
+        _profile: EqProfile,
         _codec: EncodedAudioCodec,
         _safety_confirmed: bool,
         _capture_device_id: Option<String>,
     ) -> Result<EncodedStreamingStatus, String> {
-        Err("实时 AC-3/DTS controller 当前只支持 macOS".to_string())
+        Err("实时 HDMI 压缩源码 controller 当前只支持 Windows 与 macOS".to_string())
     }
 
     pub(crate) fn stop(&self) -> Result<EncodedStreamingStatus, String> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             let session = {
                 let mut state = self
@@ -1421,12 +1685,13 @@ impl EncodedStreamingController {
             }
             Ok(self.status())
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         {
-            Err("实时 AC-3/DTS controller 当前只支持 macOS".to_string())
+            Err("实时 HDMI 压缩源码 controller 当前只支持 Windows 与 macOS".to_string())
         }
     }
 
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn fail_start(&self, session_id: &str, error: String) {
         let mut state = self
             .state
@@ -1453,14 +1718,20 @@ fn is_iec61937_carrier(format: &EncodedPhysicalFormat) -> bool {
 #[cfg(target_os = "macos")]
 fn select_stream_formats(
     output_device_id: &str,
+    codec: EncodedAudioCodec,
 ) -> Result<(String, EncodedPhysicalFormat, EncodedPhysicalFormat), String> {
     let capabilities = probe_encoded_audio_capabilities(Some(output_device_id))?;
     let target = capabilities
         .formats
         .iter()
-        .find(|format| is_iec61937_carrier(format))
+        .find(|format| macos_transport_format_matches(format, codec))
         .cloned()
-        .ok_or_else(|| "所选 HDMI 没有公开 48 kHz IEC 60958 AC-3 physical format".to_string())?;
+        .ok_or_else(|| {
+            format!(
+                "所选 HDMI 没有公开 {} 对应的 Core Audio physical format",
+                codec.display_name()
+            )
+        })?;
     let original = capabilities
         .formats
         .iter()
@@ -1474,6 +1745,32 @@ fn select_stream_formats(
 }
 
 #[cfg(target_os = "macos")]
+fn macos_transport_format_matches(
+    format: &EncodedPhysicalFormat,
+    codec: EncodedAudioCodec,
+) -> bool {
+    let kind_matches = match codec {
+        EncodedAudioCodec::Eac3 => matches!(format.kind, PhysicalFormatKind::EnhancedAc3),
+        EncodedAudioCodec::Ac3 | EncodedAudioCodec::DtsCore => {
+            matches!(format.kind, PhysicalFormatKind::Iec60958Ac3)
+        }
+    };
+    let rate_matches = match codec {
+        EncodedAudioCodec::Eac3 => {
+            format.sample_rate_min <= 192_000.0 && format.sample_rate_max >= 192_000.0
+        }
+        EncodedAudioCodec::Ac3 | EncodedAudioCodec::DtsCore => {
+            format.sample_rate_min <= 48_000.0 && format.sample_rate_max >= 48_000.0
+        }
+    };
+    kind_matches
+        && rate_matches
+        && format.bytes_per_frame == 4
+        && format.channels_per_frame == 2
+        && format.bits_per_channel == 16
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn spawn_stream_monitor(
     state: Arc<Mutex<EncodedStreamingControllerState>>,
     recovery_path: PathBuf,
@@ -1529,7 +1826,7 @@ fn spawn_stream_monitor(
                             .unwrap_or_else(|| "持久编码线程失败".to_string()),
                     )
                 } else if output.callback_error || output.provider_failures > 0 {
-                    Some("Core Audio encoded provider 回调失败".to_string())
+                    Some("HDMI encoded provider 回调失败".to_string())
                 } else {
                     None
                 };
@@ -1567,6 +1864,7 @@ fn spawn_stream_monitor(
         .ok();
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn update_underrun_window(
     pause_started: &mut Option<Instant>,
     last_audio_bytes: &mut u64,
@@ -1590,7 +1888,7 @@ fn update_underrun_window(
     false
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn recover_streaming_fault(
     state: &Arc<Mutex<EncodedStreamingControllerState>>,
     recovery_path: &Path,
@@ -1660,6 +1958,30 @@ fn stop_streaming_session(
     }
 }
 
+#[cfg(target_os = "windows")]
+fn stop_streaming_session(
+    mut session: EncodedStreamingSession,
+    _recovery_path: &Path,
+) -> Result<(), String> {
+    let mut errors = Vec::new();
+    if let Some(output) = session.output.take() {
+        match output.stop() {
+            Ok(report) if report.format_restored && report.hog_released => {}
+            Ok(_) => errors.push("Windows HDMI 独占输出未确认释放".to_string()),
+            Err(error) => errors.push(error),
+        }
+    }
+    drop(session.capture.take());
+    if let Some(encoder) = session.encoder.take() {
+        encoder.stop();
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
 pub(crate) fn probe_encoded_audio_capabilities(
     output_device_id: Option<&str>,
 ) -> Result<EncodedAudioCapabilities, String> {
@@ -1667,7 +1989,11 @@ pub(crate) fn probe_encoded_audio_capabilities(
     {
         macos::probe(output_device_id)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        windows::probe(output_device_id)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = output_device_id;
         Ok(EncodedAudioCapabilities {
@@ -1681,10 +2007,11 @@ pub(crate) fn probe_encoded_audio_capabilities(
             formats: Vec::new(),
             has_encoded_physical_format: false,
             supports_ac3_transport: false,
+            supports_eac3_transport: false,
             supports_dts_transport: false,
             dts_receiver_test_required: false,
             safe_to_stream: false,
-            message: "encoded physical format 探测目前只在 macOS 上实现".to_string(),
+            message: "encoded physical format 探测目前只在 Windows 与 macOS 上实现".to_string(),
         })
     }
 }
@@ -1710,6 +2037,83 @@ fn unix_time_seconds() -> u64 {
         .as_secs()
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn build_armed_test_fixture(
+    codec: EncodedAudioCodec,
+    sweep_50: bool,
+    tone: Option<(usize, u32, u32, i32)>,
+) -> Result<encoded_audio_core::EncodedCarrierFixture, String> {
+    if let Some((channel, duration, frequency, level)) = tone {
+        return encoded_audio_core::build_isolated_tone_fixture(channel, duration, frequency, level)
+            .map_err(|error| error.to_string());
+    }
+    if sweep_50 {
+        let sweep = dsp_core::generate_log_sweep(dsp_core::SweepConfig {
+            start_hz: 40.0,
+            end_hz: 12_000.0,
+            amplitude: 0.02,
+            ..Default::default()
+        })
+        .map_err(|e| e.to_string())?;
+        return encoded_audio_core::build_five_speaker_sweep(&sweep)
+            .map_err(|error| error.to_string());
+    }
+    build_receiver_test_fixture(codec)
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn build_receiver_test_fixture(
+    codec: EncodedAudioCodec,
+) -> Result<encoded_audio_core::EncodedCarrierFixture, String> {
+    let silence_ms = std::env::var("SOUNDMIXER_TEST_SILENCE_MS")
+        .ok()
+        .map(|value| {
+            value
+                .parse::<u32>()
+                .map_err(|_| "SOUNDMIXER_TEST_SILENCE_MS 必须是毫秒整数".to_string())
+        })
+        .transpose()?;
+    let selected_channels = std::env::var("SOUNDMIXER_TEST_CHANNELS")
+        .ok()
+        .map(|value| parse_test_channels(&value))
+        .transpose()?;
+    let live_tone_ms = std::env::var("SOUNDMIXER_TEST_TONE_MS")
+        .ok()
+        .map(|value| {
+            value
+                .parse::<usize>()
+                .map_err(|_| "SOUNDMIXER_TEST_TONE_MS 必须是毫秒整数".to_string())
+        })
+        .transpose()?;
+    let live_amplitude = std::env::var("SOUNDMIXER_TEST_AMPLITUDE")
+        .ok()
+        .map(|value| {
+            value
+                .parse::<f64>()
+                .map_err(|_| "SOUNDMIXER_TEST_AMPLITUDE 必须是数值".to_string())
+        })
+        .transpose()?;
+    let fixture = if let Some(duration_ms) = silence_ms {
+        build_silence_carrier_fixture(codec, duration_ms)
+    } else if let Some(channels) = selected_channels {
+        if let Some(tone_ms) = live_tone_ms {
+            if let Some(amplitude) = live_amplitude {
+                build_scaled_channel_sequence_carrier_fixture(
+                    codec, &channels, tone_ms, 0, amplitude,
+                )
+            } else {
+                build_timed_channel_sequence_carrier_fixture(codec, &channels, tone_ms, 0)
+            }
+        } else {
+            build_selected_channel_sequence_carrier_fixture(codec, &channels)
+        }
+    } else {
+        build_channel_sequence_carrier_fixture(codec)
+    };
+    fixture.map_err(|error| error.to_string())
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn parse_test_channels(value: &str) -> Result<Vec<usize>, String> {
     let mut channels = Vec::new();
     for part in value.split(',') {
@@ -1801,6 +2205,7 @@ mod live_receiver_tests {
             .as_str()
         {
             "ac3" => EncodedAudioCodec::Ac3,
+            "eac3" => EncodedAudioCodec::Eac3,
             "dts-core" => EncodedAudioCodec::DtsCore,
             value => panic!("unsupported SOUNDMIXER_TEST_CODEC: {value}"),
         };
