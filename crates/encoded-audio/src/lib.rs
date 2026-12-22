@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
 use thiserror::Error;
 
-pub use ffmpeg::{probe_ffmpeg_encoders, FfmpegPersistentEncoder, FfmpegPrototypeAvailability};
+pub use ffmpeg::{
+    build_isolated_tone_fixture, probe_ffmpeg_encoders, FfmpegPersistentEncoder,
+    FfmpegPrototypeAvailability,
+};
 pub use iec61937::{
     build_iec61937_pause_burst, inspect_encoded_frames, pack_iec61937_burst,
     validate_iec61937_burst, EncodedFrame, Iec61937Burst,
@@ -169,6 +172,37 @@ pub fn build_silence_carrier_fixture(
     encode_pcm_carrier_fixture(codec, pcm)
 }
 
+// Encode the quiet lead and tail with the program. Never fade IEC 61937 bytes.
+pub const LEAD_MS: usize = 2000;
+pub const TAIL_MS: usize = 1000;
+
+fn guarded_pcm(codec: EncodedAudioCodec, frames: usize) -> (Vec<i32>, usize) {
+    let lead = LEAD_MS * 48;
+    let total = lead + frames + TAIL_MS * 48;
+    let aligned = total.div_ceil(codec.frame_samples()) * codec.frame_samples();
+    (vec![0; aligned * ENCODED_CHANNELS], lead)
+}
+
+/// A single carrier lock for five 5-second sweeps, one second between speakers.
+/// The fourth slot (LFE) remains silent throughout.
+pub fn build_five_speaker_sweep(sweep: &[f32]) -> Result<EncodedCarrierFixture, EncodeError> {
+    if sweep.len() != 240_000 || sweep.iter().any(|x| !x.is_finite() || x.abs() > 0.02) {
+        return Err(EncodeError::InvalidInput(
+            "5.0 扫频须为 48 kHz、5 秒、峰值不超过 0.02".into(),
+        ));
+    }
+    let codec = EncodedAudioCodec::Ac3;
+    let (mut pcm, lead) = guarded_pcm(codec, 29 * 48_000);
+    for (index, slot) in [0, 1, 2, 4, 5].into_iter().enumerate() {
+        let start = lead + index * 6 * 48_000;
+        for (offset, &sample) in sweep.iter().enumerate() {
+            pcm[(start + offset) * ENCODED_CHANNELS + slot] =
+                (sample * i32::MAX as f32).round() as i32;
+        }
+    }
+    encode_pcm_carrier_fixture(codec, pcm)
+}
+
 pub fn build_channel_sequence_carrier_fixture(
     codec: EncodedAudioCodec,
 ) -> Result<EncodedCarrierFixture, EncodeError> {
@@ -223,12 +257,11 @@ pub fn build_scaled_channel_sequence_carrier_fixture(
         ));
     }
     let sequence_frames = channels.len() * (tone_frames + gap_frames);
-    let aligned_frames = sequence_frames.div_ceil(codec.frame_samples()) * codec.frame_samples();
-    let mut pcm = vec![0_i32; aligned_frames * ENCODED_CHANNELS];
+    let (mut pcm, lead) = guarded_pcm(codec, sequence_frames);
     let amplitude = i32::MAX as f64 * amplitude;
 
     for (segment, channel) in channels.iter().copied().enumerate() {
-        let segment_start = segment * (tone_frames + gap_frames);
+        let segment_start = lead + segment * (tone_frames + gap_frames);
         let frequency = if channel == 3 {
             LFE_FREQUENCY_HZ
         } else {
@@ -419,7 +452,7 @@ mod tests {
                 );
                 assert!(fixture.burst_count > 1);
                 let sequence = build_channel_sequence_carrier_fixture(codec).unwrap();
-                assert!((66_000..=66_050).contains(&sequence.duration_ms));
+                assert!((69_000..=69_050).contains(&sequence.duration_ms));
                 assert!(sequence.carrier.len() > fixture.carrier.len());
             }
         }

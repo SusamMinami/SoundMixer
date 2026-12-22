@@ -233,6 +233,15 @@
                       >
                         {{ armingReceiverTest === codec.codec ? '准备中…' : '准备功放锁定测试' }}
                       </button>
+                      <button
+                        v-if="codec.codec === 'ac3' && selectedType === '5.1'"
+                        type="button"
+                        :disabled="!encodedSelfTests.ac3 || !encodedCapabilities.supports_ac3_transport
+                          || armingReceiverTest !== null || runningReceiverTest"
+                        @click="router.push({ path: '/connect', query: { hdmi: config.outputDeviceId } })"
+                      >
+                        5.0 手机扫频
+                      </button>
                     </div>
                     <span
                       v-if="encodedSelfTests[codec.codec]"
@@ -255,14 +264,14 @@
                   <p>{{ armedReceiverTest.warning }}</p>
                   <label>
                     <input v-model="receiverSafetyConfirmed" type="checkbox" />
-                    我已把功放音量调至最低，并准备按顺序听辨六只音箱
+                    我已把功放音量调至最低，并准备按顺序听辨各声道
                   </label>
                   <button
                     type="button"
                     :disabled="!receiverSafetyConfirmed || runningReceiverTest"
                     @click="playReceiverTest"
                   >
-                    {{ runningReceiverTest ? '正在独占 HDMI…' : `发送约 ${armedReceiverTest.duration_ms / 1000} 秒逐声道短音` }}
+                    {{ runningReceiverTest ? '正在独占 HDMI…' : `发送约 ${armedReceiverTest.duration_ms / 1000} 秒测试信号` }}
                   </button>
                 </div>
                 <div v-if="receiverTestReport && !receiverObservation" class="receiver-result-panel">
@@ -274,14 +283,14 @@
                     {{ receiverTestReport.callbacks }} callbacks ·
                     {{ receiverTestReport.actual_duration_ms }} ms
                   </span>
-                  <p>是否依次听到：左前、右前、中置、低音炮、左环绕、右环绕？</p>
+                  <p>是否依次听到左前、右前、中置、低音炮、左环绕、右环绕？</p>
                   <div>
                     <button
                       type="button"
                       :disabled="recordingReceiverObservation"
                       @click="saveReceiverObservation(true)"
                     >
-                      六声道顺序正确
+                      声道顺序正确
                     </button>
                     <button
                       type="button"
@@ -299,7 +308,7 @@
                   :class="{ pass: receiverObservation.receiver_locked }"
                 >
                   已记录：{{ receiverObservation.codec === 'ac3' ? 'AC-3' : 'DTS Core' }}
-                  {{ receiverObservation.receiver_locked ? '六声道解码正确' : '未正确解码' }}
+                  {{ receiverObservation.receiver_locked ? '所测声道解码正确' : '未正确解码' }}
                 </p>
                 <p class="encoded-safety">
                   源码能力不会解锁本页的测量“下一步”，因为测量仍需逐声道 PCM。

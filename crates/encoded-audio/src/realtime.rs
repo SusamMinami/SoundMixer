@@ -8,6 +8,7 @@ use ringbuf::{
     HeapCons, HeapProd, HeapRb,
 };
 use serde::Serialize;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -109,6 +110,9 @@ pub struct RealtimeEncoderDiagnostics {
     pub output_audio_bytes: u64,
     pub output_pause_bytes: u64,
     pub output_pause_bursts: u64,
+    pub silent_frames_skipped: u64,
+    pub silent_bursts_reused: u64,
+    pub silent_bypass_entries: u64,
     pub encoder_errors: u64,
     pub last_error: Option<String>,
 }
@@ -126,6 +130,9 @@ struct RealtimeCounters {
     output_audio_bytes: AtomicU64,
     output_pause_bytes: AtomicU64,
     output_pause_bursts: AtomicU64,
+    silent_frames_skipped: AtomicU64,
+    silent_bursts_reused: AtomicU64,
+    silent_bypass_entries: AtomicU64,
     encoder_errors: AtomicU64,
 }
 
@@ -182,6 +189,9 @@ impl RealtimeControl {
             output_audio_bytes: self.counters.output_audio_bytes.load(Ordering::Relaxed),
             output_pause_bytes: self.counters.output_pause_bytes.load(Ordering::Relaxed),
             output_pause_bursts: self.counters.output_pause_bursts.load(Ordering::Relaxed),
+            silent_frames_skipped: self.counters.silent_frames_skipped.load(Ordering::Relaxed),
+            silent_bursts_reused: self.counters.silent_bursts_reused.load(Ordering::Relaxed),
+            silent_bypass_entries: self.counters.silent_bypass_entries.load(Ordering::Relaxed),
             encoder_errors: self.counters.encoder_errors.load(Ordering::Relaxed),
             last_error: self
                 .last_error
@@ -250,7 +260,7 @@ impl RealtimePcmQueueWriter {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Iec61937BurstSlot {
     codec: EncodedAudioCodec,
     data_type: u16,
@@ -295,6 +305,13 @@ impl Iec61937BurstSlot {
 
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes[..self.len]
+    }
+
+    fn same_encoded_burst(&self, other: &Self) -> bool {
+        self.codec == other.codec
+            && self.data_type == other.data_type
+            && self.period_samples == other.period_samples
+            && self.as_bytes() == other.as_bytes()
     }
 }
 
@@ -699,32 +716,67 @@ fn run_streaming_encoder_worker(
     idle_poll: Duration,
 ) {
     const MAXIMUM_IN_FLIGHT_FRAMES: usize = 32;
+    const REQUIRED_IDENTICAL_SILENT_BURSTS: u8 = 2;
 
     let sample_count = frame_samples * ENCODED_CHANNELS;
     let mut pcm = vec![0_i32; sample_count];
     let mut encoded = Vec::new();
-    let mut in_flight = 0_usize;
+    let mut pending_inputs = VecDeque::with_capacity(MAXIMUM_IN_FLIGHT_FRAMES);
+    let mut silence = StreamingSilenceReuse::new(REQUIRED_IDENTICAL_SILENT_BURSTS);
     control.set_state(RealtimeEncoderState::Running);
     while !control.stop_requested.load(Ordering::Acquire) {
         let mut progressed = false;
-        while in_flight < MAXIMUM_IN_FLIGHT_FRAMES && pcm_consumer.occupied_len() >= sample_count {
+
+        while pending_inputs.len() < MAXIMUM_IN_FLIGHT_FRAMES
+            && pcm_consumer.occupied_len() >= sample_count
+        {
             if pcm_consumer.pop_slice(&mut pcm) != sample_count {
                 control.fail("PCM queue returned a partial streaming codec frame");
                 break;
             }
-            if let Err(error) = encoder.submit_pcm(&pcm) {
-                control.fail(format!(
-                    "{} persistent submit failed: {error}",
-                    control.codec.display_name()
-                ));
-                break;
-            }
+            progressed = true;
             control
                 .counters
                 .pcm_frames_consumed
                 .fetch_add(frame_samples as u64, Ordering::Relaxed);
-            in_flight += 1;
-            progressed = true;
+            let silent = pcm_is_silent(&pcm);
+            // FFmpeg can keep several frames buffered indefinitely. Preserve that
+            // latency and FIFO order, but only park known silent frames. Never
+            // skip past a pending frame that may contain programme audio.
+            if silent && pending_inputs.iter().all(|&zero| zero) {
+                if let Some(burst) = &silence.confirmed_burst {
+                    if !silence.bypass_active {
+                        silence.bypass_active = true;
+                        control
+                            .counters
+                            .silent_bypass_entries
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                    if !queue_reused_silent_burst(&mut burst_producer, &control, burst, idle_poll) {
+                        break;
+                    }
+                    control
+                        .counters
+                        .silent_frames_skipped
+                        .fetch_add(1, Ordering::Relaxed);
+                    control
+                        .counters
+                        .silent_bursts_reused
+                        .fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+            }
+            if !silent {
+                silence.reset_for_audio();
+            }
+            if let Err(e) = encoder.submit_pcm(&pcm) {
+                control.fail(format!(
+                    "{} persistent submit failed: {e}",
+                    control.codec.display_name()
+                ));
+                break;
+            }
+            pending_inputs.push_back(silent);
         }
         if control.state() == RealtimeEncoderState::Faulted {
             break;
@@ -742,7 +794,7 @@ fn run_streaming_encoder_worker(
                     break;
                 }
             };
-            if info.frame_count == 0 || info.frame_count > in_flight {
+            if info.frame_count == 0 || info.frame_count > pending_inputs.len() {
                 control.fail("persistent encoder returned an invalid in-flight frame count");
                 break;
             }
@@ -753,19 +805,113 @@ fn run_streaming_encoder_worker(
                 &info,
                 frame_samples,
                 idle_poll,
+                &mut pending_inputs,
+                &mut silence,
             ) {
                 control.fail(error);
                 break;
             }
-            in_flight -= info.frame_count;
             progressed = true;
         }
+        if control.state() == RealtimeEncoderState::Faulted {
+            break;
+        }
+
         if !progressed {
-            thread::sleep(idle_poll);
+            // Fewer wakeups when parked, still below one 48 kHz DTS/AC-3 period.
+            thread::sleep(if silence.bypass_active {
+                idle_poll.max(Duration::from_millis(3))
+            } else {
+                idle_poll
+            });
         }
     }
     if control.state() != RealtimeEncoderState::Faulted {
         control.set_state(RealtimeEncoderState::Stopped);
+    }
+}
+
+struct StreamingSilenceReuse {
+    candidate_burst: Option<Iec61937BurstSlot>,
+    confirmed_burst: Option<Iec61937BurstSlot>,
+    identical_silent_outputs: u8,
+    required_identical_silent_outputs: u8,
+    bypass_active: bool,
+}
+
+impl StreamingSilenceReuse {
+    fn new(required_identical_silent_outputs: u8) -> Self {
+        Self {
+            candidate_burst: None,
+            confirmed_burst: None,
+            identical_silent_outputs: 0,
+            required_identical_silent_outputs,
+            bypass_active: false,
+        }
+    }
+
+    fn observe_output(&mut self, input_was_silent: bool, burst: &Iec61937BurstSlot) {
+        if !input_was_silent {
+            self.reset_for_audio();
+            return;
+        }
+        // Repeated bit-identical output keeps codec delay, ringing, or
+        // nondeterministic dither from enabling an unsafe silence bypass.
+        let matches_candidate = self
+            .candidate_burst
+            .as_ref()
+            .is_some_and(|candidate| candidate.same_encoded_burst(burst));
+        if matches_candidate {
+            self.identical_silent_outputs = self.identical_silent_outputs.saturating_add(1);
+        } else {
+            self.candidate_burst = Some(burst.clone());
+            self.identical_silent_outputs = 1;
+        }
+        if self.identical_silent_outputs >= self.required_identical_silent_outputs {
+            self.confirmed_burst = Some(burst.clone());
+        }
+    }
+
+    fn reset_for_audio(&mut self) {
+        self.candidate_burst = None;
+        self.confirmed_burst = None;
+        self.identical_silent_outputs = 0;
+        self.bypass_active = false;
+    }
+}
+
+fn pcm_is_silent(pcm: &[i32]) -> bool {
+    pcm.iter().all(|sample| *sample == 0)
+}
+
+fn queue_reused_silent_burst(
+    burst_producer: &mut HeapProd<Iec61937BurstSlot>,
+    control: &RealtimeControl,
+    burst: &Iec61937BurstSlot,
+    idle_poll: Duration,
+) -> bool {
+    let mut pending = burst.clone();
+    loop {
+        match burst_producer.try_push(pending) {
+            Ok(()) => {
+                update_max(
+                    &control.counters.burst_high_water,
+                    burst_producer.occupied_len() as u64,
+                );
+                return true;
+            }
+            Err(slot) => {
+                pending = slot;
+                control
+                    .counters
+                    .burst_queue_full_waits
+                    .fetch_add(1, Ordering::Relaxed);
+                if control.stop_requested.load(Ordering::Acquire) {
+                    return false;
+                }
+                thread::sleep(idle_poll);
+            }
+        }
     }
 }
 
@@ -776,6 +922,8 @@ fn queue_encoded_output(
     info: &crate::EncodedFrameInfo,
     frame_samples: usize,
     idle_poll: Duration,
+    pending_inputs: &mut VecDeque<bool>,
+    silence: &mut StreamingSilenceReuse,
 ) -> Result<(), String> {
     let frames = inspect_encoded_frames(control.codec, encoded)
         .map_err(|error| format!("persistent encoder emitted an invalid bitstream: {error}"))?;
@@ -788,6 +936,9 @@ fn queue_encoded_output(
             .any(|(frame, size)| frame.payload.len() != *size)
     {
         return Err("persistent encoder frame metadata does not match its bitstream".to_string());
+    }
+    if frames.len() != info.frame_count || pending_inputs.len() < frames.len() {
+        return Err("persistent encoder output cannot be matched to submitted PCM".to_string());
     }
     for frame in frames {
         if frame.samples != frame_samples {
@@ -802,6 +953,10 @@ fn queue_encoded_output(
             .map_err(|error| format!("IEC 61937 validation failed: {error}"))?;
         let mut pending = Iec61937BurstSlot::from_burst(control.codec, &burst)
             .map_err(|error| error.to_string())?;
+        let input_was_silent = pending_inputs
+            .pop_front()
+            .ok_or_else(|| "persistent encoder output exceeded submitted PCM".to_string())?;
+        silence.observe_output(input_was_silent, &pending);
         loop {
             match burst_producer.try_push(pending) {
                 Ok(()) => {
@@ -858,6 +1013,8 @@ mod tests {
     use crate::{
         probe_ffmpeg_encoders, EncodedFrameInfo, EncoderPcmFormat, FfmpegPersistentEncoder,
     };
+    use std::collections::VecDeque;
+    use std::sync::atomic::AtomicU64;
     use std::time::Instant;
 
     struct TestAc3Encoder;
@@ -895,6 +1052,167 @@ mod tests {
                 samples_per_frame: EncodedAudioCodec::Ac3.frame_samples(),
             })
         }
+    }
+
+    struct TestStreamingAc3Encoder {
+        submitted_frames: Arc<AtomicU64>,
+        pending: VecDeque<Vec<u8>>,
+    }
+
+    impl TestStreamingAc3Encoder {
+        fn new(submitted_frames: Arc<AtomicU64>) -> Self {
+            Self {
+                submitted_frames,
+                pending: VecDeque::new(),
+            }
+        }
+    }
+
+    fn test_ac3_frame(marker: u8) -> Vec<u8> {
+        let mut encoded = vec![0_u8; 2_560];
+        encoded[0..2].copy_from_slice(&[0x0b, 0x77]);
+        encoded[4] = 36;
+        encoded[5] = 8 << 3;
+        encoded[128] = marker;
+        encoded
+    }
+
+    impl StreamingSurroundEncoder for TestStreamingAc3Encoder {
+        fn codec(&self) -> EncodedAudioCodec {
+            EncodedAudioCodec::Ac3
+        }
+
+        fn input_format(&self) -> EncoderPcmFormat {
+            EncoderPcmFormat::default()
+        }
+
+        fn frame_samples(&self) -> usize {
+            EncodedAudioCodec::Ac3.frame_samples()
+        }
+
+        fn submit_pcm(&mut self, pcm: &[i32]) -> Result<(), EncodeError> {
+            assert_eq!(
+                pcm.len(),
+                EncodedAudioCodec::Ac3.frame_samples() * ENCODED_CHANNELS
+            );
+            self.submitted_frames.fetch_add(1, Ordering::Relaxed);
+            let marker = if pcm.iter().all(|sample| *sample == 0) {
+                0x22
+            } else {
+                0x55
+            };
+            self.pending.push_back(test_ac3_frame(marker));
+            Ok(())
+        }
+
+        fn try_receive(
+            &mut self,
+            encoded: &mut Vec<u8>,
+        ) -> Result<Option<EncodedFrameInfo>, EncodeError> {
+            let Some(frame) = self.pending.pop_front() else {
+                return Ok(None);
+            };
+            let frame_size = frame.len();
+            encoded.clear();
+            encoded.extend_from_slice(&frame);
+            Ok(Some(EncodedFrameInfo {
+                frame_count: 1,
+                frame_sizes: vec![frame_size],
+                samples_per_frame: EncodedAudioCodec::Ac3.frame_samples(),
+            }))
+        }
+    }
+
+    #[test]
+    fn streaming_silence_confirmation_requires_identical_zero_input_bursts_bits_ut() {
+        let first = pack_iec61937_burst(EncodedAudioCodec::Ac3, &test_ac3_frame(0x22)).unwrap();
+        let different = pack_iec61937_burst(EncodedAudioCodec::Ac3, &test_ac3_frame(0x23)).unwrap();
+        let first = Iec61937BurstSlot::from_burst(EncodedAudioCodec::Ac3, &first).unwrap();
+        let different = Iec61937BurstSlot::from_burst(EncodedAudioCodec::Ac3, &different).unwrap();
+        let mut state = StreamingSilenceReuse::new(2);
+
+        state.observe_output(true, &first);
+        assert!(state.confirmed_burst.is_none());
+        state.observe_output(true, &different);
+        assert!(state.confirmed_burst.is_none());
+        state.observe_output(true, &different);
+        assert!(state.confirmed_burst.is_some());
+        state.observe_output(false, &different);
+        assert!(state.confirmed_burst.is_none());
+        assert!(!state.bypass_active);
+    }
+
+    #[test]
+    fn streaming_worker_reuses_silence_then_resumes_without_stale_inflight_frames_bits_ut() {
+        let frame_samples = EncodedAudioCodec::Ac3.frame_samples();
+        let config = RealtimeEncoderConfig {
+            pcm_capacity_frames: frame_samples * 2,
+            burst_capacity: 16,
+            idle_poll_micros: 100,
+        };
+        let submitted = Arc::new(AtomicU64::new(0));
+        let encoder = TestStreamingAc3Encoder::new(submitted.clone());
+        let (mut writer, reader, worker) =
+            spawn_streaming_realtime_encoder(Box::new(encoder), config).unwrap();
+        let silence = vec![0.0_f32; frame_samples * ENCODED_CHANNELS];
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while worker.diagnostics().silent_frames_skipped < 2 && Instant::now() < deadline {
+            if writer.available_frames() >= frame_samples {
+                assert_eq!(
+                    writer.push_interleaved_f32(&silence),
+                    PcmQueueWrite::Queued {
+                        frames: frame_samples
+                    }
+                );
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        let diagnostics = worker.diagnostics();
+        assert!(diagnostics.silent_frames_skipped >= 2);
+        assert!(diagnostics.silent_bursts_reused >= 2);
+        assert!(diagnostics.silent_bypass_entries >= 1);
+        assert_eq!(diagnostics.encoder_errors, 0);
+        assert_eq!(
+            reader.queued_bursts(),
+            diagnostics.encoded_frames as usize + diagnostics.silent_bursts_reused as usize
+        );
+
+        let submitted_before_resume = submitted.load(Ordering::Relaxed);
+        assert_eq!(
+            writer.push_interleaved_f32(&silence),
+            PcmQueueWrite::Queued {
+                frames: frame_samples
+            }
+        );
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while worker.diagnostics().silent_frames_skipped < 3 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(submitted.load(Ordering::Relaxed), submitted_before_resume);
+
+        let audio = vec![0.25_f32; frame_samples * ENCODED_CHANNELS];
+        assert_eq!(
+            writer.push_interleaved_f32(&audio),
+            PcmQueueWrite::Queued {
+                frames: frame_samples
+            }
+        );
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while submitted.load(Ordering::Relaxed) == submitted_before_resume
+            && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(submitted.load(Ordering::Relaxed) > submitted_before_resume);
+        let diagnostics = worker.stop();
+        assert_eq!(diagnostics.state, RealtimeEncoderState::Stopped);
+        assert_eq!(diagnostics.encoder_errors, 0);
+        assert_eq!(
+            diagnostics.pcm_frames_consumed,
+            diagnostics.encoded_frames * frame_samples as u64
+                + diagnostics.silent_frames_skipped * frame_samples as u64
+        );
     }
 
     #[test]

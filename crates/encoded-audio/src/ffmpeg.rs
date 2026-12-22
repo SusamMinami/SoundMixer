@@ -1,10 +1,12 @@
 use crate::{
-    inspect_encoded_frames, EncodeError, EncodedAudioCodec, EncodedFrameInfo, EncoderPcmFormat,
-    StreamingSurroundEncoder, SurroundEncoder, ENCODED_CHANNELS,
+    encode_pcm_carrier_fixture, guarded_pcm, inspect_encoded_frames, EncodeError,
+    EncodedAudioCodec, EncodedCarrierFixture, EncodedFrameInfo, EncoderPcmFormat,
+    StreamingSurroundEncoder, SurroundEncoder, ENCODED_CHANNELS, ENCODED_SAMPLE_RATE,
 };
 use serde::Serialize;
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::f64::consts::TAU;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
@@ -511,6 +513,147 @@ pub fn probe_ffmpeg_encoders() -> FfmpegPrototypeAvailability {
     }
 }
 
+const ISOLATED_TONE_FADE_MS: usize = 20;
+const ISOLATED_TONE_CHANNELS: [usize; 5] = [0, 1, 2, 4, 5];
+
+struct IsolatedTonePcm {
+    pcm: Vec<i32>,
+    lead_frames: usize,
+    tone_frames: usize,
+    peak_limit: i32,
+}
+
+/// Builds one isolated AC-3 tone with two seconds of encoded lead silence and
+/// one second of tail silence, framed with linear fades and verified against
+/// its strict dBFS peak ceiling.
+pub fn build_isolated_tone_fixture(
+    channel: usize,
+    duration: u32,
+    frequency: u32,
+    level: i32,
+) -> Result<EncodedCarrierFixture, EncodeError> {
+    let tone = build_isolated_tone_pcm(channel, duration, frequency, level)?;
+    encode_pcm_carrier_fixture(EncodedAudioCodec::Ac3, tone.pcm)
+}
+
+fn build_isolated_tone_pcm(
+    channel: usize,
+    duration: u32,
+    frequency: u32,
+    level: i32,
+) -> Result<IsolatedTonePcm, EncodeError> {
+    if !ISOLATED_TONE_CHANNELS.contains(&channel) {
+        return Err(EncodeError::InvalidInput(
+            "独立测试音声道只能是 0、1、2、4 或 5，禁止使用 3（LFE）".to_string(),
+        ));
+    }
+    if !(1..=10).contains(&duration) {
+        return Err(EncodeError::InvalidInput(
+            "独立测试音时长必须是 1 至 10 的整数秒".to_string(),
+        ));
+    }
+    if !(200..=2_000).contains(&frequency) {
+        return Err(EncodeError::InvalidInput(
+            "独立测试音频率必须是 200 至 2000 的整数赫兹".to_string(),
+        ));
+    }
+    if !(-60..=-30).contains(&level) {
+        return Err(EncodeError::InvalidInput(
+            "独立测试音电平必须是 -60 至 -30 的整数 dBFS".to_string(),
+        ));
+    }
+
+    let gain = 10_f64.powf(level as f64 / 20.0);
+    let peak_limit = (i32::MAX as f64 * gain).floor();
+    if !peak_limit.is_finite() || peak_limit < 1.0 || peak_limit > i32::MAX as f64 {
+        return Err(EncodeError::InvalidInput(
+            "独立测试音的峰值换算无效".to_string(),
+        ));
+    }
+    let peak_limit = peak_limit as i32;
+    let codec = EncodedAudioCodec::Ac3;
+    let tone_frames = ENCODED_SAMPLE_RATE as usize * duration as usize;
+    let (mut pcm, lead_frames) = guarded_pcm(codec, tone_frames);
+    let fade_frames = (ENCODED_SAMPLE_RATE as usize * ISOLATED_TONE_FADE_MS / 1_000)
+        .min(tone_frames / 2)
+        .max(1);
+    let amplitude = peak_limit as f64;
+
+    for offset in 0..tone_frames {
+        let fade_in = (offset as f64 / fade_frames as f64).min(1.0);
+        let fade_out = ((tone_frames - 1 - offset) as f64 / fade_frames as f64).min(1.0);
+        let envelope = fade_in.min(fade_out);
+        let time = offset as f64 / ENCODED_SAMPLE_RATE as f64;
+        let sample = (TAU * frequency as f64 * time).sin() * amplitude * envelope;
+        let sample = sample
+            .round()
+            .clamp(-(peak_limit as f64), peak_limit as f64) as i32;
+        pcm[(lead_frames + offset) * ENCODED_CHANNELS + channel] = sample;
+    }
+
+    let tone = IsolatedTonePcm {
+        pcm,
+        lead_frames,
+        tone_frames,
+        peak_limit,
+    };
+    verify_isolated_tone_pcm(&tone, channel)?;
+    Ok(tone)
+}
+
+fn verify_isolated_tone_pcm(tone: &IsolatedTonePcm, channel: usize) -> Result<(), EncodeError> {
+    if tone.pcm.is_empty() || tone.pcm.len() % ENCODED_CHANNELS != 0 {
+        return Err(EncodeError::InvalidInput(
+            "独立测试音 PCM 必须按六声道对齐".to_string(),
+        ));
+    }
+    let frames = tone.pcm.len() / ENCODED_CHANNELS;
+    let tone_end = tone
+        .lead_frames
+        .checked_add(tone.tone_frames)
+        .filter(|end| *end <= frames)
+        .ok_or_else(|| EncodeError::InvalidInput("独立测试音 PCM 区间无效".to_string()))?;
+    let peak_limit = tone.peak_limit as u32;
+    let mut observed_peak = 0_u32;
+
+    for (frame_index, frame) in tone.pcm.chunks_exact(ENCODED_CHANNELS).enumerate() {
+        let in_tone = (tone.lead_frames..tone_end).contains(&frame_index);
+        for (slot, &sample) in frame.iter().enumerate() {
+            let magnitude = sample.unsigned_abs();
+            if magnitude > peak_limit {
+                return Err(EncodeError::InvalidInput(format!(
+                    "独立测试音峰值 {magnitude} 超过上限 {peak_limit}"
+                )));
+            }
+            if slot == channel {
+                if !in_tone && magnitude != 0 {
+                    return Err(EncodeError::InvalidInput(
+                        "独立测试音的前导或尾部静音不是全零".to_string(),
+                    ));
+                }
+                observed_peak = observed_peak.max(magnitude);
+            } else if magnitude != 0 {
+                return Err(EncodeError::InvalidInput(format!(
+                    "独立测试音泄漏到非目标声道 {slot}"
+                )));
+            }
+        }
+    }
+    if observed_peak == 0 {
+        return Err(EncodeError::InvalidInput(
+            "独立测试音没有可测峰值".to_string(),
+        ));
+    }
+    let first = (tone.lead_frames * ENCODED_CHANNELS) + channel;
+    let last = ((tone_end - 1) * ENCODED_CHANNELS) + channel;
+    if tone.pcm[first] != 0 || tone.pcm[last] != 0 {
+        return Err(EncodeError::InvalidInput(
+            "独立测试音淡入淡出端点必须为零".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn round_trip_decode(
     executable: &Path,
     codec: EncodedAudioCodec,
@@ -630,6 +773,15 @@ fn find_ffmpeg() -> Option<FfmpegProbe> {
         OsString::from("/opt/homebrew/bin/ffmpeg"),
         OsString::from("/usr/local/bin/ffmpeg"),
     ]);
+    // Finder launches normally omit user shell PATH entries.
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+    {
+        candidates.push(home.join("bin/ffmpeg").into_os_string());
+        candidates.push(home.join(".local/bin/ffmpeg").into_os_string());
+    }
     let mut visited = HashSet::new();
     candidates.into_iter().find_map(|candidate| {
         let key = candidate.to_string_lossy().into_owned();
@@ -702,6 +854,113 @@ mod tests {
     fn rejects_partial_codec_frames_bits_ut() {
         let pcm = vec![0_i32; ENCODED_CHANNELS * 511];
         assert!(validate_pcm(EncodedAudioCodec::DtsCore, &pcm).is_err());
+    }
+
+    #[test]
+    fn isolated_tone_rejects_invalid_parameters_bits_ut() {
+        for channel in [3, 6, usize::MAX] {
+            assert!(matches!(
+                crate::build_isolated_tone_fixture(channel, 1, 1_000, -48),
+                Err(EncodeError::InvalidInput(_))
+            ));
+        }
+        for duration in [0, 11] {
+            assert!(matches!(
+                build_isolated_tone_fixture(0, duration, 1_000, -48),
+                Err(EncodeError::InvalidInput(_))
+            ));
+        }
+        for frequency in [199, 2_001] {
+            assert!(matches!(
+                build_isolated_tone_fixture(0, 1, frequency, -48),
+                Err(EncodeError::InvalidInput(_))
+            ));
+        }
+        for level in [-61, -29] {
+            assert!(matches!(
+                build_isolated_tone_fixture(0, 1, 1_000, level),
+                Err(EncodeError::InvalidInput(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn isolated_tone_pcm_is_faded_isolated_and_peak_bounded_bits_ut() {
+        let channel = 4;
+        let duration = 2_u32;
+        let level = -48_i32;
+        let tone = build_isolated_tone_pcm(channel, duration, 1_000, level).unwrap();
+        let tone_frames = ENCODED_SAMPLE_RATE as usize * duration as usize;
+        let lead_frames = crate::LEAD_MS * 48;
+        let tail_frames = crate::TAIL_MS * 48;
+        let frame_samples = EncodedAudioCodec::Ac3.frame_samples();
+        let expected_frames =
+            (lead_frames + tone_frames + tail_frames).div_ceil(frame_samples) * frame_samples;
+        let expected_peak =
+            (i32::MAX as f64 * 10_f64.powf(level as f64 / 20.0)).floor() as i32;
+
+        assert_eq!(tone.lead_frames, lead_frames);
+        assert_eq!(tone.tone_frames, tone_frames);
+        assert_eq!(tone.peak_limit, expected_peak);
+        assert_eq!(tone.pcm.len(), expected_frames * ENCODED_CHANNELS);
+        assert!(tone.pcm[..lead_frames * ENCODED_CHANNELS]
+            .iter()
+            .all(|sample| *sample == 0));
+        assert!(tone.pcm[(lead_frames + tone_frames) * ENCODED_CHANNELS..]
+            .iter()
+            .all(|sample| *sample == 0));
+
+        let mut target_peak = 0_u32;
+        for frame in tone.pcm.chunks_exact(ENCODED_CHANNELS) {
+            for (slot, &sample) in frame.iter().enumerate() {
+                assert!(sample.unsigned_abs() <= expected_peak as u32);
+                if slot == channel {
+                    target_peak = target_peak.max(sample.unsigned_abs());
+                } else {
+                    assert_eq!(sample, 0, "unexpected energy in slot {slot}");
+                }
+            }
+        }
+        assert_eq!(target_peak, expected_peak as u32);
+
+        let tone_start = lead_frames * ENCODED_CHANNELS + channel;
+        let tone_end = (lead_frames + tone_frames - 1) * ENCODED_CHANNELS + channel;
+        assert_eq!(tone.pcm[tone_start], 0);
+        assert_eq!(tone.pcm[tone_end], 0);
+
+        let edge_frames = ENCODED_SAMPLE_RATE as usize * ISOLATED_TONE_FADE_MS / 2_000;
+        let start_edge_peak = tone.pcm[lead_frames * ENCODED_CHANNELS
+            ..(lead_frames + edge_frames) * ENCODED_CHANNELS]
+            .chunks_exact(ENCODED_CHANNELS)
+            .map(|frame| frame[channel].unsigned_abs())
+            .max()
+            .unwrap();
+        let end_edge_peak = tone.pcm[(lead_frames + tone_frames - edge_frames) * ENCODED_CHANNELS
+            ..(lead_frames + tone_frames) * ENCODED_CHANNELS]
+            .chunks_exact(ENCODED_CHANNELS)
+            .map(|frame| frame[channel].unsigned_abs())
+            .max()
+            .unwrap();
+        assert!(start_edge_peak < target_peak);
+        assert!(end_edge_peak < target_peak);
+    }
+
+    #[test]
+    fn installed_ffmpeg_builds_isolated_tone_fixture_bits_ut() {
+        if !probe_ffmpeg_encoders().ac3_available {
+            return;
+        }
+        let fixture = crate::build_isolated_tone_fixture(4, 1, 1_000, -48).unwrap();
+        assert_eq!(fixture.codec, EncodedAudioCodec::Ac3);
+        assert_eq!(fixture.sample_rate, ENCODED_SAMPLE_RATE);
+        assert_eq!(fixture.period_samples, EncodedAudioCodec::Ac3.frame_samples());
+        assert_eq!(fixture.duration_ms, 4_000);
+        assert_eq!(fixture.burst_count, 125);
+        assert!(fixture.encoded_bytes > 0);
+        assert_eq!(
+            fixture.carrier.len(),
+            fixture.burst_count * fixture.period_samples * 4
+        );
     }
 
     #[test]
@@ -790,6 +1049,92 @@ mod tests {
                 "{} IEC 61937 burst differs from FFmpeg",
                 codec.display_name()
             );
+        }
+    }
+
+    fn decode_ac3_carrier(carrier: Vec<u8>) -> std::process::Output {
+        let child = Command::new(find_ffmpeg().unwrap().executable)
+            .args([
+                "-v", "error", "-f", "spdif", "-i", "pipe:0", "-f", "f32le", "pipe:1",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let decoded = finish_process_with_input(child, carrier, "AC-3 slot check").unwrap();
+        assert!(
+            decoded.status.success(),
+            "{}",
+            String::from_utf8_lossy(&decoded.stderr)
+        );
+        decoded
+    }
+
+    #[test]
+    fn isolated_tones_survive_ac3_round_trip() {
+        if !probe_ffmpeg_encoders().ac3_available {
+            return;
+        }
+        for route in [0, 1, 2, 4, 5] {
+            let fixture = crate::build_isolated_tone_fixture(route, 3, 600, -48).unwrap();
+            let decoded = decode_ac3_carrier(fixture.carrier);
+            let mut peak = [0_f32; ENCODED_CHANNELS];
+            for frame in decoded.stdout.chunks_exact(4 * ENCODED_CHANNELS) {
+                for (slot, sample) in frame.chunks_exact(4).enumerate() {
+                    let value = f32::from_le_bytes(sample.try_into().unwrap());
+                    assert!(value.is_finite());
+                    peak[slot] = peak[slot].max(value.abs());
+                }
+            }
+            for (slot, value) in peak.iter().enumerate() {
+                let db = 20.0 * value.log10();
+                if slot == route {
+                    assert!((-49.0..-47.0).contains(&db), "route {route}: {db} dBFS");
+                } else {
+                    assert!(db < -85.0, "route {route} leaked into {slot}: {db} dBFS");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ac3_receiver_sequence_preserves_six_discrete_slots() {
+        if !probe_ffmpeg_encoders().ac3_available {
+            return;
+        }
+        let fixture = crate::build_timed_channel_sequence_carrier_fixture(
+            EncodedAudioCodec::Ac3,
+            &[0, 1, 2, 3, 4, 5],
+            400,
+            100,
+        )
+        .unwrap();
+        let decoded = decode_ac3_carrier(fixture.carrier);
+        let quiet = |bytes: &[u8]| {
+            bytes
+                .chunks_exact(4)
+                .all(|v| f32::from_le_bytes(v.try_into().unwrap()).abs() < 0.00001)
+        };
+        assert!(quiet(&decoded.stdout[..48_000 * 24]));
+        assert!(quiet(&decoded.stdout[decoded.stdout.len() - 24_000 * 24..]));
+        // Inspect the middle 200 ms of each tone, away from codec delay and fades.
+        for slot in 0..6 {
+            let start = (crate::LEAD_MS * 48 + slot * 24000 + 4800) * 24;
+            let mut power = [0.0_f64; 6];
+            for frame in decoded.stdout[start..start + 9600 * 24].chunks_exact(24) {
+                for (channel, sample) in frame.chunks_exact(4).enumerate() {
+                    power[channel] +=
+                        (f32::from_le_bytes(sample.try_into().unwrap()) as f64).powi(2);
+                }
+            }
+            assert!(power[slot] > 0.01, "silent slot {slot}: {power:?}");
+            for (index, &other) in power.iter().enumerate() {
+                assert!(
+                    index == slot || other < power[slot] * 0.001,
+                    "slot {slot}: {power:?}"
+                );
+            }
         }
     }
 

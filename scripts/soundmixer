@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""SoundMixer macOS local control v1. One request per connection, no automatic retries."""
+import argparse
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+import uuid
+
+DEFAULT = Path.home() / 'Library/Application Support/com.tuningexpert.desktop/control/v1.sock'
+POSITIONS = ['center', 'front', 'back', 'left', 'right']
+
+
+def bounded_int(minimum, maximum):
+    def parse(value):
+        try:
+            number = int(value)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(f'invalid integer: {value!r}') from exc
+        if not minimum <= number <= maximum:
+            raise argparse.ArgumentTypeError(
+                f'must be between {minimum} and {maximum}, got {number}'
+            )
+        return number
+
+    return parse
+
+
+def arguments():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--socket', type=Path, default=DEFAULT)
+    p.add_argument('--json', action='store_true', help='JSON output (default)')
+    commands = p.add_subparsers(dest='group', required=True)
+    commands.add_parser('status')
+    commands.add_parser('devices')
+    commands.add_parser('mcp', help='run the bundled soundmixer-mcp stdio server')
+    measure = commands.add_parser('measure').add_subparsers(dest='operation', required=True)
+    for name in ['status', 'latest', 'finish']:
+        measure.add_parser(name)
+    measure.add_parser('pair').add_argument('--device', required=True)
+    for name in ['prepare', 'start']:
+        cmd = measure.add_parser(name)
+        cmd.add_argument('--position', choices=POSITIONS, required=True)
+        if name == 'start':
+            cmd.add_argument('--confirm-low-volume', action='store_true', default=argparse.SUPPRESS)
+    analyze = measure.add_parser('analyze', help='offline WAV analysis, no running app needed')
+    source = analyze.add_mutually_exclusive_group(required=True)
+    source.add_argument('--latest', action='store_true')
+    source.add_argument('wav', nargs='?', type=Path)
+    analyze.add_argument('--levels', action='store_true')
+    upmix = commands.add_parser('upmix', help='HDMI encoded audio only').add_subparsers(dest='operation', required=True)
+    for name in ['status', 'stop']:
+        upmix.add_parser(name)
+    for name in ['prepare', 'start']:
+        cmd = upmix.add_parser(name)
+        cmd.add_argument('--device', required=True)
+        cmd.add_argument('--source', default=argparse.SUPPRESS, help='separate 48 kHz stereo output tapped for input')
+        cmd.add_argument('--preset', choices=['music', 'movie', 'ambience'], required=True)
+        if name == 'prepare':
+            cmd.add_argument('--cuts', default='{}', help='temporary cuts JSON, e.g. {"C":{"trim_db":-3}}')
+        else:
+            cmd.add_argument('--confirm-low-volume', action='store_true', default=argparse.SUPPRESS)
+    tone = commands.add_parser('tone', help='local test tone output').add_subparsers(dest='operation', required=True)
+    tone.add_parser('status')
+    play = tone.add_parser('play')
+    play.add_argument('--device', required=True)
+    play.add_argument('--channel', choices=['FL', 'FR', 'C', 'SL', 'SR'], required=True)
+    play.add_argument('--duration', type=bounded_int(1, 10), default=3, help='seconds, 1..10 (default: 3)')
+    play.add_argument('--frequency', type=bounded_int(200, 2000), default=600, help='Hz, 200..2000 (default: 600)')
+    play.add_argument('--level', type=bounded_int(-60, -30), default=-48, help='dBFS, -60..-30 (default: -48)')
+    play.add_argument('--confirm-low-volume', action='store_true', required=True)
+    return p.parse_args()
+
+
+def call(path, method, params):
+    request = dict(v=1, id=uuid.uuid4().hex, method=method, params=params)
+    packet = (json.dumps(request, ensure_ascii=False, allow_nan=False) + '\n').encode()
+    if len(packet) > 16384:
+        raise ValueError('request too large')
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(16)
+        client.connect(str(path))
+        client.sendall(packet)
+        with client.makefile('rb') as stream:
+            line = stream.readline(2**20)
+    if not line.endswith(b'\n'):
+        raise ValueError('truncated IPC response')
+    response = json.loads(line)
+    if (not isinstance(response, dict) or response.get('v') != 1
+            or response.get('id') != request['id'] or type(response.get('ok')) is not bool
+            or ('result' if response['ok'] else 'error') not in response):
+        raise ValueError('invalid IPC response or mismatched request ID')
+    return response
+
+
+def main():
+    args = vars(arguments())
+    path = args.pop('socket')
+    args.pop('json')
+    group, op = args.pop('group'), args.pop('operation', None)
+    method = group + ('.' + op if op else '')
+    if group == 'mcp':
+        server = str(Path(__file__).resolve().with_name('soundmixer-mcp'))
+        os.execv(server, [server])
+    if method == 'measure.analyze':
+        script = 'hdmi-levels.py' if args['levels'] else 'check-hdmi-sweeps.py'
+        flags = [] if args['levels'] else ['--json', '--fail-on-missing']
+        target = '--latest' if args['latest'] else str(args['wav'].resolve())
+        os.execv(sys.executable, [sys.executable, '-B', str(Path(__file__).resolve().with_name(script)), *flags, target])
+    if 'cuts' in args and not isinstance(json.loads(args['cuts']), dict):
+        raise ValueError('--cuts must be a JSON object')
+    response = call(path, method, args)
+    print(json.dumps(response, ensure_ascii=False))
+    return 0 if response['ok'] else 1
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError) as exc:
+        print(json.dumps(dict(ok=False, error=str(exc)), ensure_ascii=False), file=sys.stderr)
+        sys.exit(2)

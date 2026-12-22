@@ -1,5 +1,7 @@
 # 调音专家
 
+[macOS 本机 CLI 和 IPC 使用说明](docs/LOCAL_CONTROL.md) · 手机测量、录音分析和 HDMI 上混试听
+
 Tauri 2 + Vue 3 桌面端音响校准工具。Windows 使用 Equalizer APO，macOS 14.2+ 使用 Core Audio Process Tap + AUHAL；两端共享真实扫频、WebRTC PCM、Rust DSP、声道核对、等响度 A/B 和校正后真实复测。
 
 项目不使用“Dirac Live 级”宣传。混合相位 FIR 通过合成系统基准验证，但真实房间、手机型号和听感仍需继续积累验证数据。

@@ -62,7 +62,26 @@
       </button>
     </fieldset>
 
+    <label v-if="selectedOutput && outputLayout === 6 && transport !== 'unavailable'" class="safety-confirmation bass-option">
+      <input v-model="lfeEnabled" type="checkbox" :disabled="busy || isRunning">
+      <span>
+        <strong>从立体声提取低频到低音炮（LFE）</strong>
+        <small>主声道仍保留低频。若转码器已管理低音，请保持关闭。</small>
+      </span>
+    </label>
+
     <div v-if="transport === 'encoded'" class="encoded-options">
+      <label class="console-intro">
+        立体声来源
+        <select v-model="captureSource" :disabled="busy || isRunning">
+          <option value="">与 HDMI 输出相同</option>
+          <option v-for="o in sourceOptions" :key="o.id" :value="o.id">{{ o.name }}</option>
+        </select>
+      </label>
+      <p v-if="captureSource" class="console-intro">请将播放应用或 Mac 的声音输出设为「{{ captureSource }}」。停止上混后请恢复原来的输出。</p>
+      <p v-else-if="transportReady && selectedOutput && !selectedOutput.is_default && !isRunning" class="console-intro">
+        请将播放应用或 Mac 的声音输出设为「{{ selectedOutput.name }}」。上混只接收发往此设备的声音。
+      </p>
       <div class="codec-picker" role="group" aria-label="源码编码格式">
         <button
           v-for="option in codecOptions"
@@ -75,6 +94,10 @@
           <strong>{{ option.name }}</strong><span>{{ option.detail }}</span>
         </button>
       </div>
+      <p v-if="cutLabels" class="console-intro">
+        临时试听 · {{ cutLabels }}
+        <button type="button" :disabled="busy || isRunning" @click="audition = null">清除</button>
+      </p>
       <label class="safety-confirmation">
         <input v-model="safetyConfirmed" type="checkbox" :disabled="busy || isRunning">
         <span>
@@ -94,7 +117,6 @@
 
     <div v-else-if="isRunning" class="live-diagnostics" role="status">
       <span><small>传输</small><strong>{{ activeTransportLabel }}</strong></span>
-      <span><small>已处理</small><strong>{{ processedFramesLabel }}</strong></span>
       <span><small>恢复保护</small><strong>{{ recoveryLabel }}</strong></span>
     </div>
 
@@ -143,7 +165,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useLocalControl } from '../services/localControl'
+import type { AuditionCuts } from '../services/backend'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   getEncodedAudioCapabilities,
@@ -167,6 +191,7 @@ import {
 import { platformCapabilities } from '../stores/platform'
 
 const props = defineProps<{
+  outputs: AudioOutputDevice[]
   selectedOutput: AudioOutputDevice | null
   profiles: SavedProfileSummary[]
   preferredProfileId: string
@@ -184,7 +209,15 @@ const profileId = ref('')
 const mode = ref<UpmixMode>('music')
 const codec = ref<EncodedAudioCodec>('ac3')
 const lfeEnabled = ref(false)
+const captureSource = ref('')
+const sourceOptions = computed(() => props.outputs.filter(o =>
+  o.id !== props.selectedOutput?.id && o.channels === 2 && o.sample_rate === 48000))
 const safetyConfirmed = ref(false)
+const audition = ref<AuditionCuts | null>(null)
+const cutLabels = computed(() => Object.entries(audition.value ?? {}).flatMap(([ch, v]) => [
+  ...(v.trim_db ? [ch + ' ' + v.trim_db + ' dB'] : []),
+  ...(v.peaks ?? []).map(p => ch + ' ' + p.hz + ' Hz ' + p.db + ' dB Q ' + p.q),
+]).join(' · '))
 const busy = ref(false)
 const localError = ref('')
 const probing = ref(false)
@@ -263,7 +296,7 @@ const transportReady = computed(() => {
     }
     return eqStatus.value?.installed === true
   }
-  if (transport.value === 'encoded') return encodedCapabilities.value?.has_encoded_physical_format === true
+  if (transport.value === 'encoded') return (encodedCapabilities.value?.supports_ac3_transport === true || encodedCapabilities.value?.supports_dts_transport === true)
   return false
 })
 const codecReady = computed(() => {
@@ -295,20 +328,25 @@ const transportReadinessLabel = computed(() => {
 })
 const codecReadinessLabel = computed(() => {
   if (probing.value) return '正在探测本机编码器'
+  if (encoderAvailability.value && !encoderAvailability.value.ac3_available && !encoderAvailability.value.dts_core_available) {
+    return '未找到可用编码器，请检查 FFmpeg 路径及 AC-3/DTS 支持'
+  }
   return codecReady.value ? `${codecName(codec.value)} 编码器已就绪` : `${codecName(codec.value)} 编码器或传输能力不可用`
 })
-const startBlockingReason = computed(() => {
+function blockingReason(confirmed: boolean) {
   if (!props.proEnabled) return '专业版账户才能应用实时上混'
   if (!props.selectedOutput) return '请先选择输出设备'
   if (transport.value === 'unavailable') return '当前输出无法承载此环绕方案'
   if (!transportReady.value) return probing.value ? '正在检查输出能力' : transportReadinessLabel.value
   if (!codecReady.value) return probing.value ? '正在检查编码器' : codecReadinessLabel.value
-  if (transport.value === 'encoded' && !safetyConfirmed.value) return '请确认功放音量已调低'
+  if (transport.value === 'encoded' && !confirmed) return '请确认功放音量已调低'
   return ''
-})
+}
+const startBlockingReason = computed(() => blockingReason(safetyConfirmed.value))
 const phaseLabel = computed(() => {
   const phase = encodedStatus.value?.phase
   if (phase === 'priming') return '正在预填充'
+  if (phase === 'streaming' && encodedStatus.value?.silence_bypass) return '待机 · 等待音源'
   if (phase === 'streaming' || pcmActive.value) return '实时上混中'
   if (phase === 'recovering-underrun') return '正在保护恢复'
   if (phase === 'restoring-pcm') return '正在恢复 PCM'
@@ -343,9 +381,6 @@ const prefillPercent = computed(() => {
     : 0
 })
 const activeTransportLabel = computed(() => encodedPhaseActive.value ? codecName(encodedStatus.value?.codec ?? codec.value) : '多声道 PCM')
-const processedFramesLabel = computed(() => encodedPhaseActive.value
-  ? `${(encodedStatus.value?.encoder?.encoded_frames ?? 0).toLocaleString()} 帧`
-  : '实时')
 const recoveryLabel = computed(() => {
   if (!encodedPhaseActive.value) return '系统旁路'
   const pauseBytes = encodedStatus.value?.output_pause_bytes ?? 0
@@ -359,6 +394,7 @@ function formatBytes(bytes: number) {
   return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`
 }
 function selectDefaultProfile() {
+  if (audition.value) return
   const options = eligibleProfiles.value
   if (profileId.value && options.some((profile) => profile.id === profileId.value)) return
   profileId.value = options.find(
@@ -429,16 +465,16 @@ async function refreshRuntime() {
     if (isRunning.value) localError.value = error instanceof Error ? error.message : String(error)
   }
 }
-async function start() {
+async function start(once = false) {
   const output = props.selectedOutput
-  if (!output || startBlockingReason.value) return
+  if (!output || blockingReason(once || safetyConfirmed.value)) return
   busy.value = true
   emit('active-change', true)
   localError.value = ''
   try {
     if (transport.value === 'encoded') {
       encodedStatus.value = await startEncodedStreaming(
-        profileId.value || null, output.id, codec.value, buildUpmixConfig(), true,
+        profileId.value || null, output.id, codec.value, buildUpmixConfig(), true, audition.value, captureSource.value || null,
       )
       safetyConfirmed.value = false
     } else {
@@ -452,6 +488,7 @@ async function start() {
     localError.value = error instanceof Error ? error.message : String(error)
     await refreshRuntime()
   } finally {
+    safetyConfirmed.value = false
     busy.value = false
     emit('active-change', isRunning.value)
   }
@@ -492,6 +529,13 @@ watch(selectedControlProfile, (profile) => {
   lfeEnabled.value = profile?.upmix_config?.lfe_enabled ?? false
   safetyConfirmed.value = false
 }, { immediate: true })
+watch([profileId, () => props.selectedOutput?.id], () => { audition.value = null })
+watch(() => props.selectedOutput?.id, () => { captureSource.value = '' })
+watch([codec, mode, lfeEnabled, audition, captureSource], () => { safetyConfirmed.value = false })
+watch(() => props.selectedOutput?.id, () => {
+  safetyConfirmed.value = false
+  lfeEnabled.value = selectedControlProfile.value?.upmix_config?.lfe_enabled ?? false
+})
 watch([transport, () => props.selectedOutput?.id], () => void probeEncodedPath(), { immediate: true })
 watch(phaseLabel, (label) => emit('status-change', label), { immediate: true })
 watch(isRunning, (active) => emit('active-change', active), { immediate: true })
@@ -502,6 +546,45 @@ onMounted(() => {
 })
 onUnmounted(() => {
   if (pollTimer !== null) window.clearInterval(pollTimer)
+})
+
+async function prepareAudition(device: string, preset: string, cuts: AuditionCuts, source = '') {
+  const selected = ({ music: 'music', movie: 'cinema', ambience: 'ambient' } as const)[preset as 'music' | 'movie' | 'ambience']
+  if (!selected || busy.value || isRunning.value || isFaulted.value || props.selectedOutput?.id !== device)
+    throw new Error('当前无法准备试听')
+  if (source && !sourceOptions.value.some(o => o.id === source)) throw new Error('立体声来源需要独立的 48 kHz 双声道输出')
+  localError.value = ''
+  profileId.value = ''
+  safetyConfirmed.value = false
+  await nextTick()
+  if (transport.value !== 'encoded' || props.selectedOutput?.id !== device) throw new Error('需要 HDMI 码流输出')
+  codec.value = 'ac3'
+  mode.value = selected
+  lfeEnabled.value = false
+  captureSource.value = source
+  audition.value = Object.keys(cuts).length ? cuts : null
+  return { device, source: source || device, preset, cuts, requires_confirmation: true, lfe: false, started: false }
+}
+defineExpose({ prepareAudition })
+
+useLocalControl({
+  panel: () => ({
+    device: props.selectedOutput?.id, codec: codec.value, lfe: lfeEnabled.value,
+    preset: { music: 'music', cinema: 'movie', ambient: 'ambience' }[mode.value],
+    source: captureSource.value || props.selectedOutput?.id, cuts: audition.value, confirmed: safetyConfirmed.value, busy: busy.value,
+    blocked: startBlockingReason.value, error: localError.value,
+  }),
+  'upmix.start': ({ device, preset, source = '', confirm_low_volume }) => {
+    const selected = { music: 'music', movie: 'cinema', ambience: 'ambient' }[preset]
+    if (transport.value !== 'encoded' || props.selectedOutput?.id !== device || !selected || selected !== mode.value || source !== captureSource.value)
+      throw new Error('请在首页选中匹配的 HDMI 设备和上混预设')
+    const once = confirm_low_volume === true
+    const reason = blockingReason(once || safetyConfirmed.value)
+    if (busy.value || isRunning.value || isFaulted.value || reason)
+      throw new Error(reason || '请检查上混状态')
+    void start(once)
+    return { accepted: true, device, preset, codec: codec.value, lfe: lfeEnabled.value }
+  },
 })
 </script>
 
@@ -675,6 +758,7 @@ h2 { margin: 4px 0 0; color: #282443; font-size: 18px; }
   background: #fff8e9;
   color: #745a25;
 }
+.bass-option { background: #f3f1fa; color: #463874; }
 .safety-confirmation input { margin: 1px 0 0; accent-color: #6b59bd; }
 .safety-confirmation span, .safety-confirmation strong, .safety-confirmation small { display: block; }
 .safety-confirmation strong { font-size: 9px; }
@@ -690,7 +774,7 @@ h2 { margin: 4px 0 0; color: #282443; font-size: 18px; }
 .progress-track i { display: block; height: 100%; border-radius: inherit; background: #6e5bc8; transition: width .2s ease; }
 .live-diagnostics {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 1px;
   margin-top: 12px;
   overflow: hidden;

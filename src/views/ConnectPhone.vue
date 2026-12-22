@@ -1,15 +1,15 @@
 <template>
   <WizardLayout
-    title="连接测量麦克风"
-    :current-step="connectStep()"
-    :total-steps="wizardTotalSteps(config.deviceType, config.listeningMode)"
+    :title="hdmi ? '5.0 扫频 · 连接手机' : '连接测量麦克风'"
+    :current-step="hdmi ? 1 : connectStep()"
+    :total-steps="hdmi ? 2 : wizardTotalSteps(config.deviceType, config.listeningMode)"
     :can-proceed="canProceed"
-    :next-text="isResume ? '继续上次测量' : '继续：记录环境噪声'"
+    :next-text="hdmi ? '进入 5.0 扫频准备' : isResume ? '继续上次测量' : '继续：记录环境噪声'"
     @next="next"
     @back="back"
   >
     <div class="connect-page">
-      <div class="method-switch">
+      <div v-if="!hdmi" class="method-switch">
         <button
           v-for="method in methods"
           :key="method.id"
@@ -23,7 +23,7 @@
         </button>
       </div>
 
-      <div v-if="config.connectionMode === 'web'" class="pairing-mode-switch">
+      <div v-if="webMode" class="pairing-mode-switch">
         <button
           type="button"
           :class="{ active: pairingMode === 'cloud' }"
@@ -42,7 +42,7 @@
         </button>
       </div>
 
-      <template v-if="config.connectionMode === 'web'">
+      <template v-if="webMode">
         <section class="panel">
           <div class="qr-shell">
             <canvas ref="qrcodeCanvas" width="240" height="240"></canvas>
@@ -221,8 +221,9 @@
 </template>
 
 <script setup lang="ts">
+import { useLocalControl } from '../services/localControl'
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import QRCode from 'qrcode'
 import AudioWaveform from '../components/AudioWaveform.vue'
 import WizardLayout from '../components/WizardLayout.vue'
@@ -258,6 +259,8 @@ import {
 
 const router = useRouter()
 const route = useRoute()
+const hdmi = typeof route.query.hdmi === 'string' ? route.query.hdmi : ''
+const webMode = computed(() => !!hdmi || config.connectionMode === 'web')
 const qrcodeCanvas = ref<HTMLCanvasElement | null>(null)
 const statusText = ref('正在创建安全配对会话')
 const errorMessage = ref('')
@@ -269,7 +272,7 @@ const microphoneReady = ref(false)
 const inputDevices = ref<AudioInputDevice[]>([])
 const inputDeviceError = ref('')
 const calibrationError = ref('')
-const pairingMode = ref<'cloud' | 'lan'>('cloud')
+const pairingMode = ref<'cloud' | 'lan'>(hdmi ? 'lan' : 'cloud')
 const pairingServerInfo = ref<ServerInfo | null>(null)
 const loadingInputDevices = ref(false)
 const importingCalibration = ref(false)
@@ -292,7 +295,7 @@ const selectedInputDevice = computed(
 )
 const canProceed = computed(
   () => (
-    config.connectionMode === 'web'
+    webMode.value
     && phoneConnected.value
     && microphoneReady.value
     && hasMeasurementAccess.value
@@ -490,9 +493,13 @@ onMounted(async () => {
         : '等待手机连接'
   })
   await Promise.all([
-    config.connectionMode === 'web' ? createPairing() : Promise.resolve(),
-    loadInputDevices(),
+    webMode.value ? createPairing() : Promise.resolve(),
+    hdmi ? Promise.resolve() : loadInputDevices(),
   ])
+})
+
+onBeforeRouteLeave((to) => {
+  if (hdmi && to.path !== '/hdmi-50') measurementPeer.close()
 })
 
 onUnmounted(() => {
@@ -503,8 +510,8 @@ onUnmounted(() => {
   disposeAuthRequest?.()
 })
 
-const next = () => router.push(isResume.value ? '/measure' : '/ambient')
-const back = () => router.push('/channels')
+const next = () => router.push(hdmi ? { path: '/hdmi-50', query: { hdmi } } : isResume.value ? '/measure' : '/ambient')
+const back = () => router.push(hdmi ? '/' : '/channels')
 const formatSampleRate = (sampleRate: number) => (
   sampleRate % 1000 === 0
     ? `${sampleRate / 1000} kHz`
@@ -516,6 +523,16 @@ const formatFrequency = (frequency: number) => (
     : `${Number(frequency.toFixed(1))} Hz`
 )
 const formatSignedDb = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(1)} dB`
+
+if (hdmi) useLocalControl({
+  'measure.status': () => ({ connected: phoneConnected.value, microphone_ready: microphoneReady.value, can_prepare: canProceed.value, error: errorMessage.value }),
+  'measure.prepare': async ({ position }) => {
+    if (!canProceed.value) throw new Error('请先用手机扫码并允许麦克风')
+    const failure = await router.push({ path: '/hdmi-50', query: { hdmi, position } })
+    if (failure || router.currentRoute.value.path !== '/hdmi-50') throw new Error('无法进入测量页面')
+    return { position, prepared: true, requires_confirmation: true }
+  },
+})
 </script>
 
 <style scoped>

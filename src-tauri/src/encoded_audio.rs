@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const RECEIVER_TEST_DURATION_MS: u32 = 66_000;
+const RECEIVER_TEST_DURATION_MS: u32 = 69_000;
 const RECEIVER_TEST_ARM_SECONDS: u64 = 120;
 const STREAM_PREFILL_TIMEOUT: Duration = Duration::from_secs(8);
 const STREAM_MONITOR_INTERVAL: Duration = Duration::from_millis(20);
@@ -85,6 +85,7 @@ pub(crate) struct EncodedReceiverTestArm {
 
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct EncodedReceiverTestReport {
+    sweep_50: bool,
     pub test_id: String,
     pub codec: EncodedAudioCodec,
     pub codec_name: String,
@@ -113,6 +114,7 @@ pub(crate) struct EncodedReceiverObservation {
 
 #[derive(Debug, Clone)]
 struct ArmedReceiverTest {
+    sweep_50: bool,
     token: String,
     codec: EncodedAudioCodec,
     device_name: String,
@@ -184,6 +186,10 @@ pub(crate) struct EncodedStreamingStatus {
     pub device_name: Option<String>,
     pub prefill_target_bursts: usize,
     pub prefill_actual_bursts: usize,
+    pub capture_device: Option<String>,
+    pub non_silent_callbacks: u64,
+    pub input_peak: f32,
+    pub silence_bypass: bool,
     pub capture_callbacks: u64,
     pub capture_dropped_frames: u64,
     pub encoder: Option<RealtimeEncoderDiagnostics>,
@@ -578,12 +584,7 @@ mod macos {
             .iter()
             .map(convert_format)
             .collect::<Vec<_>>();
-        let supports_ac3_transport = formats.iter().any(|format| {
-            matches!(
-                format.kind,
-                PhysicalFormatKind::Iec60958Ac3 | PhysicalFormatKind::Ac3
-            ) && supports_48khz(format)
-        });
+        let supports_ac3_transport = formats.iter().any(super::is_iec61937_carrier);
         let has_encoded_physical_format = formats
             .iter()
             .any(|format| !matches!(format.kind, PhysicalFormatKind::LinearPcm));
@@ -723,10 +724,6 @@ mod macos {
         }
     }
 
-    fn supports_48khz(format: &EncodedPhysicalFormat) -> bool {
-        format.sample_rate_min <= 48_000.0 && format.sample_rate_max >= 48_000.0
-    }
-
     fn fourcc(value: u32) -> String {
         let bytes = value.to_be_bytes();
         if bytes
@@ -806,18 +803,23 @@ impl EncodedReceiverTestController {
         output_device_id: String,
         codec: EncodedAudioCodec,
     ) -> Result<EncodedReceiverTestArm, String> {
+        self.arm_with_mode(output_device_id, codec, false)
+    }
+
+    pub(crate) fn arm_with_mode(
+        &self,
+        output_device_id: String,
+        codec: EncodedAudioCodec,
+        sweep_50: bool,
+    ) -> Result<EncodedReceiverTestArm, String> {
+        if sweep_50 && codec != EncodedAudioCodec::Ac3 {
+            return Err("5.0 扫频仅支持 AC-3".into());
+        }
         let capabilities = probe_encoded_audio_capabilities(Some(&output_device_id))?;
         let target_format = capabilities
             .formats
             .iter()
-            .find(|format| {
-                matches!(format.kind, PhysicalFormatKind::Iec60958Ac3)
-                    && format.sample_rate_min <= 48_000.0
-                    && format.sample_rate_max >= 48_000.0
-                    && format.bytes_per_frame == 4
-                    && format.channels_per_frame == 2
-                    && format.bits_per_channel == 16
-            })
+            .find(|format| is_iec61937_carrier(format))
             .cloned()
             .ok_or_else(|| {
                 "所选 HDMI 没有公开 48 kHz IEC 60958 AC-3 physical format".to_string()
@@ -842,6 +844,7 @@ impl EncodedReceiverTestController {
         let token = uuid::Uuid::new_v4().to_string();
         let expires_at = unix_time_seconds().saturating_add(RECEIVER_TEST_ARM_SECONDS);
         state.armed = Some(ArmedReceiverTest {
+            sweep_50,
             token: token.clone(),
             codec,
             device_name: capabilities.device_name.clone(),
@@ -854,11 +857,18 @@ impl EncodedReceiverTestController {
             codec,
             codec_name: codec.display_name().to_string(),
             device_name: capabilities.device_name,
-            duration_ms: RECEIVER_TEST_DURATION_MS,
+            duration_ms: if sweep_50 {
+                32_000
+            } else {
+                RECEIVER_TEST_DURATION_MS
+            },
             expires_at,
-            warning:
+            warning: if sweep_50 {
+                "先调低音量并开始手机录音。静音 2 秒后依次播放左前、右前、中置、左环绕、右环绕，每路 5 秒，间隔 1 秒。切换格式仍可能产生爆音。".into()
+            } else {
                 "测试会独占 HDMI，并按左前、右前、中置、低音炮、左环绕、右环绕发送低电平短音；若码流被错误解释为 PCM，仍可能产生强数字噪声。请先把功放音量调至最低。"
-                    .to_string(),
+                    .to_string()
+            },
         })
     }
 
@@ -867,8 +877,12 @@ impl EncodedReceiverTestController {
         token: String,
         safety_confirmed: bool,
     ) -> Result<EncodedReceiverTestReport, String> {
+        self.play_with_tone(token, safety_confirmed, None)
+    }
+
+    pub(crate) fn play_with_tone(&self, token:String, safety_confirmed:bool, tone:Option<(usize,u32,u32,i32)>) -> Result<EncodedReceiverTestReport,String> {
         if !safety_confirmed {
-            return Err("请先确认功放音量已调至最低并准备听辨六只音箱".to_string());
+            return Err("请先确认功放音量已调至最低并准备听辨各声道".to_string());
         }
         let armed = {
             let mut state = self.lock_state();
@@ -889,10 +903,14 @@ impl EncodedReceiverTestController {
             state.running = true;
             armed
         };
-        let result = self.play_armed(armed.clone());
+        let result = self.play_armed(armed.clone(), tone);
         let mut state = self.lock_state();
         state.running = false;
-        if let Ok(report) = &result {
+        if let Some(report) = result
+            .as_ref()
+            .ok()
+            .filter(|report| report.awaiting_receiver_confirmation)
+        {
             state.pending_observation = Some(PendingReceiverObservation {
                 test_id: report.test_id.clone(),
                 codec: report.codec,
@@ -948,7 +966,7 @@ impl EncodedReceiverTestController {
         Ok(observation)
     }
 
-    fn play_armed(&self, armed: ArmedReceiverTest) -> Result<EncodedReceiverTestReport, String> {
+    fn play_armed(&self, armed: ArmedReceiverTest, tone:Option<(usize,u32,u32,i32)>) -> Result<EncodedReceiverTestReport, String> {
         let silence_ms = std::env::var("SOUNDMIXER_TEST_SILENCE_MS")
             .ok()
             .map(|value| {
@@ -977,7 +995,18 @@ impl EncodedReceiverTestController {
                     .map_err(|_| "SOUNDMIXER_TEST_AMPLITUDE 必须是数值".to_string())
             })
             .transpose()?;
-        let fixture = if let Some(duration_ms) = silence_ms {
+        let fixture = if let Some((channel, duration, frequency, level)) = tone {
+            encoded_audio_core::build_isolated_tone_fixture(channel, duration, frequency, level)
+        } else if armed.sweep_50 {
+            let sweep = dsp_core::generate_log_sweep(dsp_core::SweepConfig {
+                start_hz: 40.0,
+                end_hz: 12_000.0,
+                amplitude: 0.02,
+                ..Default::default()
+            })
+            .map_err(|e| e.to_string())?;
+            encoded_audio_core::build_five_speaker_sweep(&sweep)
+        } else if let Some(duration_ms) = silence_ms {
             build_silence_carrier_fixture(armed.codec, duration_ms)
         } else if let Some(channels) = selected_channels {
             if let Some(tone_ms) = live_tone_ms {
@@ -1024,6 +1053,7 @@ impl EncodedReceiverTestController {
         std::fs::remove_file(&self.recovery_path)
             .map_err(|error| format!("无法清除 encoded output 恢复记录: {error}"))?;
         Ok(EncodedReceiverTestReport {
+            sweep_50: armed.sweep_50,
             test_id: uuid::Uuid::new_v4().to_string(),
             codec: armed.codec,
             codec_name: armed.codec.display_name().to_string(),
@@ -1037,7 +1067,7 @@ impl EncodedReceiverTestController {
             actual_duration_ms: playback.actual_duration_ms,
             format_restored: playback.format_restored,
             hog_released: playback.hog_released,
-            awaiting_receiver_confirmation: true,
+            awaiting_receiver_confirmation: !armed.sweep_50 && tone.is_none(),
         })
     }
 
@@ -1099,6 +1129,10 @@ impl EncodedStreamingController {
                 device_name: Some(session.device_name.clone()),
                 prefill_target_bursts: session.prefill_target_bursts,
                 prefill_actual_bursts: session.prefill_actual_bursts,
+                capture_device: session.capture.as_ref().map(|c| c.output_device_name().to_owned()),
+                non_silent_callbacks: capture.as_ref().map_or(0, |c| c.non_silent_callback_count),
+                input_peak: capture.as_ref().map_or(0.0, |c| c.input_peak),
+                silence_bypass: capture.as_ref().is_some_and(|c| c.silence_bypass),
                 capture_callbacks: capture.as_ref().map_or(0, |value| value.callback_count),
                 capture_dropped_frames: capture.as_ref().map_or(0, |value| value.dropped_frames),
                 output_callbacks: output.as_ref().map_or(0, |value| value.callbacks),
@@ -1116,6 +1150,10 @@ impl EncodedStreamingController {
             device_name: state.starting_device_name.clone(),
             prefill_target_bursts: state.prefill_target_bursts,
             prefill_actual_bursts: state.prefill_actual_bursts,
+            capture_device: None,
+            non_silent_callbacks: 0,
+            input_peak: 0.0,
+            silence_bypass: false,
             capture_callbacks: 0,
             capture_dropped_frames: 0,
             encoder: None,
@@ -1130,9 +1168,10 @@ impl EncodedStreamingController {
     #[cfg(target_os = "macos")]
     pub(crate) fn start(
         &self,
-        profile: EqProfile,
+        mut profile: EqProfile,
         codec: EncodedAudioCodec,
         safety_confirmed: bool,
+        capture_device_id: Option<String>,
     ) -> Result<EncodedStreamingStatus, String> {
         if !safety_confirmed {
             return Err("请先确认功放音量已调低，再启动实时 AC-3/DTS 上混".to_string());
@@ -1146,6 +1185,12 @@ impl EncodedStreamingController {
             .ok_or_else(|| "实时码流必须绑定明确的 HDMI 输出设备".to_string())?;
         let (device_name, target_format, original_format) =
             select_stream_formats(&output_device_id)?;
+        // Keep the transport bound to HDMI. A separate 48 kHz source lets
+        // the tap retain a PCM clock when HDMI switches to IEC 61937.
+        if let Some(source) = capture_device_id {
+            if source.trim().is_empty() { return Err("采集设备不能为空".into()); }
+            profile.output_device_id = Some(source);
+        }
         let prefill_target_bursts = match codec {
             EncodedAudioCodec::Ac3 => 2,
             EncodedAudioCodec::DtsCore => 6,
@@ -1232,7 +1277,8 @@ impl EncodedStreamingController {
                 }
                 if Instant::now() >= deadline {
                     return Err(format!(
-                        "encoded burst 预填充超时：需要 {prefill_target_bursts}，实际 {actual}"
+                        "码流预填充超时，需要 {prefill_target_bursts}，实际 {actual}。输入回调 {}，非静音回调 {}，入队帧 {}。请检查播放源和系统音频录制权限。",
+                        capture_diagnostics.callback_count, capture_diagnostics.non_silent_callback_count, capture_diagnostics.queued_frames
                     ));
                 }
                 std::thread::sleep(Duration::from_millis(10));
@@ -1309,6 +1355,7 @@ impl EncodedStreamingController {
         _profile: (),
         _codec: EncodedAudioCodec,
         _safety_confirmed: bool,
+        _capture_device_id: Option<String>,
     ) -> Result<EncodedStreamingStatus, String> {
         Err("实时 AC-3/DTS controller 当前只支持 macOS".to_string())
     }
@@ -1393,6 +1440,16 @@ impl EncodedStreamingController {
     }
 }
 
+// The probe, receiver test and live encoder must agree on the carrier layout.
+fn is_iec61937_carrier(format: &EncodedPhysicalFormat) -> bool {
+    matches!(format.kind, PhysicalFormatKind::Iec60958Ac3)
+        && format.sample_rate_min <= 48_000.0
+        && format.sample_rate_max >= 48_000.0
+        && format.bytes_per_frame == 4
+        && format.channels_per_frame == 2
+        && format.bits_per_channel == 16
+}
+
 #[cfg(target_os = "macos")]
 fn select_stream_formats(
     output_device_id: &str,
@@ -1401,14 +1458,7 @@ fn select_stream_formats(
     let target = capabilities
         .formats
         .iter()
-        .find(|format| {
-            matches!(format.kind, PhysicalFormatKind::Iec60958Ac3)
-                && format.sample_rate_min <= 48_000.0
-                && format.sample_rate_max >= 48_000.0
-                && format.bytes_per_frame == 4
-                && format.channels_per_frame == 2
-                && format.bits_per_channel == 16
-        })
+        .find(|format| is_iec61937_carrier(format))
         .cloned()
         .ok_or_else(|| "所选 HDMI 没有公开 48 kHz IEC 60958 AC-3 physical format".to_string())?;
     let original = capabilities
@@ -1468,6 +1518,10 @@ fn spawn_stream_monitor(
                 };
                 let mut fault = if capture.dropped_frames > 0 {
                     Some("实时 PCM 队列发生丢帧".to_string())
+                } else if output.bytes_written >= 3 * 192_000
+                    && encoder.output_pause_bytes > output.bytes_written / 5
+                {
+                    Some("HDMI 补空超过 20%，请尝试独立的 48 kHz 立体声输入设备".into())
                 } else if encoder.state == RealtimeEncoderState::Faulted {
                     Some(
                         encoder
@@ -1753,7 +1807,13 @@ mod live_receiver_tests {
         let state_dir =
             std::env::temp_dir().join(format!("soundmixer-live-{}", uuid::Uuid::new_v4()));
         let controller = EncodedReceiverTestController::new(&state_dir);
-        let arm = controller.arm(device, codec).unwrap();
+        let arm = controller
+            .arm_with_mode(
+                device,
+                codec,
+                std::env::var("SOUNDMIXER_TEST_SWEEP_50").as_deref() == Ok("1"),
+            )
+            .unwrap();
         let report = controller.play(arm.token, true).unwrap();
         eprintln!("{report:#?}");
         assert!(report.format_restored);

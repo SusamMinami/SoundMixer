@@ -45,3 +45,17 @@ tauri-plugin-updater = "2"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+
+# The development app runs the same real-time FFT graph as a release build.
+# Unoptimized FFT callbacks can miss Core Audio deadlines even at 48 kHz.
+[profile.dev.package.dsp-core]
+opt-level = 3
+
+[profile.dev.package.rustfft]
+opt-level = 3
+
+[profile.dev.package.encoded-audio]
+opt-level = 2
+
+[profile.dev.package.tuning-expert]
+opt-level = 1

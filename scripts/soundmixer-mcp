@@ -1,0 +1,582 @@
+#!/usr/bin/env python3
+"""SoundMixer MCP stdio server backed by the fixed local CLI allowlist."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+import subprocess
+import sys
+from typing import Any, Callable, TextIO
+
+
+CLI_PATH = Path(__file__).resolve().with_name("soundmixer")
+PROTOCOL_VERSIONS = ("2024-11-05", "2025-06-18", "2025-11-25")
+DEFAULT_PROTOCOL_VERSION = "2025-06-18"
+PROCESS_TIMEOUT_SECONDS = 60
+POSITIONS = ("center", "front", "back", "left", "right")
+PRESETS = ("music", "movie", "ambience")
+TONE_CHANNELS = ("FL", "FR", "C", "SL", "SR")
+CUT_CHANNELS = ("FL", "FR", "C", "SL", "SR")
+
+
+class ToolInputError(ValueError):
+    """Raised when a tool call does not match the fixed allowlist schema."""
+
+
+def _object_schema(
+    properties: dict[str, Any] | None = None,
+    required: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": properties or {},
+        "required": list(required),
+        "additionalProperties": False,
+    }
+
+
+DEVICE_SCHEMA = {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 256,
+    "description": "Exact device name or ID from the devices tool; must not start with '-'.",
+}
+SOURCE_SCHEMA = {
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 256,
+    "description": "Exact stereo capture device name or ID; must not start with '-'.",
+}
+PEAK_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "hz": {"type": "number", "minimum": 30, "maximum": 16000},
+        "db": {"type": "number", "minimum": -9, "maximum": 0},
+        "q": {"type": "number", "minimum": 0.3, "maximum": 10},
+    },
+    "required": ["hz", "db", "q"],
+    "additionalProperties": False,
+}
+CUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "trim_db": {"type": "number", "minimum": -12, "maximum": 0},
+        "peaks": {"type": "array", "maxItems": 4, "items": PEAK_SCHEMA},
+    },
+    "additionalProperties": False,
+}
+CUTS_SCHEMA = {
+    "type": "object",
+    "properties": {channel: CUT_SCHEMA for channel in CUT_CHANNELS},
+    "additionalProperties": False,
+}
+CONFIRM_SCHEMA = {
+    "type": "boolean",
+    "description": (
+        "Only set to true after explicit live on-site authorization for low-volume playback. "
+        "The --confirm-low-volume flag is passed only for boolean true."
+    ),
+}
+
+
+def _tool(
+    name: str,
+    description: str,
+    properties: dict[str, Any] | None = None,
+    required: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    return {
+        "name": name,
+        "description": description,
+        "inputSchema": _object_schema(properties, required),
+    }
+
+
+TOOLS = [
+    _tool("status", "Query SoundMixer application and control status."),
+    _tool("devices", "List available output devices."),
+    _tool("measure_status", "Query the current measurement state."),
+    _tool("measure_latest", "Query the latest HDMI measurement file."),
+    _tool("measure_finish", "Finish the current measurement and disconnect the phone."),
+    _tool(
+        "measure_pair",
+        "Pair a phone microphone for measurement with a selected output device.",
+        {"device": DEVICE_SCHEMA},
+        ("device",),
+    ),
+    _tool(
+        "measure_prepare",
+        "Prepare a measurement position.",
+        {"position": {"type": "string", "enum": list(POSITIONS)}},
+        ("position",),
+    ),
+    _tool(
+        "measure_start",
+        (
+            "Start measurement playback. Low-volume confirmation is optional and is forwarded "
+            "as --confirm-low-volume only for explicit boolean true after live on-site authorization."
+        ),
+        {
+            "position": {"type": "string", "enum": list(POSITIONS)},
+            "confirm_low_volume": CONFIRM_SCHEMA,
+        },
+        ("position",),
+    ),
+    _tool(
+        "measure_analyze",
+        "Analyze only the latest measurement (fixed --latest); arbitrary WAV paths are not allowed.",
+        {"levels": {"type": "boolean"}},
+    ),
+    _tool("upmix_status", "Query encoded upmix streaming status."),
+    _tool("upmix_stop", "Stop encoded upmix streaming."),
+    _tool(
+        "upmix_prepare",
+        "Prepare temporary uncorrected HDMI upmix settings.",
+        {
+            "device": DEVICE_SCHEMA,
+            "preset": {"type": "string", "enum": list(PRESETS)},
+            "source": SOURCE_SCHEMA,
+            "cuts": CUTS_SCHEMA,
+        },
+        ("device", "preset"),
+    ),
+    _tool(
+        "upmix_start",
+        (
+            "Start encoded upmix playback. Low-volume confirmation is optional and is forwarded "
+            "as --confirm-low-volume only for explicit boolean true after live on-site authorization."
+        ),
+        {
+            "device": DEVICE_SCHEMA,
+            "preset": {"type": "string", "enum": list(PRESETS)},
+            "source": SOURCE_SCHEMA,
+            "confirm_low_volume": CONFIRM_SCHEMA,
+        },
+        ("device", "preset"),
+    ),
+    _tool("tone_status", "Query tone playback status."),
+    _tool(
+        "tone_play",
+        (
+            "Play a test tone. confirm_low_volume must be explicitly true after live on-site "
+            "authorization and verification of speaker connection and low volume; false is rejected."
+        ),
+        {
+            "device": DEVICE_SCHEMA,
+            "channel": {"type": "string", "enum": list(TONE_CHANNELS)},
+            "duration": {"type": "integer", "minimum": 1, "maximum": 10},
+            "frequency": {"type": "integer", "minimum": 200, "maximum": 2000},
+            "level": {"type": "integer", "minimum": -60, "maximum": -30},
+            "confirm_low_volume": CONFIRM_SCHEMA,
+        },
+        ("device", "channel", "duration", "frequency", "level", "confirm_low_volume"),
+    ),
+]
+TOOL_INDEX = {tool["name"]: tool for tool in TOOLS}
+
+
+def _check_args(
+    arguments: dict[str, Any],
+    allowed: set[str],
+    required: set[str] = frozenset(),
+) -> None:
+    extra = set(arguments) - allowed
+    if extra:
+        raise ToolInputError(f"unexpected argument(s): {', '.join(sorted(extra))}")
+    missing = required - set(arguments)
+    if missing:
+        raise ToolInputError(f"missing argument(s): {', '.join(sorted(missing))}")
+
+
+def _string(arguments: dict[str, Any], name: str) -> str:
+    value = arguments[name]
+    if not isinstance(value, str):
+        raise ToolInputError(f"{name} must be a string")
+    if not value or not value.strip():
+        raise ToolInputError(f"{name} must not be empty")
+    if len(value) > 256:
+        raise ToolInputError(f"{name} is too long")
+    if value.startswith("-"):
+        raise ToolInputError(f"{name} must not start with '-'")
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise ToolInputError(f"{name} contains control characters")
+    return value
+
+
+def _choice(
+    arguments: dict[str, Any],
+    name: str,
+    choices: tuple[str, ...],
+) -> str:
+    value = arguments[name]
+    if not isinstance(value, str) or value not in choices:
+        raise ToolInputError(f"{name} must be one of: {', '.join(choices)}")
+    return value
+
+
+def _integer(
+    arguments: dict[str, Any],
+    name: str,
+    minimum: int,
+    maximum: int,
+) -> int:
+    value = arguments[name]
+    if type(value) is not int:
+        raise ToolInputError(f"{name} must be an integer")
+    if value < minimum or value > maximum:
+        raise ToolInputError(f"{name} must be between {minimum} and {maximum}")
+    return value
+
+
+def _boolean(arguments: dict[str, Any], name: str, default: bool | None = None) -> bool:
+    if name not in arguments:
+        if default is None:
+            raise ToolInputError(f"{name} must be a boolean")
+        return default
+    value = arguments[name]
+    if type(value) is not bool:
+        raise ToolInputError(f"{name} must be an explicit boolean")
+    return value
+
+
+def _number(value: Any, label: str, minimum: float, maximum: float) -> None:
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ToolInputError(f"{label} must be a finite number")
+    if value < minimum or value > maximum:
+        raise ToolInputError(f"{label} must be between {minimum} and {maximum}")
+
+
+def _cuts_json(value: Any) -> str:
+    if not isinstance(value, dict):
+        raise ToolInputError("cuts must be an object")
+    for channel, cut in value.items():
+        if channel not in CUT_CHANNELS:
+            raise ToolInputError(f"unsupported cuts channel: {channel}")
+        if not isinstance(cut, dict):
+            raise ToolInputError(f"cuts.{channel} must be an object")
+        extra = set(cut) - {"trim_db", "peaks"}
+        if extra:
+            raise ToolInputError(
+                f"unexpected cuts.{channel} field(s): {', '.join(sorted(extra))}"
+            )
+        if "trim_db" in cut:
+            _number(cut["trim_db"], f"cuts.{channel}.trim_db", -12, 0)
+        peaks = cut.get("peaks", [])
+        if not isinstance(peaks, list):
+            raise ToolInputError(f"cuts.{channel}.peaks must be an array")
+        if len(peaks) > 4:
+            raise ToolInputError(f"cuts.{channel}.peaks supports at most 4 filters")
+        for index, peak in enumerate(peaks):
+            label = f"cuts.{channel}.peaks[{index}]"
+            if not isinstance(peak, dict) or set(peak) != {"hz", "db", "q"}:
+                raise ToolInputError(f"{label} must contain exactly hz, db, and q")
+            _number(peak["hz"], f"{label}.hz", 30, 16000)
+            _number(peak["db"], f"{label}.db", -9, 0)
+            _number(peak["q"], f"{label}.q", 0.3, 10)
+    try:
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ToolInputError(f"invalid cuts: {exc}") from exc
+
+
+def _measure_start(arguments: dict[str, Any]) -> list[str]:
+    _check_args(arguments, {"position", "confirm_low_volume"}, {"position"})
+    position = _choice(arguments, "position", POSITIONS)
+    confirmed = _boolean(arguments, "confirm_low_volume", False)
+    argv = ["measure", "start", f"--position={position}"]
+    if confirmed is True:
+        argv.append("--confirm-low-volume")
+    return argv
+
+
+def _upmix_prepare(arguments: dict[str, Any]) -> list[str]:
+    _check_args(arguments, {"device", "preset", "source", "cuts"}, {"device", "preset"})
+    device = _string(arguments, "device")
+    preset = _choice(arguments, "preset", PRESETS)
+    argv = ["upmix", "prepare", f"--device={device}", f"--preset={preset}"]
+    if "source" in arguments:
+        argv.append(f"--source={_string(arguments, 'source')}")
+    if "cuts" in arguments:
+        argv.append(f"--cuts={_cuts_json(arguments['cuts'])}")
+    return argv
+
+
+def _upmix_start(arguments: dict[str, Any]) -> list[str]:
+    _check_args(
+        arguments,
+        {"device", "preset", "source", "confirm_low_volume"},
+        {"device", "preset"},
+    )
+    device = _string(arguments, "device")
+    preset = _choice(arguments, "preset", PRESETS)
+    argv = ["upmix", "start", f"--device={device}", f"--preset={preset}"]
+    if "source" in arguments:
+        argv.append(f"--source={_string(arguments, 'source')}")
+    if _boolean(arguments, "confirm_low_volume", False) is True:
+        argv.append("--confirm-low-volume")
+    return argv
+
+
+def build_argv(name: str, arguments: dict[str, Any]) -> list[str]:
+    """Validate one allowlisted tool call and return shell-free CLI arguments."""
+    if name not in TOOL_INDEX:
+        raise ToolInputError(f"unknown tool: {name}")
+    if not isinstance(arguments, dict):
+        raise ToolInputError("arguments must be an object")
+
+    if name in {"status", "devices", "measure_status", "measure_latest",
+                "measure_finish", "upmix_status", "upmix_stop", "tone_status"}:
+        _check_args(arguments, set())
+        return {
+            "status": ["status"],
+            "devices": ["devices"],
+            "measure_status": ["measure", "status"],
+            "measure_latest": ["measure", "latest"],
+            "measure_finish": ["measure", "finish"],
+            "upmix_status": ["upmix", "status"],
+            "upmix_stop": ["upmix", "stop"],
+            "tone_status": ["tone", "status"],
+        }[name]
+
+    if name == "measure_pair":
+        _check_args(arguments, {"device"}, {"device"})
+        return ["measure", "pair", f"--device={_string(arguments, 'device')}"]
+    if name == "measure_prepare":
+        _check_args(arguments, {"position"}, {"position"})
+        return [
+            "measure",
+            "prepare",
+            f"--position={_choice(arguments, 'position', POSITIONS)}",
+        ]
+    if name == "measure_start":
+        return _measure_start(arguments)
+    if name == "measure_analyze":
+        _check_args(arguments, {"levels"})
+        argv = ["measure", "analyze", "--latest"]
+        if _boolean(arguments, "levels", False) is True:
+            argv.append("--levels")
+        return argv
+    if name == "upmix_prepare":
+        return _upmix_prepare(arguments)
+    if name == "upmix_start":
+        return _upmix_start(arguments)
+    if name == "tone_play":
+        _check_args(
+            arguments,
+            {"device", "channel", "duration", "frequency", "level", "confirm_low_volume"},
+            {"device", "channel", "duration", "frequency", "level", "confirm_low_volume"},
+        )
+        device = _string(arguments, "device")
+        channel = _choice(arguments, "channel", TONE_CHANNELS)
+        duration = _integer(arguments, "duration", 1, 10)
+        frequency = _integer(arguments, "frequency", 200, 2000)
+        level = _integer(arguments, "level", -60, -30)
+        if _boolean(arguments, "confirm_low_volume") is not True:
+            raise ToolInputError(
+                "tone_play requires confirm_low_volume=true after live on-site authorization"
+            )
+        return [
+            "tone",
+            "play",
+            f"--device={device}",
+            f"--channel={channel}",
+            f"--duration={duration}",
+            f"--frequency={frequency}",
+            f"--level={level}",
+            "--confirm-low-volume",
+        ]
+
+    raise ToolInputError(f"unknown tool: {name}")
+
+
+def _tool_result(text: str, is_error: bool) -> dict[str, Any]:
+    return {
+        "content": [{"type": "text", "text": text}],
+        "isError": is_error,
+    }
+
+
+def call_cli(argv: list[str]) -> dict[str, Any]:
+    """Run the fixed sibling CLI once without a shell and relay its output."""
+    command = [str(CLI_PATH), *argv]
+    try:
+        completed = subprocess.run(
+            command,
+            cwd=str(CLI_PATH.parent),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=PROCESS_TIMEOUT_SECONDS,
+            check=False,
+            shell=False,
+        )
+    except subprocess.TimeoutExpired:
+        return _tool_result(
+            f"soundmixer CLI timed out after {PROCESS_TIMEOUT_SECONDS} seconds; check status before retrying",
+            True,
+        )
+    except OSError as exc:
+        return _tool_result(f"failed to run soundmixer CLI: {exc}", True)
+
+    pieces = []
+    stdout = completed.stdout.strip()
+    stderr = completed.stderr.strip()
+    if stdout:
+        pieces.append(stdout)
+    if stderr and (completed.returncode != 0 or not stdout):
+        pieces.append(stderr)
+    if not pieces:
+        pieces.append(f"soundmixer CLI exited with status {completed.returncode}")
+    return _tool_result("\n".join(pieces), completed.returncode != 0)
+
+
+def _rpc_result(request_id: Any, result: Any) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": request_id, "result": result}
+
+
+def _rpc_error(
+    request_id: Any,
+    code: int,
+    message: str,
+) -> dict[str, Any]:
+    return {
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "error": {"code": code, "message": message},
+    }
+
+
+def handle_message(message: Any) -> dict[str, Any] | None:
+    if not isinstance(message, dict):
+        return _rpc_error(None, -32600, "Invalid Request")
+
+    method = message.get("method")
+    if method is None and ("result" in message or "error" in message):
+        return None
+    if message.get("jsonrpc") != "2.0" or not isinstance(method, str):
+        request_id = message.get("id")
+        if type(request_id) not in (str, int):
+            request_id = None
+        return _rpc_error(request_id, -32600, "Invalid Request")
+
+    is_notification = "id" not in message
+    if is_notification or method.startswith("notifications/"):
+        return None
+
+    request_id = message.get("id")
+    if type(request_id) not in (str, int):
+        return _rpc_error(None, -32600, "Invalid Request: id must be a string or integer")
+
+    if method == "initialize":
+        params = message.get("params")
+        if not isinstance(params, dict) or not isinstance(params.get("protocolVersion"), str):
+            return _rpc_error(request_id, -32602, "Invalid params: protocolVersion is required")
+        requested = params["protocolVersion"]
+        negotiated = (
+            requested if requested in PROTOCOL_VERSIONS else DEFAULT_PROTOCOL_VERSION
+        )
+        return _rpc_result(
+            request_id,
+            {
+                "protocolVersion": negotiated,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": "soundmixer-mcp", "version": "1.0.0"},
+                "instructions": (
+                    "Only fixed SoundMixer control commands are available. "
+                    "measure_analyze always uses --latest and accepts no paths. "
+                    "For upmix_start and measure_start, pass confirm_low_volume=true only after "
+                    "explicit live on-site authorization; only boolean true adds "
+                    "--confirm-low-volume. tone_play requires confirm_low_volume=true after "
+                    "the same live authorization and volume/speaker checks."
+                ),
+            },
+        )
+
+    if method == "ping":
+        return _rpc_result(request_id, {})
+
+    if method == "tools/list":
+        return _rpc_result(request_id, {"tools": TOOLS})
+
+    if method == "tools/call":
+        params = message.get("params")
+        if not isinstance(params, dict):
+            return _rpc_error(request_id, -32602, "Invalid params: expected object")
+        name = params.get("name")
+        arguments = params.get("arguments", {})
+        if not isinstance(name, str) or name not in TOOL_INDEX:
+            return _rpc_error(request_id, -32602, f"Invalid params: unknown tool {name!r}")
+        if not isinstance(arguments, dict):
+            return _rpc_error(request_id, -32602, "Invalid params: arguments must be an object")
+        try:
+            argv = build_argv(name, arguments)
+        except ToolInputError as exc:
+            return _rpc_error(request_id, -32602, f"Invalid params: {exc}")
+        return _rpc_result(request_id, call_cli(argv))
+
+    return _rpc_error(request_id, -32601, f"Method not found: {method}")
+
+
+def _reject_json_constant(value: str) -> Any:
+    raise ValueError(f"non-standard JSON constant: {value}")
+
+
+def _decode_json(line: str) -> Any:
+    return json.loads(line, parse_constant=_reject_json_constant)
+
+
+def serve(input_stream: Any = None, output_stream: TextIO | None = None) -> None:
+    """Serve newline-delimited JSON-RPC on stdio."""
+    source = input_stream or sys.stdin.buffer
+    target = output_stream or sys.stdout
+    for raw in source:
+        if isinstance(raw, bytes):
+            try:
+                line = raw.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                response = _rpc_error(None, -32700, f"Parse error: {exc}")
+            else:
+                response = _dispatch_line(line)
+        else:
+            response = _dispatch_line(raw)
+        if response is None:
+            continue
+        payload = json.dumps(
+            response,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        target.write(payload + "\n")
+        target.flush()
+
+
+def _dispatch_line(line: str) -> dict[str, Any] | None:
+    if not line.strip():
+        return None
+    try:
+        message = _decode_json(line)
+    except (json.JSONDecodeError, ValueError) as exc:
+        return _rpc_error(None, -32700, f"Parse error: {exc}")
+    try:
+        return handle_message(message)
+    except Exception as exc:  # Keep the stdio protocol alive after unexpected failures.
+        request_id = message.get("id") if isinstance(message, dict) else None
+        if type(request_id) not in (str, int):
+            request_id = None
+        return _rpc_error(request_id, -32603, f"Internal error: {exc}")
+
+
+def main() -> None:
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8", errors="strict")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+    serve(sys.stdin.buffer, sys.stdout)
+
+
+if __name__ == "__main__":
+    main()

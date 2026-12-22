@@ -333,6 +333,27 @@ mod tests {
     }
 
     #[test]
+    fn optional_lfe_routes_bass_only_to_fourth_slot() {
+        let mut config = UpmixConfig::preset(UpmixMode::Cinema, 48_000);
+        let bass: Vec<f32> = (0..24_000)
+            .flat_map(|i| [(std::f32::consts::TAU * 60.0 * i as f32 / 48_000.0).sin() * 0.25; 2])
+            .collect();
+        let off = upmix_stereo(&bass, config).unwrap();
+        assert_eq!(channel_rms(&off, 3, config.fft_size), 0.0);
+        config.lfe_enabled = true;
+        let on = upmix_stereo(&bass, config).unwrap();
+        let rms = channel_rms(&on, 3, config.fft_size);
+        assert!(rms > 0.01);
+        let mid = upmix_stereo(&stereo_sine(48_000, 0.5, 1.0, 1.0, 1.0), config).unwrap();
+        assert!(channel_rms(&mid, 3, config.fft_size) < rms * 0.02);
+        for (i, (a, b)) in off.iter().zip(&on).enumerate() {
+            if i % OUTPUT_CHANNELS != 3 {
+                assert_eq!(a, b);
+            }
+        }
+    }
+
+    #[test]
     fn mono_center_is_anchored_without_surround_leakage_bits_ut() {
         let mut config = UpmixConfig::preset(UpmixMode::Cinema, 48_000);
         config.output_gain_db = -6.0;

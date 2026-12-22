@@ -1,9 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio_output;
+mod audition;
 mod auth;
 mod calibration;
 mod encoded_audio;
+mod hdmi_capture;
+#[cfg(target_os = "macos")]
+mod local_ipc;
+#[cfg(target_os = "macos")]
+mod control;
+#[cfg(target_os = "macos")]
+use control::ipc_dispatch;
 mod local_pairing;
 #[cfg(target_os = "macos")]
 mod macos_process_tap;
@@ -75,6 +83,9 @@ struct AppState {
     measurement_store: MeasurementStore,
     profiles: ProfileStore,
     local_pairing: Result<LocalPairingServer, String>,
+    hdmi_operation: Arc<Mutex<()>>,
+    #[cfg(target_os = "macos")]
+    tone_status: std::sync::Mutex<serde_json::Value>,
     encoded_receiver_test: EncodedReceiverTestController,
     encoded_streaming: EncodedStreamingController,
 }
@@ -229,8 +240,11 @@ fn arm_encoded_receiver_test(
     state: State<'_, Arc<AppState>>,
     output_device_id: String,
     codec: EncodedAudioCodec,
+    sweep_mode: Option<bool>,
 ) -> Result<EncodedReceiverTestArm, String> {
-    state.encoded_receiver_test.arm(output_device_id, codec)
+    state
+        .encoded_receiver_test
+        .arm_with_mode(output_device_id, codec, sweep_mode.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -240,7 +254,14 @@ async fn run_encoded_receiver_test(
     safety_confirmed: bool,
 ) -> Result<EncodedReceiverTestReport, String> {
     let state = state.inner().clone();
-    tokio::task::spawn_blocking(move || state.encoded_receiver_test.play(token, safety_confirmed))
+    let guard = state.hdmi_operation.clone().try_lock_owned().map_err(|_| "HDMI 正忙")?;
+    if !matches!(state.encoded_streaming.status().phase, EncodedStreamingPhase::Idle) {
+        return Err("请先停止上混".into());
+    }
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        state.encoded_receiver_test.play(token, safety_confirmed)
+    })
         .await
         .map_err(|error| format!("功放锁定测试任务失败: {error}"))?
 }
@@ -342,9 +363,15 @@ async fn start_encoded_streaming(
     codec: EncodedAudioCodec,
     upmix_config: dsp_core::UpmixConfig,
     safety_confirmed: bool,
+    audition_cuts: Option<audition::Cuts>,
+    capture_device_id: Option<String>,
 ) -> Result<EncodedStreamingStatus, String> {
     state.auth.require_pro().await?;
-    let (profile, correction, user_eq, runtime_name) =
+    let guard = state.hdmi_operation.clone().try_lock_owned().map_err(|_| "HDMI 正忙")?;
+    if audition_cuts.is_some() && profile_id.is_some() {
+        return Err("临时试听不能与已保存方案叠加".into());
+    }
+    let (mut profile, correction, user_eq, runtime_name) =
         if let Some(profile_id) = profile_id.as_deref() {
             let saved = state.profiles.load(profile_id)?;
             let correction = saved.correction.clone();
@@ -375,15 +402,19 @@ async fn start_encoded_streaming(
                 "纯上混".to_string(),
             )
         };
+    if let Some(cuts) = audition_cuts {
+        audition::apply(&mut profile, &cuts)?;
+    }
     *state.correction.lock().await = correction;
     *state.user_eq.lock().await = user_eq;
     *state.runtime_profile_name.lock().await = runtime_name;
     state.eq_backend.prepare_measurement().await?;
     let controller_state = state.inner().clone();
     let status = tokio::task::spawn_blocking(move || {
+        let _guard = guard;
         controller_state
             .encoded_streaming
-            .start(profile, codec, safety_confirmed)
+            .start(profile, codec, safety_confirmed, capture_device_id)
     })
     .await
     .map_err(|error| format!("启动实时码流任务失败: {error}"))??;
@@ -1937,6 +1968,19 @@ fn maximum_app_callback_stall_ms(samples: &[(u128, EqRealtimeDiagnostics)]) -> u
     maximum.max(samples.last().unwrap().0.saturating_sub(last_change_ms))
 }
 
+// Optional launch shortcut. Opens only the QR page, never starts playback.
+#[tauri::command]
+fn hdmi_pairing_output() -> Option<String> {
+    std::env::args_os()
+        .find_map(|value| {
+            value
+                .to_str()?
+                .strip_prefix("--hdmi-phone=")
+                .map(str::to_owned)
+        })
+        .filter(|name| !name.is_empty())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_process::init())
@@ -1963,10 +2007,17 @@ fn main() {
                 measurement_store: MeasurementStore::new(&app_data),
                 profiles,
                 local_pairing,
+                hdmi_operation: Arc::new(Mutex::new(())),
+                #[cfg(target_os = "macos")]
+                tone_status: std::sync::Mutex::new(serde_json::json!({"phase":"idle"})),
                 encoded_receiver_test,
                 encoded_streaming,
             });
             app.manage(state.clone());
+            #[cfg(target_os = "macos")]
+            if let Err(err) = local_ipc::start(&app_data, app.handle().clone()) {
+                eprintln!("SoundMixer local control unavailable: {err}");
+            }
             #[cfg(all(debug_assertions, target_os = "macos"))]
             run_macos_process_tap_smoke(state.clone(), app_data.join("process-tap-smoke.json"));
             #[cfg(all(debug_assertions, target_os = "macos"))]
@@ -1990,6 +2041,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_server_info,
+            hdmi_pairing_output,
+            hdmi_capture::save_hdmi_capture,
             get_platform_capabilities,
             get_output_devices,
             get_encoded_audio_capabilities,

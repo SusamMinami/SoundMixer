@@ -143,6 +143,12 @@
               >
                 继续上次测量
               </button>
+              <button
+                v-if="platformCapabilities.platform === 'macos' && selectedOutput"
+                class="btn btn-secondary"
+                :disabled="upmixSessionActive || dashboardBusy"
+                @click="router.push({ path: '/connect', query: { hdmi: selectedOutput.id } })"
+              >HDMI 5.0 手机扫频</button>
               <button class="btn btn-secondary" @click="startMeasurement">
                 新建测量
               </button>
@@ -152,8 +158,9 @@
         </div>
 
         <div class="right-column">
-          <UpmixControlPanel
+          <UpmixControlPanel ref="upmixPanel"
             :selected-output="selectedOutput"
+            :outputs="outputs"
             :profiles="profiles"
             :preferred-profile-id="selectedProfileId"
             :pro-enabled="isPro"
@@ -171,7 +178,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useLocalControl } from '../services/localControl'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import UpmixControlPanel from '../components/UpmixControlPanel.vue'
 import {
@@ -265,8 +273,11 @@ async function refreshDashboard() {
     outputs.value = nextOutputs
     profiles.value = nextProfiles
     const active = nextProfiles.find((profile) => profile.active)
+    // Refocusing the window after a CLI request must not switch an explicitly
+    // selected HDMI output back to the last saved stereo profile.
     const preferredOutput = (
-      active?.output_device_id
+      nextOutputs.find(output => output.id === selectedOutputId.value)?.id
+      || active?.output_device_id
       || config.outputDeviceId
       || nextOutputs.find((output) => output.is_default)?.id
       || nextOutputs[0]?.id
@@ -408,6 +419,18 @@ onMounted(() => {
   void refreshDashboard()
 })
 onUnmounted(() => window.removeEventListener('focus', refreshDashboard))
+
+const upmixPanel = ref<InstanceType<typeof UpmixControlPanel> | null>(null)
+useLocalControl({
+  'upmix.prepare': async ({ device, preset, cuts, source }) => {
+    if (dashboardBusy.value || profileBusy.value || upmixSessionActive.value || !outputs.value.some(o => o.id === device))
+      throw new Error('首页忙碌或输出不可用')
+    selectedOutputId.value = device
+    await nextTick()
+    if (!upmixPanel.value || selectedOutputId.value !== device) throw new Error('上混面板未就绪')
+    return upmixPanel.value.prepareAudition(device, preset, JSON.parse(cuts), source)
+  },
+})
 </script>
 
 <style scoped>

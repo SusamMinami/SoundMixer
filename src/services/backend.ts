@@ -312,6 +312,7 @@ export interface EncodedReceiverTestArm {
 }
 
 export interface EncodedReceiverTestReport {
+  sweep_50: boolean
   test_id: string
   codec: EncodedAudioCodec
   codec_name: string
@@ -364,6 +365,7 @@ export interface RealtimeEncoderDiagnostics {
 }
 
 export interface EncodedStreamingStatus {
+  silence_bypass?: boolean
   phase: EncodedStreamingPhase
   session_id: string | null
   codec: EncodedAudioCodec | null
@@ -785,8 +787,10 @@ export function runEncodedAudioSelfTest(
 export function armEncodedReceiverTest(
   outputDeviceId: string,
   codec: EncodedAudioCodec,
+  sweepMode = false,
 ): Promise<EncodedReceiverTestArm> {
   return requireTauri<EncodedReceiverTestArm>('arm_encoded_receiver_test', {
+    sweepMode,
     outputDeviceId,
     codec,
   })
@@ -830,12 +834,16 @@ export function startPcmUpmix(
   })
 }
 
+export type AuditionCuts = Record<string, { trim_db?: number; peaks?: { hz: number; db: number; q: number }[] }>
+
 export function startEncodedStreaming(
   profileId: string | null,
   outputDeviceId: string,
   codec: EncodedAudioCodec,
   upmixConfig: UpmixConfig,
   safetyConfirmed: boolean,
+  auditionCuts: AuditionCuts | null = null,
+  captureDeviceId: string | null = null,
 ): Promise<EncodedStreamingStatus> {
   return requireTauri<EncodedStreamingStatus>('start_encoded_streaming', {
     profileId,
@@ -843,6 +851,8 @@ export function startEncodedStreaming(
     codec,
     upmixConfig,
     safetyConfirmed,
+    auditionCuts,
+    captureDeviceId,
   })
 }
 

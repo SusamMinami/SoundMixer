@@ -1,0 +1,221 @@
+<template>
+  <WizardLayout :title="'HDMI 5.0 · ' + point.label" :current-step="2" :total-steps="2"
+    :can-proceed="!!path || ready" :next-text="path ? '完成并断开手机' : busy ? '测量中…' : '录音并开始扫频'"
+    @back="back" @next="path ? router.push('/') : start()">
+    <div class="sweep">
+      <h2>{{ device }} · AC-3</h2>
+      <div class="positions" role="group" aria-label="相对主听音位的测量位置">
+        <button v-for="(item, i) in positions" :key="item.id" type="button" :aria-pressed="index === i"
+          :disabled="busy || !supported || !connected" @click="selectPoint(i)">
+          {{ completed.includes(item.id) ? '✓ ' : '' }}{{ item.label }}
+        </button>
+      </div>
+      <p>{{ placement }} 保持网页在前台。每点约 32 秒，单独保存，不会自动播放下一点。</p>
+      <p>静音 2 秒 → 左前 → 右前 → 中置 → 左环绕 → 右环绕。每路 5 秒，间隔 1 秒，低音炮静音。</p>
+      <AudioWaveform title="手机麦克风" compact />
+      <label v-if="!path">
+        <input v-model="confirmed" type="checkbox" :disabled="busy || !connected || !supported">
+        已调低音量，转码器设为 5.1，前置音箱已选转码器输入。切换格式可能出现爆音，异常时立即静音。
+      </label>
+      <strong role="status">{{ phase }}</strong>
+      <button v-if="path && nextPoint && connected" class="btn btn-secondary" @click="selectPoint(index + 1)">
+        保持配对，准备{{ nextPoint.label }}
+      </button>
+      <code v-if="path">{{ path }}</code>
+      <p v-if="error" class="error" role="alert">{{ error }}</p>
+    </div>
+  </WizardLayout>
+</template>
+
+<script setup lang="ts">
+import { useLocalControl } from '../services/localControl'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import { invoke } from '@tauri-apps/api/core'
+import AudioWaveform from '../components/AudioWaveform.vue'
+import WizardLayout from '../components/WizardLayout.vue'
+import { armEncodedReceiverTest, getEncodedAudioCapabilities, runEncodedAudioSelfTest, runEncodedReceiverTest } from '../services/backend'
+import { measurementPeer } from '../services/webrtc'
+
+const router = useRouter()
+const route = useRoute()
+const device = String(route.query.hdmi || '')
+const connected = ref(false)
+const confirmed = ref(false)
+const supported = ref(false)
+const busy = ref(false)
+const path = ref('')
+const positions = [
+  { id: 'center', label: '主听音位' },
+  { id: 'front', label: '前方 20 cm' },
+  { id: 'back', label: '后方 20 cm' },
+  { id: 'left', label: '左侧 20 cm' },
+  { id: 'right', label: '右侧 20 cm' },
+]
+const index = ref(Math.max(0, positions.findIndex(p => p.id === route.query.position)))
+const completed = ref<string[]>([])
+const point = computed(() => positions[index.value])
+const nextPoint = computed(() => positions[index.value + 1])
+const placement = computed(() => index.value === 0 ? '手机固定在主听音位，麦克风与耳朵同高。' :
+  '以原始耳位为中心，面向电视，手机放在' + point.value.label + '，高度和朝向不变。')
+function selectPoint(i: number) {
+  if (busy.value || !connected.value || !supported.value || !positions[i]) return
+  index.value = i
+  confirmed.value = false
+  path.value = ''
+  error.value = ''
+  phase.value = '等待音量确认'
+}
+const phase = ref('正在检查 HDMI 和 AC-3 编码器')
+const error = ref('')
+const prepared = computed(() => connected.value && supported.value && !busy.value && !path.value)
+const ready = computed(() => prepared.value && confirmed.value)
+const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
+const back = () => router.push(path.value ? '/' : { path: '/connect', query: { hdmi: device } })
+const disposeStatus = measurementPeer.onStatus(status => {
+  connected.value = status.connected && status.microphoneReady
+  if (!connected.value) {
+    confirmed.value = false
+    error.value = '手机麦克风已断开，请返回上一步重新配对。'
+  }
+})
+const disposeAction = measurementPeer.onRemoteAction(action => {
+  if (action === 'primary' && ready.value) void start()
+  if (action === 'next' && path.value && nextPoint.value) selectPoint(index.value + 1)
+})
+watch([phase, ready, busy, error, point, path], () => {
+  measurementPeer.publishWorkflow({
+    stage: 'measurement', eyebrow: 'HDMI 5.0 · ' + point.value.label, title: phase.value,
+    instruction: error.value || (path.value ? '录音已保存。可继续下一点或在电脑上结束。' : placement.value + (busy.value || ready.value ? ' 保持安静。' : ' 检查前置输入和转码器 5.1 模式，在电脑上确认音量。')),
+    busy: busy.value, levelMode: 'inactive',
+    actions: ready.value ? [{ id: 'primary', label: '开始录音和扫频', enabled: true }] :
+      path.value && nextPoint.value ? [{ id: 'next', label: '准备' + nextPoint.value.label, enabled: true }] : [],
+  })
+}, { immediate: true })
+
+onMounted(async () => {
+  try {
+    if (!device || !(await getEncodedAudioCapabilities(device)).supports_ac3_transport) {
+      throw new Error('请返回首页选择支持 AC-3 的 HDMI 输出。')
+    }
+    await runEncodedAudioSelfTest('ac3')
+    supported.value = true
+    phase.value = '等待音量确认'
+  } catch (e) {
+    phase.value = '输出未就绪'
+    error.value = String(e)
+  }
+})
+
+async function start(once = false) {
+  if (!prepared.value || (!once && !confirmed.value)) return
+  busy.value = true
+  error.value = ''
+  const id = Date.now()
+  let recording = false
+  let rate = 0
+  let count = 0
+  let sequence: number | undefined
+  let invalid = false
+  let peak = 0
+  const chunks: Float32Array[] = []
+  const unsubscribe = measurementPeer.onAudio(frame => {
+    if (!recording || invalid) return
+    rate ||= frame.sampleRate
+    if (frame.sampleRate !== rate || rate < 32000 || rate > 96000 ||
+        (sequence !== undefined && frame.sequence !== ((sequence + 1) >>> 0)) ||
+        count + frame.samples.length > rate * 65) {
+      invalid = true
+      return
+    }
+    sequence = frame.sequence
+    for (const sample of frame.samples) peak = Math.max(peak, Math.abs(sample))
+    count += frame.samples.length
+    chunks.push(frame.samples)
+  })
+  try {
+    phase.value = '等待手机音频'
+    const arm = await armEncodedReceiverTest(device, 'ac3', true)
+    if (!connected.value) throw new Error('手机已断开')
+    measurementPeer.send({ type: 'start-measurement', captureId: id })
+    recording = true
+    for (let i = 0; i < 40 && (!rate || count < rate * 0.6); i++) await wait(100)
+    if (invalid || !connected.value || !rate || count < rate * 0.6 || !(peak > 0)) {
+      throw new Error('手机音频未就绪，未播放扫频。请检查麦克风权限与网络。')
+    }
+    phase.value = '正在录音和扫频，请保持安静'
+    const report = await runEncodedReceiverTest(arm.token, true)
+    await wait(600)
+    await measurementPeer.stopMeasurement(id, 8000)
+    recording = false
+    if (!report.sweep_50 || !report.format_restored || !report.hog_released ||
+        invalid || count < rate * 32 || report.bytes_written !== report.carrier_bytes) {
+      throw new Error('播放或录音不完整，请检查连接后重试。')
+    }
+    phase.value = '正在保存手机原始录音'
+    const samples = new Float32Array(count)
+    let offset = 0
+    for (const chunk of chunks) {
+      samples.set(chunk, offset)
+      offset += chunk.length
+    }
+    // Apple Silicon and Intel both store Float32 little-endian. Keep IPC compact
+    // and use multiples of three bytes so only the final chunk has padding.
+    const bytes = new Uint8Array(samples.buffer)
+    const parts: string[] = []
+    for (let i = 0; i < bytes.length; i += 12288) {
+      parts.push(btoa(String.fromCharCode(...bytes.subarray(i, i + 12288))))
+    }
+    path.value = await invoke<string>('save_hdmi_capture', { sampleRate: rate, pcm: parts.join(''), point: point.value.id })
+    if (!completed.value.includes(point.value.id)) completed.value.push(point.value.id)
+    phase.value = '已保存 ' + (count / rate).toFixed(1) + ' 秒 · ' + rate + ' Hz'
+    if (peak >= 0.99) error.value = '录音峰值接近满幅，分析前请先检查削波。'
+  } catch (e) {
+    phase.value = '本次测量未完成'
+    error.value = String(e)
+  } finally {
+    unsubscribe()
+    if (recording) await measurementPeer.stopMeasurement(id).catch(() => {})
+    confirmed.value = false
+    busy.value = false
+  }
+}
+
+onBeforeRouteLeave(() => !busy.value)
+onUnmounted(() => {
+  disposeStatus()
+  disposeAction()
+  measurementPeer.close()
+})
+
+useLocalControl({
+  'measure.status': () => ({
+    position: point.value.id, connected: connected.value, supported: supported.value,
+    busy: busy.value, ready: ready.value, phase: phase.value, path: path.value, error: error.value,
+  }),
+  'measure.prepare': ({ position }) => {
+    const i = positions.findIndex(p => p.id === position)
+    if (i < 0 || !connected.value || busy.value || !supported.value) throw new Error('当前无法准备测量，请检查连接和输出状态')
+    selectPoint(i)
+    return { position, prepared: true, requires_confirmation: true }
+  },
+  'measure.start': ({ position, confirm_low_volume }) => {
+    const once = confirm_low_volume === true
+    if (position !== point.value.id || !prepared.value || (!once && !confirmed.value)) throw new Error('请先准备相同位置，在电脑上确认音量并检查手机连接')
+    void start(once)
+    return { position, started: true }
+  },
+})
+</script>
+
+<style scoped>
+.sweep { max-width: 650px; margin: 0 auto; display: grid; gap: 14px; line-height: 1.55; font-size: 14px; }
+.positions { display: flex; flex-wrap: wrap; gap: 6px; }
+.positions button { padding: 6px 10px; border: 1px solid #cdd6df; border-radius: 8px; color: #264060; background: white; }
+.positions [aria-pressed=true] { background: #185ba8; color: white; }
+.sweep h2, .sweep p { margin: 0; }
+.sweep label { padding: 12px; background: #fff5df; border-radius: 10px; }
+.sweep strong { color: #294f77; }
+.sweep code { overflow-wrap: anywhere; user-select: text; }
+.error { color: #9b3225; }
+</style>

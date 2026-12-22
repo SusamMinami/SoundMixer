@@ -56,6 +56,7 @@ interface MobileWorkflowCommand extends MobileWorkflowState {
 }
 
 export interface AudioFrame {
+  sequence?: number
   samples: Float32Array
   sampleRate: number
 }
@@ -172,7 +173,7 @@ export class DesktopMeasurementPeer {
         const sampleCount = view.getUint32(12, true)
         const payload = event.data.slice(16)
         const samples = new Float32Array(payload, 0, Math.min(sampleCount, payload.byteLength / 4))
-        this.audioListeners.forEach((listener) => listener({ samples, sampleRate }))
+        this.audioListeners.forEach((listener) => listener({ samples, sampleRate, sequence: view.getUint32(4, true) }))
       }
     }
     this.connection.onconnectionstatechange = () => this.emitStatus()

@@ -93,6 +93,7 @@ pub(crate) struct EncodedCaptureDiagnostics {
     pub dropped_callbacks: u64,
     pub queued_frames: u64,
     pub dropped_frames: u64,
+    pub silence_bypass: bool,
 }
 
 unsafe impl Send for MacProcessTapEngine {}
@@ -414,6 +415,10 @@ impl MacEncodedCaptureEngine {
             dropped_callbacks: self.processor.dropped_callbacks.load(Ordering::Relaxed),
             queued_frames: self.processor.queued_frames.load(Ordering::Relaxed),
             dropped_frames: self.processor.dropped_frames.load(Ordering::Relaxed),
+            silence_bypass: self
+                .processor
+                .silence_bypass
+                .load(Ordering::Relaxed),
         }
     }
 
@@ -659,6 +664,9 @@ struct EncodedCaptureProcessor {
     pcm_writer: RealtimePcmQueueWriter,
     expanded_input: Vec<f32>,
     processed_output: Vec<f32>,
+    silent_frames: usize,
+    silence_drain_frames: usize,
+    silence_bypass: AtomicBool,
     queued_callbacks: AtomicU64,
     dropped_callbacks: AtomicU64,
     queued_frames: AtomicU64,
@@ -686,16 +694,53 @@ impl EncodedCaptureProcessor {
         if sample_rate != 48_000 {
             return Err("AC-3/DTS encoded capture 当前固定为 48 kHz".to_string());
         }
+        let silence_drain_frames =
+            Self::calculate_silence_drain_frames(profile, sample_rate);
         Ok(Self {
             dsp: RealtimeProcessor::new(profile, sample_rate, RENDERED_UPMIX_CHANNELS)?,
             pcm_writer,
             expanded_input: vec![0.0; MAXIMUM_REALTIME_FRAMES * RENDERED_UPMIX_CHANNELS],
             processed_output: vec![0.0; MAXIMUM_REALTIME_FRAMES * RENDERED_UPMIX_CHANNELS],
+            silent_frames: 0,
+            silence_drain_frames,
+            silence_bypass: AtomicBool::new(false),
             queued_callbacks: AtomicU64::new(0),
             dropped_callbacks: AtomicU64::new(0),
             queued_frames: AtomicU64::new(0),
             dropped_frames: AtomicU64::new(0),
         })
+    }
+
+    fn calculate_silence_drain_frames(profile: &EqProfile, sample_rate: u32) -> usize {
+        let minimum_drain_frames = sample_rate as usize * 2;
+        let maximum_fir_length = profile
+            .fir_channels
+            .iter()
+            .filter(|fir| !fir.taps.is_empty())
+            .map(|fir| resample_fir_taps(fir, sample_rate).len())
+            .max()
+            .unwrap_or(0);
+        let extra_fir_drain_frames = if maximum_fir_length == 0 {
+            0
+        } else {
+            let maximum_delay_frames = profile
+                .delay_channels_ms
+                .iter()
+                .copied()
+                .filter(|delay| delay.is_finite())
+                .map(|delay| (delay.max(0.0) * sample_rate as f32 / 1000.0).round() as usize)
+                .max()
+                .unwrap_or(0);
+            let upmix_drain_frames = profile
+                .upmix_config
+                .map(|config| config.fft_size.saturating_mul(2))
+                .unwrap_or(0);
+            maximum_fir_length
+                .saturating_add(FIR_BLOCK_SIZE)
+                .saturating_add(maximum_delay_frames)
+                .saturating_add(upmix_drain_frames)
+        };
+        minimum_drain_frames.saturating_add(extra_fir_drain_frames)
     }
 
     #[allow(clippy::manual_is_multiple_of)] // Keep the Rust 1.80 MSRV.
@@ -712,24 +757,42 @@ impl EncodedCaptureProcessor {
             return;
         }
         let sample_count = frames * RENDERED_UPMIX_CHANNELS;
-        let expanded = &mut self.expanded_input[..sample_count];
-        for (stereo, surround) in input
-            .chunks_exact(input_channels)
-            .zip(expanded.chunks_exact_mut(RENDERED_UPMIX_CHANNELS))
-        {
-            surround.copy_from_slice(&[
-                finite_or_zero(stereo[0]),
-                finite_or_zero(stereo[1]),
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-            ]);
+        let input_is_silent = input.iter().all(|sample| *sample == 0.0);
+        let silence_bypass = if input_is_silent {
+            self.silent_frames = self.silent_frames.saturating_add(frames);
+            self.silent_frames >= self.silence_drain_frames
+        } else {
+            self.silent_frames = 0;
+            false
+        };
+        self.silence_bypass
+            .store(silence_bypass, Ordering::Relaxed);
+
+        if silence_bypass {
+            self.processed_output[..sample_count].fill(0.0);
+        } else {
+            let expanded = &mut self.expanded_input[..sample_count];
+            for (stereo, surround) in input
+                .chunks_exact(input_channels)
+                .zip(expanded.chunks_exact_mut(RENDERED_UPMIX_CHANNELS))
+            {
+                surround.copy_from_slice(&[
+                    finite_or_zero(stereo[0]),
+                    finite_or_zero(stereo[1]),
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                ]);
+            }
+            let processed = &mut self.processed_output[..sample_count];
+            self.dsp
+                .process_interleaved(expanded, processed, RENDERED_UPMIX_CHANNELS);
         }
-        let processed = &mut self.processed_output[..sample_count];
-        self.dsp
-            .process_interleaved(expanded, processed, RENDERED_UPMIX_CHANNELS);
-        match self.pcm_writer.push_interleaved_f32(processed) {
+        match self
+            .pcm_writer
+            .push_interleaved_f32(&self.processed_output[..sample_count])
+        {
             PcmQueueWrite::Queued { frames } => {
                 self.queued_callbacks.fetch_add(1, Ordering::Relaxed);
                 self.queued_frames
@@ -1440,6 +1503,135 @@ mod tests {
         assert_eq!(report.audio_bytes, carrier.len());
         assert_eq!(report.pause_bytes, 0);
         validate_iec61937_burst(codec, &carrier).unwrap();
+        worker.stop();
+    }
+
+    #[test]
+    fn encoded_capture_silence_drain_covers_minimum_and_fir_tail_bits_ut() {
+        let mut profile = upmix_profile(ENCODED_CHANNELS, 256);
+        assert_eq!(
+            EncodedCaptureProcessor::calculate_silence_drain_frames(&profile, 48_000),
+            96_000
+        );
+
+        let fir = MixedPhaseFir {
+            taps: vec![0.0; 60_000],
+            sample_rate: 24_000,
+            pre_delay_ms: 0.0,
+            frequencies_hz: Vec::new(),
+            magnitude_correction_db: Vec::new(),
+            group_delay_correction_ms: Vec::new(),
+        };
+        profile.fir_channels = vec![fir; ENCODED_CHANNELS];
+        let drain_frames =
+            EncodedCaptureProcessor::calculate_silence_drain_frames(&profile, 48_000);
+        assert!(drain_frames >= 96_000 + 120_000 + FIR_BLOCK_SIZE);
+        assert!(drain_frames >= 96_000);
+    }
+
+    #[test]
+    fn encoded_capture_silence_bypass_skips_dsp_and_recovers_immediately_bits_ut() {
+        let codec = EncodedAudioCodec::Ac3;
+        let callback_frames = 512;
+        let pcm_capacity_frames = codec.frame_samples() * 8;
+        let config = RealtimeEncoderConfig {
+            pcm_capacity_frames,
+            burst_capacity: 256,
+            idle_poll_micros: 100,
+        };
+        let (writer, _reader, worker) =
+            spawn_realtime_encoder(Box::new(TestAc3Encoder), config).unwrap();
+        let mut processor =
+            EncodedCaptureProcessor::new(&upmix_profile(ENCODED_CHANNELS, 256), 48_000, writer)
+                .unwrap();
+        assert!(!processor.silence_bypass.load(Ordering::Relaxed));
+        assert_eq!(processor.silent_frames, 0);
+        assert!(processor.processed_output.iter().all(|sample| *sample == 0.0));
+
+        let stereo_silence = vec![0.0_f32; callback_frames * 2];
+        let callbacks_before_drain = processor.silence_drain_frames / callback_frames;
+        for _ in 0..callbacks_before_drain {
+            processor.process_stereo_interleaved(&stereo_silence, 2);
+            assert!(!processor.silence_bypass.load(Ordering::Relaxed));
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline {
+            let diagnostics = worker.diagnostics();
+            let occupied = diagnostics
+                .pcm_frames_queued
+                .saturating_sub(diagnostics.pcm_frames_consumed);
+            if occupied <= (pcm_capacity_frames - callback_frames) as u64 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        let sample_count = callback_frames * RENDERED_UPMIX_CHANNELS;
+        processor.processed_output[..sample_count].fill(0.75);
+        processor
+            .dsp
+            .upmix
+            .as_mut()
+            .unwrap()
+            .multichannel_hold_frames = 777;
+        let queued_before = processor.queued_frames.load(Ordering::Relaxed);
+        processor.process_stereo_interleaved(&stereo_silence, 2);
+
+        assert!(processor.silence_bypass.load(Ordering::Relaxed));
+        assert_eq!(
+            processor
+                .dsp
+                .upmix
+                .as_ref()
+                .unwrap()
+                .multichannel_hold_frames,
+            777
+        );
+        assert!(processor.processed_output[..sample_count]
+            .iter()
+            .all(|sample| *sample == 0.0));
+        assert_eq!(
+            processor.queued_frames.load(Ordering::Relaxed),
+            queued_before + callback_frames as u64
+        );
+
+        processor
+            .dsp
+            .upmix
+            .as_mut()
+            .unwrap()
+            .multichannel_hold_frames = 0;
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline {
+            let diagnostics = worker.diagnostics();
+            let occupied = diagnostics
+                .pcm_frames_queued
+                .saturating_sub(diagnostics.pcm_frames_consumed);
+            if occupied <= (pcm_capacity_frames - callback_frames) as u64 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        let stereo_sound = vec![0.1_f32; callback_frames * 2];
+        processor.process_stereo_interleaved(&stereo_sound, 2);
+        assert!(!processor.silence_bypass.load(Ordering::Relaxed));
+        assert_eq!(processor.silent_frames, 0);
+        assert_eq!(
+            processor
+                .dsp
+                .non_silent_callback_count
+                .load(Ordering::Relaxed),
+            1
+        );
+        assert!(processor.processed_output[..sample_count]
+            .iter()
+            .any(|sample| sample.abs() > 1e-6));
+
+        processor.process_stereo_interleaved(&stereo_silence, 2);
+        assert!(!processor.silence_bypass.load(Ordering::Relaxed));
+        assert_eq!(processor.silent_frames, callback_frames);
         worker.stop();
     }
 

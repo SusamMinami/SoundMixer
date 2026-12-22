@@ -235,6 +235,7 @@
     let connection
     let channel
     let audioContext
+    let microphoneStream
     let worklet
     let sequence = 0
     let recording = false
@@ -412,7 +413,10 @@
           setStatus('已连接，等待账户状态', 'connected')
           permissionButton.disabled = true
         }
-        channel.onclose = () => setStatus('连接已断开', 'error')
+        channel.onclose = () => {
+          releaseMicrophone()
+          setStatus('连接已断开，请重新扫码', 'error')
+        }
         channel.onmessage = handleCommand
       }
       await connection.setRemoteDescription(record.offer)
@@ -424,6 +428,18 @@
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ answer: connection.localDescription }),
       })
+    }
+
+    function releaseMicrophone() {
+      monitoring = recording = false
+      microphoneStream?.getTracks().forEach(track => track.stop())
+      microphoneStream = null
+      if (worklet) worklet.port.onmessage = null
+      worklet?.disconnect()
+      worklet = null
+      if (audioContext) void audioContext.close().catch(() => {})
+      audioContext = null
+      setCaptureState('unavailable')
     }
 
     async function enableMicrophone() {
@@ -440,6 +456,11 @@
             autoGainControl: false,
           },
         })
+        microphoneStream = stream
+        if (channel?.readyState !== 'open') {
+          releaseMicrophone()
+          return
+        }
         audioContext = new AudioContext({ sampleRate: 48000 })
         await audioContext.resume()
         const workletCode = `
@@ -513,6 +534,7 @@
         setCaptureState('ready')
         updateLevelAdvice(smoothedDb, -90)
       } catch (error) {
+        releaseMicrophone()
         fail(`无法使用麦克风：${error.message}`)
       }
     }
