@@ -10,7 +10,11 @@ neural-hf = ["dep:ort"]
 
 [dependencies]
 num-complex = "0.4"
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "copy-dylibs", "api-31", "directml"], optional = true }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "copy-dylibs", "api-31"], optional = true }
 rustfft = "6.2"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+
+# DirectML binaries are available on Windows only.
+[target.'cfg(target_os = "windows")'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["directml"], optional = true }
