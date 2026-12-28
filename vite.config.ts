@@ -5,7 +5,7 @@ export default defineConfig(async () => ({
   plugins: [vue()],
   clearScreen: false,
   build: {
-    // Three.js is isolated behind lazy-loaded measurement routes.
+    // Three.js loads asynchronously with the shared speaker workspace.
     chunkSizeWarningLimit: 600,
   },
   server: {

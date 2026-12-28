@@ -11,7 +11,7 @@
         </button>
       </div>
       <p>{{ placement }} 保持网页在前台。每点约 32 秒，单独保存，不会自动播放下一点。</p>
-      <p>静音 2 秒 → 左前 → 右前 → 中置 → 左环绕 → 右环绕。每路 5 秒，间隔 1 秒，低音炮静音。</p>
+      <p>静音 2 秒 → 左前 → 右前 → 中置 → 左环绕 → 右环绕。每路 5 秒，间隔 1 秒，LFE 保持静音。</p>
       <AudioWaveform title="手机麦克风" compact />
       <label v-if="!path">
         <input v-model="confirmed" type="checkbox" :disabled="busy || !connected || !supported">
@@ -34,8 +34,10 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { invoke } from '@tauri-apps/api/core'
 import AudioWaveform from '../components/AudioWaveform.vue'
 import WizardLayout from '../components/WizardLayout.vue'
+import type { SpeakerChannelId } from '../models/speakerLayouts'
 import { armEncodedReceiverTest, getEncodedAudioCapabilities, runEncodedAudioSelfTest, runEncodedReceiverTest } from '../services/backend'
 import { measurementPeer } from '../services/webrtc'
+import { useSpeakerScene } from '../stores/speakerScene'
 
 const router = useRouter()
 const route = useRoute()
@@ -45,6 +47,7 @@ const confirmed = ref(false)
 const supported = ref(false)
 const busy = ref(false)
 const path = ref('')
+const offsets: [number, number, number][] = [[0,0,0], [0,20,0], [0,-20,0], [-20,0,0], [20,0,0]]
 const positions = [
   { id: 'center', label: '主听音位' },
   { id: 'front', label: '前方 20 cm' },
@@ -70,7 +73,46 @@ const phase = ref('正在检查 HDMI 和 AC-3 编码器')
 const error = ref('')
 const prepared = computed(() => connected.value && supported.value && !busy.value && !path.value)
 const ready = computed(() => prepared.value && confirmed.value)
+const activeSweepChannel = ref<SpeakerChannelId | null>(null)
+let sweepStartedAt = 0
+let sweepTimer: number | null = null
+// Mirrors build_five_speaker_sweep: 2 s lead, then 5 s sweeps at 6 s spacing.
+const sweepRouteDurationMs = 5000
+const sweepSchedule: Array<{ startMs: number; channel: SpeakerChannelId }> = [
+  { startMs: 2000, channel: 'front-left' },
+  { startMs: 8000, channel: 'front-right' },
+  { startMs: 14000, channel: 'center' },
+  { startMs: 20000, channel: 'surround-left' },
+  { startMs: 26000, channel: 'surround-right' },
+]
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
+function updateSweepChannel() {
+  const elapsed = performance.now() - sweepStartedAt
+  activeSweepChannel.value = sweepSchedule.find(
+    item => elapsed >= item.startMs && elapsed < item.startMs + sweepRouteDurationMs,
+  )?.channel ?? null
+}
+function startSweepScene() {
+  stopSweepScene()
+  sweepStartedAt = performance.now()
+  updateSweepChannel()
+  sweepTimer = window.setInterval(updateSweepChannel, 100)
+}
+function stopSweepScene() {
+  if (sweepTimer !== null) {
+    window.clearInterval(sweepTimer)
+    sweepTimer = null
+  }
+  activeSweepChannel.value = null
+}
+useSpeakerScene(() => ({
+  layout: '5.0',
+  measurementMarkers: positions.map((item, i) => ({
+    ...item, index: i + 1, offsetCm: offsets[i],
+    status: index.value === i ? 'current' as const : completed.value.includes(item.id) ? 'complete' as const : 'pending' as const,
+  })),
+  activeChannels: activeSweepChannel.value ? [activeSweepChannel.value] : [],
+}))
 const back = () => router.push(path.value ? '/' : { path: '/connect', query: { hdmi: device } })
 const disposeStatus = measurementPeer.onStatus(status => {
   connected.value = status.connected && status.microphoneReady
@@ -144,7 +186,9 @@ async function start(once = false) {
       throw new Error('手机音频未就绪，未播放扫频。请检查麦克风权限与网络。')
     }
     phase.value = '正在录音和扫频，请保持安静'
+    startSweepScene()
     const report = await runEncodedReceiverTest(arm.token, true)
+    stopSweepScene()
     await wait(600)
     await measurementPeer.stopMeasurement(id, 8000)
     recording = false
@@ -174,6 +218,7 @@ async function start(once = false) {
     phase.value = '本次测量未完成'
     error.value = String(e)
   } finally {
+    stopSweepScene()
     unsubscribe()
     if (recording) await measurementPeer.stopMeasurement(id).catch(() => {})
     confirmed.value = false
@@ -183,6 +228,7 @@ async function start(once = false) {
 
 onBeforeRouteLeave(() => !busy.value)
 onUnmounted(() => {
+  stopSweepScene()
   disposeStatus()
   disposeAction()
   measurementPeer.close()

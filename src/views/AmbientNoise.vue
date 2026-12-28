@@ -363,7 +363,7 @@ p { margin: 0; color: #6e6e73; line-height: 1.5; }
 .override { grid-column: 1 / -1; display: flex; align-items: flex-start; gap: 9px; color: #6e6e73; font-size: 12px; cursor: pointer; }
 .waiting-note, .error { grid-column: 1 / -1; font-size: 12px; }
 .error { color: #b42318; }
-@media (max-width: 640px) {
+@container (max-width: 640px) {
   .profile-card { grid-template-columns: 1fr; }
   .metrics { grid-template-columns: 1fr; }
 }

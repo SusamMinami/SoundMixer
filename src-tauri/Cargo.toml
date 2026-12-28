@@ -59,3 +59,7 @@ opt-level = 2
 
 [profile.dev.package.tuning-expert]
 opt-level = 1
+
+# Remove nonessential symbol tables from shipped binaries without changing DSP optimization.
+[profile.release]
+strip = "symbols"

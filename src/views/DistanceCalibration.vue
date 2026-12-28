@@ -302,7 +302,7 @@ p { margin: 0; color: #6e6e73; line-height: 1.5; }
 .result-list span strong { margin-bottom: 2px; color: #1d1d1f; font-size: 13px; }
 .btn { margin-top: 16px; }
 .error { margin-top: 12px; color: #b42318; font-size: 12px; }
-@media (max-width: 640px) {
+@container (max-width: 640px) {
   .method-grid { grid-template-columns: 1fr; }
   .result-list article { grid-template-columns: 1fr 1fr; }
   .result-list article div { grid-column: 1 / -1; }

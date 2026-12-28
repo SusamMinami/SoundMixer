@@ -1,30 +1,9 @@
 <template>
   <section class="upmix-console" :class="{ running: isRunning, faulted: isFaulted }">
-    <div class="console-heading">
-      <div class="title-group">
-        <div class="feature-icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24">
-            <path d="M4 8v8M8 5v14M12 10v4M16 6v12M20 8v8" />
-          </svg>
-        </div>
-        <div>
-          <span class="eyebrow">STEREO UPMIX</span>
-          <h2>立体声上混</h2>
-        </div>
-      </div>
-      <span class="phase-pill" :class="phaseTone">
-        <i aria-hidden="true"></i>{{ phaseLabel }}
-      </span>
-    </div>
-
-    <p class="console-intro">
-      无需先测量即可开启上混；选择已有方案时，再叠加房间校正、距离和用户 EQ。
-    </p>
-
     <div class="signal-route" aria-label="立体声经过实时上混后输出到环绕声场">
       <div><span>输入</span><strong>2.0</strong></div>
       <span class="route-line" :class="{ active: isRunning }" aria-hidden="true"><i></i><i></i><i></i></span>
-      <div class="route-core"><span>Rust DSP</span><strong>{{ selectedModeName }}</strong></div>
+      <div class="route-core"><span>上混引擎</span><strong>{{ selectedModeName }}</strong></div>
       <span class="route-line" :class="{ active: isRunning }" aria-hidden="true"><i></i><i></i><i></i></span>
       <div>
         <span>输出</span>
@@ -35,7 +14,7 @@
     <div class="configuration-grid">
       <label>
         <span>房间校正叠加（可选）</span>
-        <select v-model="profileId" :disabled="busy || isRunning">
+        <select v-model="profileId" @change="requestPreview" :disabled="busy || isRunning">
           <option value="">纯上混 · 不叠加校正</option>
           <option v-for="profile in eligibleProfiles" :key="profile.id" :value="profile.id">
             {{ profile.name }} · {{ profile.channel_count === 4 ? '4.0' : '5.1' }}
@@ -56,7 +35,7 @@
         :key="preset.id"
         type="button"
         :class="{ active: mode === preset.id }"
-        @click="mode = preset.id"
+        @click="mode = preset.id; requestPreview()"
       >
         <strong>{{ preset.name }}</strong><span>{{ preset.short }}</span>
       </button>
@@ -78,9 +57,9 @@
           <option v-for="o in sourceOptions" :key="o.id" :value="o.id">{{ o.name }}</option>
         </select>
       </label>
-      <p v-if="captureSource" class="console-intro">请将播放应用或 Mac 的声音输出设为「{{ captureSource }}」。停止上混后请恢复原来的输出。</p>
+      <p v-if="captureSource" class="console-intro">请将播放应用或 Mac 的输出设为「{{ captureSource }}」，停止上混后恢复原输出。</p>
       <p v-else-if="transportReady && selectedOutput && !selectedOutput.is_default && !isRunning" class="console-intro">
-        请将播放应用或 Mac 的声音输出设为「{{ selectedOutput.name }}」。上混只接收发往此设备的声音。
+        请将播放应用或 Mac 的输出设为「{{ selectedOutput.name }}」，上混只处理发往此设备的声音。
       </p>
       <div class="codec-picker" role="group" aria-label="源码编码格式">
         <button
@@ -143,7 +122,7 @@
       >
         调整详细参数
       </button>
-      <span v-else class="uncorrected-label">校正为可选增强</span>
+      <span v-else class="uncorrected-label">校正可选</span>
       <button
         type="button"
         class="power-button"
@@ -159,12 +138,13 @@
     </div>
 
     <p v-if="transport === 'encoded'" class="prototype-note">
-      当前源码路径使用本机 FFmpeg 编码器；商业分发仍需替换为获得授权的编码器。
+      源码路径使用本机 FFmpeg 编码器；商业分发需替换为已授权编码器。
     </p>
   </section>
 </template>
 
 <script setup lang="ts">
+import { runningLayout } from '../models/playbackLayout'
 import { useLocalControl } from '../services/localControl'
 import type { AuditionCuts } from '../services/backend'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -202,6 +182,7 @@ const emit = defineEmits<{
   'edit-profile': [profileId: string]
   'status-change': [label: string]
   'active-change': [active: boolean]
+  'preview-layout': [layout: '4.0' | '5.1']
 }>()
 const router = useRouter()
 
@@ -264,6 +245,12 @@ const outputLayout = computed(() => {
   if (props.selectedOutput?.channels === 4) return 4
   return 6
 })
+const targetLayout = computed(() => outputLayout.value === 4 ? '4.0' : '5.1')
+function requestPreview() {
+  emit('preview-layout', targetLayout.value)
+}
+const playingLayout = computed(() => runningLayout(props.selectedOutput, encodedStatus.value, eqStatus.value))
+
 const transport = computed<'pcm' | 'encoded' | 'unavailable'>(() => {
   const output = props.selectedOutput
   const profile = selectedControlProfile.value
@@ -354,7 +341,6 @@ const phaseLabel = computed(() => {
   if (probing.value) return '正在检查'
   return startBlockingReason.value ? '等待配置' : '准备就绪'
 })
-const phaseTone = computed(() => isFaulted.value ? 'danger' : isRunning.value ? 'active' : startBlockingReason.value ? 'waiting' : 'ready')
 const visibleError = computed(() => (
   localError.value
   || (transport.value === 'encoded' ? encodedStatus.value?.last_error : '')
@@ -453,12 +439,17 @@ async function probeEncodedPath() {
     if (generation === probeGeneration) probing.value = false
   }
 }
+let runtimeRequest = 0
 async function refreshRuntime() {
+  const request = runtimeRequest
+  const outputId = props.selectedOutput?.id
   try {
     const [stream, status] = await Promise.all([
       getEncodedStreamingStatus(),
       props.selectedOutput ? getEqStatus(props.selectedOutput.id) : Promise.resolve(null),
     ])
+    if (request !== runtimeRequest || outputId !== props.selectedOutput?.id) return
+    runtimeRequest++
     encodedStatus.value = stream
     eqStatus.value = status
   } catch (error) {
@@ -468,6 +459,8 @@ async function refreshRuntime() {
 async function start(once = false) {
   const output = props.selectedOutput
   if (!output || blockingReason(once || safetyConfirmed.value)) return
+  runtimeRequest++
+  requestPreview()
   busy.value = true
   emit('active-change', true)
   localError.value = ''
@@ -494,6 +487,7 @@ async function start(once = false) {
   }
 }
 async function stop() {
+  runtimeRequest++
   busy.value = true
   localError.value = ''
   try {
@@ -530,7 +524,11 @@ watch(selectedControlProfile, (profile) => {
   safetyConfirmed.value = false
 }, { immediate: true })
 watch([profileId, () => props.selectedOutput?.id], () => { audition.value = null })
-watch(() => props.selectedOutput?.id, () => { captureSource.value = '' })
+watch(() => props.selectedOutput?.id, () => {
+  captureSource.value = ''
+  eqStatus.value = null
+  void refreshRuntime()
+}, { flush: 'sync' })
 watch([codec, mode, lfeEnabled, audition, captureSource], () => { safetyConfirmed.value = false })
 watch(() => props.selectedOutput?.id, () => {
   safetyConfirmed.value = false
@@ -542,7 +540,7 @@ watch(isRunning, (active) => emit('active-change', active), { immediate: true })
 
 onMounted(() => {
   void refreshRuntime()
-  pollTimer = window.setInterval(() => void refreshRuntime(), 750)
+  pollTimer = window.setInterval(() => { if (!busy.value) void refreshRuntime() }, 750)
 })
 onUnmounted(() => {
   if (pollTimer !== null) window.clearInterval(pollTimer)
@@ -560,12 +558,13 @@ async function prepareAudition(device: string, preset: string, cuts: AuditionCut
   if (transport.value !== 'encoded' || props.selectedOutput?.id !== device) throw new Error('需要 HDMI 码流输出')
   codec.value = 'ac3'
   mode.value = selected
+  requestPreview()
   lfeEnabled.value = false
   captureSource.value = source
   audition.value = Object.keys(cuts).length ? cuts : null
   return { device, source: source || device, preset, cuts, requires_confirmation: true, lfe: false, started: false }
 }
-defineExpose({ prepareAudition })
+defineExpose({ prepareAudition, playingLayout, targetLayout, transport, transportReady, lfeEnabled })
 
 useLocalControl({
   panel: () => ({
@@ -590,256 +589,528 @@ useLocalControl({
 
 <style scoped>
 .upmix-console {
+  --ink: #10263e;
+  --ink-soft: #29445f;
+  --muted: #5f748a;
+  --accent: #0067b8;
+  --accent-strong: #005895;
+  --accent-pressed: #004a7d;
+  --accent-soft: #e8f2fb;
+  --line: #d7e2ed;
+  --line-strong: #b7c9da;
+  --danger: #a12b22;
   min-width: 0;
-  padding: 19px;
-  overflow: hidden;
-  border: 1px solid #c8c4ea;
-  border-radius: 15px;
-  background:
-    radial-gradient(circle at 90% 0, rgba(111, 91, 211, .13), transparent 42%),
-    linear-gradient(145deg, rgba(247, 246, 255, .99), rgba(255, 255, 255, .98));
-  box-shadow: 0 12px 30px rgba(63, 51, 123, .08);
-  color: #29304d;
-  transition: border-color .2s ease, box-shadow .2s ease;
+  padding: 0;
+  overflow: visible;
+  color: var(--ink);
+  font-family: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
 }
-.upmix-console.running {
-  border-color: #8878d4;
-  box-shadow: 0 16px 38px rgba(76, 61, 150, .14);
-}
-.upmix-console.faulted { border-color: #e5a7a1; }
 .console-heading, .title-group, .console-actions, .priming-progress > div:first-child {
   display: flex;
   align-items: center;
 }
-.console-heading { justify-content: space-between; gap: 14px; }
-.title-group { gap: 12px; }
+.console-heading { justify-content: space-between; gap: 12px; }
+.title-group { gap: 10px; min-width: 0; }
 .feature-icon {
   display: grid;
-  width: 46px;
-  height: 46px;
+  flex: none;
+  width: 36px;
+  height: 36px;
   place-items: center;
-  border-radius: 14px;
-  background: #e8e5fb;
-  color: #6355a5;
-  box-shadow: inset 0 0 0 1px rgba(99, 85, 165, .09);
+  border-radius: 0;
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 .feature-icon svg {
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.8;
   stroke-linecap: round;
 }
-.eyebrow { color: #6355a5; font-size: 9px; font-weight: 750; letter-spacing: .8px; }
-h2 { margin: 4px 0 0; color: #282443; font-size: 18px; }
-.phase-pill {
-  display: inline-flex;
-  min-height: 27px;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 9px;
-  border: 1px solid #ddd9ec;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, .75);
-  color: #726d88;
+.upmix-console .eyebrow {
+  color: var(--accent);
   font-size: 9px;
   font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0;
+}
+.upmix-console h2 {
+  margin: 2px 0 0;
+  color: var(--ink);
+  font-family: "Segoe UI Variable Display", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0;
+}
+.phase-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 7px;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  background: #fff;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
   white-space: nowrap;
 }
 .phase-pill i {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
+  display: block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 0;
   background: currentColor;
-  box-shadow: 0 0 0 3px rgba(114, 109, 136, .1);
 }
-.phase-pill.ready { color: #326d48; }
-.phase-pill.active { color: #4c3ca1; }
+.phase-pill.ready {
+  border-color: #c3d8eb;
+  background: #f1f7fc;
+  color: var(--accent-strong);
+}
+.phase-pill.active {
+  border-color: #a9cce9;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
 .phase-pill.active i { animation: status-pulse 1.8s ease-in-out infinite; }
-.phase-pill.danger { color: #a13d35; }
-.console-intro { margin: 12px 0 0; color: #64677a; font-size: 10px; line-height: 1.5; }
+.phase-pill.danger {
+  border-color: #e7c1bd;
+  background: #fdf3f1;
+  color: var(--danger);
+}
+.console-intro {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
 .signal-route {
   display: grid;
-  grid-template-columns: 42px 1fr 74px 1fr 42px;
+  grid-template-columns: 40px minmax(24px, 1fr) 88px minmax(24px, 1fr) 40px;
   align-items: center;
-  gap: 7px;
-  margin-top: 14px;
-  padding: 11px 12px;
-  border: 1px solid rgba(115, 102, 177, .14);
-  border-radius: 11px;
-  background: rgba(238, 235, 252, .55);
+  gap: 6px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  background: #eff5fa;
   text-align: center;
 }
 .signal-route div span, .signal-route div strong { display: block; }
-.signal-route div span { color: #89839f; font-size: 7px; text-transform: uppercase; }
-.signal-route div strong { margin-top: 2px; color: #3d365e; font-size: 12px; }
-.route-core { padding: 5px 2px; border-radius: 7px; background: #fff; }
-.route-line { display: flex; align-items: center; justify-content: space-around; }
-.route-line::before { position: absolute; height: 1px; background: #c8c1e4; content: ""; }
-.route-line i { z-index: 1; width: 3px; height: 3px; border-radius: 50%; background: #aca3d5; }
-.route-line.active i { animation: signal-travel 1.2s ease-in-out infinite; background: #6e5bc8; }
+.signal-route div span {
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+.signal-route div strong {
+  margin-top: 2px;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.signal-route .route-core {
+  min-width: 0;
+  padding: 6px 4px;
+  border: 1px solid #cbdbe9;
+  border-radius: 0;
+  background: #fff;
+}
+.signal-route .route-core strong { color: var(--accent); }
+.route-line {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  height: 1px;
+}
+.route-line::before {
+  position: absolute;
+  inset: 0;
+  height: 1px;
+  background: #b9cadb;
+  content: "";
+}
+.route-line i {
+  position: relative;
+  z-index: 1;
+  display: block;
+  width: 4px;
+  height: 4px;
+  border-radius: 0;
+  background: #9db1c4;
+}
+.route-line.active i {
+  background: var(--accent);
+  animation: signal-travel 1.2s ease-in-out infinite;
+}
 .route-line.active i:nth-child(2) { animation-delay: .15s; }
 .route-line.active i:nth-child(3) { animation-delay: .3s; }
 .configuration-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(150px, .85fr);
+  grid-template-columns: minmax(0, 1fr) minmax(120px, .85fr);
   gap: 10px;
-  margin-top: 13px;
+  margin-top: 10px;
 }
+.configuration-grid label { min-width: 0; }
 .configuration-grid label > span, .transport-field > span {
   display: block;
   margin-bottom: 5px;
-  color: #655f7c;
-  font-size: 9px;
-  font-weight: 650;
+  color: var(--ink-soft);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
 }
-.configuration-grid select {
+.upmix-console select {
   width: 100%;
-  min-height: 37px;
-  border-color: #cec9e2;
-  background: rgba(255, 255, 255, .88);
-  color: #35304f;
-  font-size: 10px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 5px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  background-color: #fff;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  transition: border-color .16s ease, background-color .16s ease;
+}
+.upmix-console select:hover:not(:disabled) {
+  border-color: #8fa9c1;
+  background-color: #fbfdff;
+}
+.upmix-console select:focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.upmix-console select:disabled {
+  background-color: #eef3f8;
+  color: #6b7f93;
+  cursor: not-allowed;
+  opacity: 1;
 }
 .transport-field {
   min-width: 0;
-  padding: 0 4px;
+  padding: 0 2px;
 }
 .transport-field strong, .transport-field small { display: block; }
-.transport-field strong { overflow: hidden; color: #3e385d; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
-.transport-field small { margin-top: 4px; color: #888398; font-size: 8px; line-height: 1.35; }
+.transport-field strong {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.transport-field small {
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 9.5px;
+  line-height: 1.4;
+}
 .preset-picker {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
-  margin: 12px 0 0;
+  min-width: 0;
+  margin: 10px 0 0;
   padding: 0;
   border: 0;
 }
 .preset-picker legend {
+  grid-column: 1 / -1;
   width: 100%;
-  margin-bottom: 5px;
-  color: #655f7c;
-  font-size: 9px;
-  font-weight: 650;
+  margin-bottom: 6px;
+  padding: 0;
+  color: var(--ink-soft);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.3;
 }
 .preset-picker button, .codec-picker button {
   min-width: 0;
-  padding: 8px;
-  border: 1px solid #d8d4e8;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, .82);
-  color: #56516b;
+  padding: 8px 9px;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  background: #fff;
+  color: var(--ink-soft);
+  font-family: inherit;
   text-align: left;
   transition: border-color .18s ease, background-color .18s ease, color .18s ease;
 }
 .preset-picker button:hover:not(:disabled), .codec-picker button:hover:not(:disabled) {
-  border-color: #aaa0d5;
-  background: #fff;
+  border-color: #8fb1d0;
+  background: #f4f9fd;
+  color: var(--ink);
 }
 .preset-picker button.active, .codec-picker button.active {
-  border-color: #7766c5;
-  background: #eeeafd;
-  color: #46398d;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  box-shadow: inset 0 -2px 0 var(--accent);
 }
 .preset-picker strong, .preset-picker span, .codec-picker strong, .codec-picker span { display: block; }
-.preset-picker strong, .codec-picker strong { font-size: 9px; }
-.preset-picker span, .codec-picker span { margin-top: 2px; opacity: .75; font-size: 7px; }
-.encoded-options { margin-top: 11px; padding-top: 11px; border-top: 1px solid #e3dfef; }
-.codec-picker { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.preset-picker strong, .codec-picker strong {
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.preset-picker span, .codec-picker span {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 9.5px;
+  line-height: 1.35;
+}
+.preset-picker button.active span, .codec-picker button.active span { color: #2f5f8c; }
+.preset-picker:disabled { opacity: .55; }
+.preset-picker:disabled button { cursor: not-allowed; }
+.codec-picker button:disabled { cursor: not-allowed; opacity: .55; }
+.encoded-options {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.encoded-options label.console-intro { display: block; }
+.encoded-options > .console-intro:first-child { margin-top: 0; }
+.encoded-options .console-intro select {
+  display: block;
+  margin-top: 5px;
+}
+.encoded-options .console-intro button {
+  padding: 0 0 0 6px;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.encoded-options .console-intro button:hover:not(:disabled) { color: var(--accent-strong); }
+.encoded-options .console-intro button:disabled { cursor: not-allowed; opacity: .45; }
+.codec-picker {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
 .safety-confirmation {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  margin-top: 9px;
-  padding: 8px 9px;
-  border-radius: 8px;
-  background: #fff8e9;
-  color: #745a25;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 0;
+  background: #fff8ec;
+  color: #6b4d1e;
 }
-.bass-option { background: #f3f1fa; color: #463874; }
-.safety-confirmation input { margin: 1px 0 0; accent-color: #6b59bd; }
+.bass-option {
+  border-left: 2px solid #9fb9d2;
+  background: #eff5fa;
+  color: var(--ink-soft);
+}
+.safety-confirmation input {
+  flex: none;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
 .safety-confirmation span, .safety-confirmation strong, .safety-confirmation small { display: block; }
-.safety-confirmation strong { font-size: 9px; }
-.safety-confirmation small { margin-top: 2px; font-size: 7px; line-height: 1.4; }
-.readiness-list { display: grid; gap: 5px; margin-top: 11px; }
-.readiness-list span { display: flex; align-items: center; gap: 6px; color: #8a8495; font-size: 8px; }
-.readiness-list i { width: 6px; height: 6px; border-radius: 50%; background: #c6c1cf; }
-.readiness-list span.ready { color: #3d7250; }
-.readiness-list span.ready i { background: #3f9b61; box-shadow: 0 0 0 3px rgba(63, 155, 97, .1); }
-.priming-progress { margin-top: 12px; padding: 10px; border-radius: 9px; background: #f0edfc; }
-.priming-progress > div:first-child { justify-content: space-between; color: #584b98; font-size: 8px; }
-.progress-track { height: 4px; margin-top: 7px; overflow: hidden; border-radius: 4px; background: #dad4f0; }
-.progress-track i { display: block; height: 100%; border-radius: inherit; background: #6e5bc8; transition: width .2s ease; }
-.live-diagnostics {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 1px;
-  margin-top: 12px;
-  overflow: hidden;
-  border: 1px solid #dcd7ee;
-  border-radius: 9px;
-  background: #dcd7ee;
+.safety-confirmation span { min-width: 0; }
+.safety-confirmation strong {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
 }
-.live-diagnostics span { padding: 8px; background: rgba(255, 255, 255, .86); }
-.live-diagnostics small, .live-diagnostics strong { display: block; }
-.live-diagnostics small { color: #89839a; font-size: 7px; }
-.live-diagnostics strong { margin-top: 2px; color: #4a416d; font-size: 9px; }
-.console-error {
-  margin: 10px 0 0;
-  padding: 8px 9px;
-  border-radius: 8px;
-  background: #fff0ee;
-  color: #a13d35;
-  font-size: 8px;
+.safety-confirmation small {
+  margin-top: 2px;
+  color: inherit;
+  font-size: 9.5px;
+  line-height: 1.45;
+  opacity: .86;
+}
+.bass-option small { color: var(--muted); opacity: 1; }
+.readiness-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  margin-top: 10px;
+}
+.readiness-list span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 10px;
   line-height: 1.45;
 }
-.console-actions { justify-content: space-between; gap: 8px; margin-top: 13px; }
+.readiness-list i {
+  display: block;
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 0;
+  background: #a8b8c8;
+}
+.readiness-list span.ready { color: var(--ink-soft); }
+.readiness-list span.ready i { background: var(--accent); }
+.priming-progress {
+  margin-top: 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  background: #eff5fa;
+}
+.priming-progress > div:first-child {
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ink-soft);
+  font-size: 10px;
+  font-weight: 500;
+}
+.priming-progress strong { color: var(--ink); font-weight: 600; }
+.progress-track {
+  height: 4px;
+  margin-top: 7px;
+  overflow: hidden;
+  border-radius: 0;
+  background: #d5e2ee;
+}
+.progress-track i {
+  display: block;
+  height: 100%;
+  border-radius: 0;
+  background: var(--accent);
+  transition: width .2s ease;
+}
+.live-diagnostics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  margin-top: 10px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 0;
+  background: var(--line);
+}
+.live-diagnostics span {
+  min-width: 0;
+  padding: 8px 10px;
+  background: #f8fbfe;
+}
+.live-diagnostics small, .live-diagnostics strong { display: block; }
+.live-diagnostics small {
+  color: var(--muted);
+  font-size: 9.5px;
+  line-height: 1.3;
+}
+.live-diagnostics strong {
+  margin-top: 2px;
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.console-error {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border-left: 3px solid #c0392b;
+  border-radius: 0;
+  background: #fdf2f0;
+  color: var(--danger);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+.console-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: #f8fbfe;
+  padding-block: 8px;
+  border-top: 1px solid #c5d2e0;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+}
 .details-button {
-  padding: 7px 0;
+  padding: 6px 2px;
   border: 0;
+  border-radius: 0;
   background: transparent;
-  color: #645b8f;
-  font-size: 9px;
-  font-weight: 650;
+  color: var(--accent);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.details-button:hover:not(:disabled) {
+  color: var(--accent-strong);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .details-button:disabled { cursor: not-allowed; opacity: .45; }
-.uncorrected-label { color: #817b94; font-size: 9px; }
+.uncorrected-label { color: var(--muted); font-size: 10.5px; line-height: 1.4; }
 .power-button {
   display: inline-flex;
-  min-width: 128px;
+  min-width: 132px;
   min-height: 38px;
   align-items: center;
   justify-content: center;
   gap: 7px;
-  padding: 8px 13px;
+  padding: 8px 14px;
   border: 0;
-  border-radius: 10px;
-  background: #6552b5;
-  box-shadow: 0 8px 18px rgba(89, 70, 171, .2);
+  border-radius: 0;
+  background: var(--accent);
   color: #fff;
-  font-size: 10px;
-  font-weight: 700;
-  transition: background-color .18s ease, box-shadow .18s ease;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  transition: background-color .16s ease;
 }
-.power-button:hover:not(:disabled) { background: #5643a7; box-shadow: 0 10px 22px rgba(89, 70, 171, .26); }
-.power-button.stop { background: #38334e; box-shadow: none; }
-.power-button:disabled { cursor: not-allowed; opacity: .48; }
-.power-button svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
-.prototype-note { margin: 9px 0 0; color: #918c9d; font-size: 7px; line-height: 1.4; }
+.power-button:hover:not(:disabled) { background: var(--accent-strong); }
+.power-button:active:not(:disabled) { background: var(--accent-pressed); }
+.power-button.stop { background: var(--ink-soft); }
+.power-button.stop:hover:not(:disabled) { background: var(--ink); }
+.power-button:disabled { cursor: not-allowed; opacity: .46; }
+.power-button svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+.prototype-note {
+  margin: 8px 0 0;
+  color: #71859a;
+  font-size: 9.5px;
+  line-height: 1.45;
+}
 @keyframes status-pulse {
-  50% { box-shadow: 0 0 0 5px rgba(76, 60, 161, .12); }
+  50% { opacity: .35; transform: scale(.78); }
 }
 @keyframes signal-travel {
   0%, 100% { opacity: .35; transform: scale(.8); }
-  50% { opacity: 1; transform: scale(1.25); }
+  50% { opacity: 1; transform: scale(1.2); }
 }
 @media (max-width: 640px) {
   .configuration-grid { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .upmix-console, .preset-picker button, .codec-picker button, .power-button, .progress-track i { transition: none; }
+  .upmix-console, .preset-picker button, .codec-picker button, .power-button, .progress-track i, .console-intro button { transition: none; }
   .phase-pill.active i, .route-line.active i { animation: none; }
 }
 </style>

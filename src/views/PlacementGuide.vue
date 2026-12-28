@@ -19,13 +19,6 @@
         </div>
         <p>{{ statusMessage }}</p>
 
-        <SpeakerLayout3D
-          class="placement-model"
-          :layout="layoutId"
-          :active-channels="activeChannels"
-          show-angles
-          compact
-        />
 
         <AudioWaveform
           v-if="testing"
@@ -75,7 +68,7 @@
 
       <section class="manual-card">
         <span class="eyebrow">测试边界</span>
-        <h3>自动测试后仍需保留的三项目视检查</h3>
+        <h3>自动测试后仍需三项目视检查</h3>
         <div class="manual-grid">
           <div v-for="(check, index) in manualChecks" :key="check.title">
             <span>{{ index + 1 }}</span>
@@ -92,7 +85,8 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AudioWaveform from '../components/AudioWaveform.vue'
-import SpeakerLayout3D from '../components/SpeakerLayout3D.vue'
+import { compareResponses, pairHints } from '../models/placementAdvice'
+import { useSpeakerScene } from '../stores/speakerScene'
 import WizardLayout from '../components/WizardLayout.vue'
 import {
   activeChannelsForSweep,
@@ -152,16 +146,16 @@ let disposeRemoteAction: (() => void) | null = null
 const manualChecks = computed(() => [
   {
     title: '高音单元接近耳朵高度',
-    detail: '单点手机录音不能可靠判断垂直角度，请确认左右高度一致。',
+    detail: '单点录音无法判断垂直角度，请确认左右高度一致。',
   },
   {
     title: '音箱前方没有遮挡',
-    detail: '显示器、桌面物品或家具会造成自动测试看到的左右频响差。',
+    detail: '显示器、桌面物品或家具会造成左右频响差。',
   },
   {
     title: usesSubwooferSetup(config.deviceType) ? '暂不调节低音炮' : '保持音响设置不变',
     detail: usesSubwooferSetup(config.deviceType)
-      ? '低音炮分频、相位和音量会在距离测试之后单独测量并验证。'
+      ? '低音炮分频、相位和音量将在距离测试后单独验证。'
       : '摆位检查与正式测量期间不要调整音量或音调旋钮。',
   },
 ])
@@ -189,10 +183,10 @@ const statusLabel = computed(() => ({
 }[testStatus.value]))
 
 const statusMessage = computed(() => ({
-  idle: '将分别播放左右扫频，比较主听音位的中频电平和频响形状。测试期间请保持手机不动。',
+  idle: '将分别播放左右扫频，比较主听音位的中频电平与频响形状。测试期间保持手机不动。',
   running: '测试约需 13 秒。请保持房间安静，不要移动手机。',
-  passed: '自动检查没有发现明显左右不平衡。下一步先完成距离补偿，再进入后续测量。',
-  warning: '根据下面建议调整音箱后重新测试。该判断不替代卷尺和目视检查。',
+  passed: '未发现明显左右不平衡。',
+  warning: '按下方建议调整后重测；该判断不替代卷尺和目视检查。',
   failed: '检查实时波形、手机连接和输出设备后重新测试。',
 }[testStatus.value]))
 
@@ -271,25 +265,9 @@ function compareChannels(
   left: MeasurementResult,
   right: MeasurementResult,
 ): PlacementResult {
-  const indices = left.frequencies_hz
-    .map((frequency, index) => ({ frequency, index }))
-    .filter(({ frequency, index }) => (
-      frequency >= 200
-      && frequency <= 4000
-      && Number.isFinite(left.magnitude_db[index])
-      && Number.isFinite(right.magnitude_db[index])
-    ))
-    .map(({ index }) => index)
-  if (indices.length < 8) throw new Error('左右声道有效频率点不足')
-
-  const leftMean = average(indices.map((index) => left.magnitude_db[index]))
-  const rightMean = average(indices.map((index) => right.magnitude_db[index]))
-  const levelDifferenceDb = leftMean - rightMean
-  const shapeDifferenceDb = Math.sqrt(average(indices.map((index) => {
-    const leftNormalized = left.magnitude_db[index] - leftMean
-    const rightNormalized = right.magnitude_db[index] - rightMean
-    return (leftNormalized - rightNormalized) ** 2
-  })))
+  const comparison = compareResponses(left, right)
+  if (!comparison) throw new Error('左右声道有效频率点不足')
+  const { levelDifferenceDb, shapeDifferenceDb } = comparison
   const messages: string[] = []
   const softwareTrimDb: [number, number] = [0, 0]
 
@@ -324,7 +302,6 @@ function compareChannels(
   }
 }
 
-const average = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length
 const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
 const formatSignedDb = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(1)} dB`
 const formatSoftwareTrim = ([left, right]: [number, number]) => (
@@ -406,6 +383,12 @@ onUnmounted(() => {
     void measurementPeer.stopMeasurement(activeCaptureId).catch(() => {})
   }
 })
+useSpeakerScene(() => ({
+  layout: layoutId.value,
+  activeChannels: activeChannels.value,
+  showAngles: true,
+  placementHints: pairHints('front-left', 'front-right', placementResult.value),
+}))
 </script>
 
 <style scoped>
@@ -423,7 +406,6 @@ p { margin: 0; color: #6e6e73; line-height: 1.5; }
 .passed .status-pill { background: #e3f6e8; color: #187a31; }
 .warning .status-pill, .failed .status-pill { background: #fff1d6; color: #8a4b08; }
 .live-waveform { margin-top: 16px; }
-.placement-model { margin-top: 16px; }
 .test-progress { display: flex; align-items: center; gap: 10px; margin: 16px 0; color: #0066cc; font-size: 13px; }
 .progress-line { width: 34px; height: 3px; border-radius: 3px; background: #0066cc; }
 .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 17px 0; }
@@ -441,7 +423,7 @@ p { margin: 0; color: #6e6e73; line-height: 1.5; }
 .manual-grid span { display: grid; place-items: center; width: 24px; height: 24px; margin-bottom: 9px; border-radius: 50%; background: #e1e1e6; color: #515154; font-size: 11px; font-weight: 700; }
 .manual-grid strong { display: block; margin-bottom: 5px; color: #1d1d1f; font-size: 12px; }
 .manual-grid p { font-size: 11px; }
-@media (max-width: 660px) {
+@container (max-width: 660px) {
   .metrics, .manual-grid { grid-template-columns: 1fr; }
 }
 </style>

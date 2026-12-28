@@ -1,9 +1,16 @@
 <template>
-  <div class="complete-page">
+  <div ref="details" class="complete-page">
     <section class="result-card">
+      <nav class="detail-links" aria-label="方案详情">
+        <button type="button" :disabled="verificationBusy" @click="back">{{ loadedProfileId ? '返回首页' : '返回微调' }}</button>
+        <button v-if="isPro && calibrationResult" type="button" @click="jumpTo('.graphic-eq')">均衡器</button>
+        <button v-if="calibrationResult" type="button" @click="jumpTo('.chart-section')">频率响应与衰减</button>
+        <button v-if="hasMultichannelLayout" type="button" @click="jumpTo('.upmix-settings')">上混</button>
+        <button v-if="isPro && calibrationResult" type="button" @click="jumpTo('.profile-save')">保存方案</button>
+      </nav>
       <div class="header-row">
         <div>
-          <span class="eyebrow">{{ isPro ? '校正已生成' : '结果预览' }}</span>
+          <span class="eyebrow">{{ loadedProfileName || (isPro ? '校正已生成' : '结果预览') }}</span>
           <h1>{{ isPro ? applied ? '系统校正已启用' : '检查并应用校正' : '免费版测量已完成' }}</h1>
           <p>{{ isPro ? eqStatus?.message || '正在检查系统音频后端' : '升级专业版后可保存并应用当前校正。' }}</p>
         </div>
@@ -15,8 +22,8 @@
       <section v-if="measurementSummary" class="result-overview">
         <div>
           <span class="eyebrow">校正前概览 · {{ measurementSummary.pointCount }} 个位置</span>
-          <strong>测量是方向，不是听感结论</strong>
-          <p>{{ measurementHypothesis }} 真实改善仍以校正后复测和 A/B 试听为准。</p>
+          <strong>本次测量</strong>
+          <p>{{ measurementHypothesis }} 改善效果以复测和 A/B 试听为准。</p>
         </div>
         <div class="overview-grid">
           <span><strong>{{ formatSignedDb(measurementSummary.lowDb) }}</strong>20–200 Hz</span>
@@ -68,9 +75,8 @@
 
       <section v-if="calibrationResult" class="content-section chart-section">
         <div class="content-heading">
-          <span class="eyebrow">RESPONSE + TIME DOMAIN</span>
           <h2>频率响应与时间衰减</h2>
-          <p>向下滚动即可查看完整结果；真实复测完成后可直接切换实测曲线。</p>
+          <p>复测完成后可切换实测曲线。</p>
         </div>
         <AcousticResultChart
           class="analysis-chart"
@@ -83,9 +89,9 @@
       <section v-if="hasMultichannelLayout" class="content-section upmix-settings">
         <div class="section-header">
           <div>
-            <span class="eyebrow">2.0 → {{ config.deviceType }} Rust 上混</span>
-            <h2>普通立体声的环绕播放策略</h2>
-            <p>频域中心/环境分解，保留 ITU 立体声回落关系；Windows APO 与 macOS Process Tap 共用同一 Rust DSP。</p>
+            <span class="eyebrow">2.0 → {{ config.deviceType }} 上混</span>
+            <h2>立体声环绕上混</h2>
+            <p>频域分解中心与环境声，原生多声道内容自动旁路。</p>
           </div>
           <label v-if="platformCapabilities.supports_system_upmix" class="switch-row">
             <input v-model="config.upmixEnabled" type="checkbox">
@@ -110,17 +116,17 @@
             </button>
           </div>
           <section class="upmix-design">
-            <strong>预设设计与距离处理</strong>
+            <strong>预设与距离处理</strong>
             <div>
-              <p><strong>音乐：</strong>优先保持原始左右声像，环绕只承载低相关环境信息。</p>
+              <p><strong>音乐：</strong>保持左右声像，环绕承载低相关环境信息。</p>
               <p><strong>电影：</strong>{{ config.deviceType === '5.1' ? '提高同相对白的中置锚定' : '保留前方虚拟中心并适度增强包围感' }}。</p>
-              <p><strong>氛围：</strong>提高环境分离与后方能量，适合非固定听音位，不追求强甜点位。</p>
+              <p><strong>氛围：</strong>增强环境分离与后方能量，弱化甜点位。</p>
               <p>
-                2048 点频域窗口在所有声道使用一致缓冲，不是音箱距离补偿。
+                2048 点窗口不补偿音箱距离。
                 {{
                   calibrationResult?.distance_compensation
-                    ? '当前方案已使用连续锚点拟合校正手机与电脑的时钟偏移，并写入逐声道距离延迟。'
-                    : '本次没有距离补偿结果，所有声道保持相同的算法延迟。'
+                    ? '已校正时钟偏移并写入逐声道距离延迟。'
+                    : '本次无距离补偿，各声道延迟一致。'
                 }}
               </p>
             </div>
@@ -145,7 +151,7 @@
           </div>
           <div class="upmix-validation">
             <button class="btn btn-secondary" :disabled="previewingUpmix" @click="validateUpmix">
-              {{ previewingUpmix ? '正在运行 Rust DSP…' : '运行算法自检' }}
+              {{ previewingUpmix ? '正在自检…' : '运行算法自检' }}
             </button>
             <button
               v-if="isPro"
@@ -163,14 +169,10 @@
           <p class="engineering-note">
             {{
               platformCapabilities.platform === 'macos'
-                ? config.deviceType === '4.0'
-                  ? 'macOS 使用 Process Tap + AUHAL 四声道实时链：中央信息等功率回落左右前置，低相关环境信息进入左右后环绕；检测到原生后环绕内容时自动旁路。'
-                  : 'macOS 使用 Process Tap + AUHAL 六声道实时链：C / LFE / 环绕为空时上混 L/R，检测到原生多声道内容时自动旁路。'
-                : config.deviceType === '4.0'
-                  ? 'Windows 使用 4 入 4 出 VST2：中央信息保留在左右前置的虚拟中心，低相关环境信息进入左右后环绕；检测到原生后环绕内容时自动旁路。'
-                  : 'Windows 使用 6 入 6 出 VST2：后四声道为空时上混 L/R，检测到原生 C / LFE / 环绕内容时自动旁路。'
+                ? 'macOS 使用 Process Tap + AUHAL 多声道实时链。'
+                : 'Windows 使用 VST2 多声道实时链。'
             }}
-            当前仍需在真实 HDMI / USB 多声道端点验收听感与切换。
+            检测到原生多声道内容时自动旁路；仍需在真实 HDMI / USB 端点验收。
           </p>
         </template>
       </section>
@@ -213,7 +215,6 @@
         class="content-section verification-section"
       >
         <div class="content-heading">
-          <span class="eyebrow">REAL VERIFICATION</span>
           <h2>校正后真实复测</h2>
         </div>
         <VerificationPanel
@@ -591,16 +592,23 @@ onMounted(async () => {
   }
 })
 
+const details = ref<HTMLElement | null>(null)
+function jumpTo(selector: string) {
+  details.value?.querySelector(selector)?.scrollIntoView({ block: 'start' })
+}
 const back = () => router.push(loadedProfileId.value ? '/' : '/curve')
 const formatSignedDb = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(1)} dB`
 </script>
 
 <style scoped>
-.complete-page { width: 100%; height: 100%; padding: 30px; display: grid; place-items: start center; overflow-y: auto; }
-.result-card { width: min(980px, 100%); padding: 30px; border: 1px solid #e5e5e7; border-radius: 20px; background: #fff; }
+.complete-page { width: 100%; height: 100%; padding: 30px; display: grid; grid-template-columns: minmax(0, 1fr); place-items: stretch center; overflow: hidden; }
+.result-card { min-height: 0; min-width: 0; overflow-y: auto; width: min(980px, 100%); padding: 0 18px 18px; scroll-padding-top: 60px; border: 1px solid #e5e5e7; border-radius: 20px; background: #fff; }
+.detail-links { position: sticky; top: 0; z-index: 5; background: white; display: flex; gap: 10px; padding: 12px 0; border-bottom: 1px solid #dce7ec; margin-bottom: 14px; }
+.detail-links button { padding: 6px 10px; border: 0; border-radius: 8px; color: #135a76; background: #eaf3f7; font-size: 13px; }
+.detail-links button:first-child { margin-right: auto; }
 .header-row { display: flex; justify-content: space-between; gap: 20px; align-items: flex-start; margin-bottom: 20px; }
 .eyebrow { color: #0066cc; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .7px; }
-h1 { margin: 8px 0; color: #1d1d1f; font-size: 30px; letter-spacing: -.5px; }
+h1 { margin: 8px 0; color: #1d1d1f; font-size: 22px; letter-spacing: -.5px; }
 p { color: #6e6e73; }
 .state-pill { padding: 8px 13px; border-radius: 999px; background: #f2f2f7; color: #6e6e73; font-size: 13px; white-space: nowrap; }
 .state-pill.on { background: #dff7e5; color: #187a31; }
@@ -664,7 +672,7 @@ p { color: #6e6e73; }
 .actions { display: flex; justify-content: space-between; gap: 10px; margin-top: 24px; }
 .platform-limit { align-self: center; max-width: 360px; color: #6e6e73; font-size: 11px; text-align: right; }
 .error { margin-top: 14px; color: #b42318; text-align: right; }
-@media (max-width: 720px) {
+@media (max-width: 950px) {
   .result-overview, .upmix-modes, .upmix-controls, .profile-save { grid-template-columns: 1fr; }
   .save-row { grid-template-columns: 1fr; }
   .overview-grid { grid-template-columns: repeat(2, 1fr); }

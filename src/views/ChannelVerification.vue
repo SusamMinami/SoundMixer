@@ -17,7 +17,7 @@
             {{
               allVerified
                 ? '后续扫频将使用这个顺序逐声道播放。'
-                : '播放三段短音后，只在声音确实来自模型高亮音箱时确认。'
+                : '逐声道播放短音，仅在声音来自高亮音箱时确认。'
             }}
           </p>
           <div class="progress">
@@ -75,13 +75,6 @@
           <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
         </div>
 
-        <SpeakerLayout3D
-          class="channel-model"
-          :layout="layoutId"
-          :active-channels="activeChannels"
-          show-angles
-          compact
-        />
       </section>
     </div>
   </WizardLayout>
@@ -90,7 +83,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import SpeakerLayout3D from '../components/SpeakerLayout3D.vue'
+import { useSpeakerScene } from '../stores/speakerScene'
 import WizardLayout from '../components/WizardLayout.vue'
 import {
   activeChannelsForSweep,
@@ -216,38 +209,205 @@ const next = () => {
   if (allVerified.value) router.push('/connect')
 }
 const back = () => router.push('/device')
+useSpeakerScene(() => ({ layout: layoutId.value, activeChannels: activeChannels.value, showAngles: true }))
 </script>
 
 <style scoped>
-.channel-page { width: 760px; max-width: 100%; }
-.verification-card { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, .9fr); gap: 14px; align-items: start; }
-.verification-copy { min-width: 0; padding: 20px; border: 1px solid #e5e5e7; border-radius: 16px; background: #fff; }
-.eyebrow { color: #0066cc; font-size: 10px; font-weight: 700; letter-spacing: .65px; text-transform: uppercase; }
-h2 { margin: 7px 0; color: #1d1d1f; font-size: 21px; }
-p { margin: 0; color: #6e6e73; line-height: 1.5; }
-.progress { height: 5px; margin: 14px 0; overflow: hidden; border-radius: 999px; background: #e8e8ed; }
-.progress span { display: block; height: 100%; border-radius: inherit; background: #0066cc; transition: width .2s ease; }
-.channel-status { display: grid; grid-template-columns: repeat(2, 1fr); gap: 7px; }
-.channel-status button { min-width: 0; padding: 9px; border: 1px solid #e5e5e7; border-radius: 9px; background: #fafafc; color: #1d1d1f; text-align: left; cursor: pointer; }
-.channel-status button.active { border-color: #0066cc; background: #f2f8ff; }
-.channel-status button.verified { border-color: #80c990; background: #f5fbf7; }
-.channel-status span { float: left; display: grid; place-items: center; width: 25px; height: 25px; margin-right: 8px; border-radius: 7px; background: #e8e8ed; color: #515154; font-size: 9px; font-weight: 800; }
-.channel-status strong, .channel-status small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.channel-status strong { font-size: 11px; }
-.channel-status small { margin-top: 2px; color: #8e8e93; font-size: 9px; }
-.actions { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 14px; }
-.actions .btn { min-width: 0; padding-inline: 10px; }
-.mismatch-button { grid-column: 1 / -1; justify-self: start; padding: 4px 0; border: 0; background: transparent; color: #9a6700; cursor: pointer; font-size: 11px; }
-.mismatch-button:disabled { cursor: default; opacity: .45; }
-.mismatch, .error { margin-top: 12px; font-size: 11px; }
-.mismatch { color: #8a4b08; }
-.error { color: #b42318; }
-.channel-model { min-width: 0; }
-@media (max-width: 700px) {
-  .verification-card { grid-template-columns: 1fr; }
+.channel-page {
+  width: 760px;
+  max-width: 100%;
+  color: var(--metro-text, #102a43);
 }
-@media (max-width: 460px) {
-  .channel-status, .actions { grid-template-columns: 1fr; }
-  .mismatch-button { grid-column: auto; }
+
+.verification-card {
+  display: block;
+}
+
+.verification-copy {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.eyebrow {
+  display: block;
+  color: var(--metro-accent, #0a64c8);
+  font-size: 10.5px;
+  font-weight: 750;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+h2 {
+  margin: 6px 0;
+  color: var(--metro-text, #102a43);
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+p {
+  margin: 0;
+  color: var(--metro-muted, #526a82);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.progress {
+  height: 4px;
+  margin: 12px 0 14px;
+  overflow: hidden;
+  border-radius: 0;
+  background: #dbe5ef;
+}
+
+.progress span {
+  display: block;
+  height: 100%;
+  border-radius: 0;
+  background: var(--metro-accent, #0a64c8);
+  transition: width 200ms ease;
+}
+
+.channel-status {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  border: 1px solid var(--metro-border, #c5d2e0);
+  background: var(--metro-border, #c5d2e0);
+}
+
+.channel-status button {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  column-gap: 8px;
+  align-items: center;
+  min-width: 0;
+  min-height: 52px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 0;
+  background: var(--metro-surface, #fff);
+  color: var(--metro-text, #102a43);
+  text-align: left;
+  cursor: pointer;
+}
+
+.channel-status button:hover:not(:disabled) {
+  background: #f2f7fc;
+}
+
+.channel-status button:disabled {
+  cursor: default;
+  opacity: .78;
+}
+
+.channel-status button.active {
+  background: #e7f1fb;
+  box-shadow: inset 3px 0 0 var(--metro-accent, #0a64c8);
+}
+
+.channel-status button.verified {
+  background: #edf7f1;
+}
+
+.channel-status span {
+  grid-row: 1 / 3;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin: 0;
+  border-radius: 0;
+  background: #e6edf5;
+  color: #274a6a;
+  font-size: 9px;
+  font-weight: 800;
+}
+
+.channel-status button.active span {
+  background: var(--metro-accent, #0a64c8);
+  color: #fff;
+}
+
+.channel-status button.verified span {
+  background: #0f7a4a;
+  color: #fff;
+}
+
+.channel-status strong,
+.channel-status small {
+  grid-column: 2;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.channel-status strong {
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+.channel-status small {
+  margin-top: 1px;
+  color: #587086;
+  font-size: 10px;
+}
+
+.actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.actions .btn {
+  min-width: 0;
+  padding: 8px 9px;
+  font-size: 12px;
+  line-height: 1.25;
+  white-space: normal;
+}
+
+.mismatch-button {
+  grid-column: 1 / -1;
+  justify-self: start;
+  padding: 5px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #795207;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.mismatch-button:hover:not(:disabled) {
+  color: #9b6600;
+  text-decoration: underline;
+}
+
+.mismatch-button:disabled {
+  cursor: default;
+  opacity: .45;
+}
+
+.mismatch,
+.error {
+  margin-top: 10px;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.mismatch {
+  color: #795207;
+}
+
+.error {
+  color: #b42318;
 }
 </style>

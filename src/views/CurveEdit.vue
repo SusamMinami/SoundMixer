@@ -21,7 +21,7 @@
         </button>
       </div>
       <p class="preset-note">
-        名称表示当前简化目标模型的听感方向，不代表通过标准认证或对某个房间的精确复刻。
+        名称表示目标听感方向，不代表认证标准或房间精确复刻。
       </p>
 
       <section v-if="measurementSummary" class="pre-correction">
@@ -52,7 +52,7 @@
         </div>
         <p class="measurement-hypothesis">
           <strong>测量提示：</strong>{{ measurementHypothesis }}
-          这是基于本次频响的听感假设，不是对房间或音箱故障的诊断。
+          仅为听感假设，不构成故障诊断。
         </p>
         <div class="decision-grid">
           <div>
@@ -68,17 +68,16 @@
           <div>
             <span>预期取舍</span>
             <strong>{{ expectedTradeoff }}</strong>
-            <small>应用后仍建议用真实复测和 A/B 听感确认。</small>
+            <small>应用后请复测并用 A/B 听感确认。</small>
           </div>
         </div>
       </section>
 
       <section v-if="config.hasKnobs" class="hardware-first">
         <div>
-          <span class="eyebrow">硬件优先建议</span>
           <h2>先确认音响本体音调，再生成校正</h2>
           <p>{{ hardwareAdvice }}</p>
-          <small>高低音旋钮只能改变宽带倾向，不能修复窄带房间峰值或深零点。</small>
+          <small>旋钮仅改变宽带倾向，无法修复窄带峰谷。</small>
         </div>
         <button
           type="button"
@@ -122,7 +121,7 @@
           </button>
         </div>
         <p v-if="!isPro || wholeRoom" class="plan-note">
-          {{ wholeRoom ? '全屋背景音乐模式只使用空间平均 PEQ，避免对随位置变化的相位进行过度校正。' : '免费版使用低延迟 PEQ 生成结果预览，不保存或应用配置。' }}
+          {{ wholeRoom ? '全屋模式只用空间平均 PEQ，避免过度校正随位置变化的相位。' : '免费版仅生成结果预览，不保存或应用配置。' }}
         </p>
         <p v-if="errorMessage" class="error">{{ errorMessage }}</p>
       </section>
@@ -360,7 +359,7 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.curve-page { width: 780px; max-width: 100%; }
+.curve-page { width: 780px; max-width: 100%; padding: 18px; background: rgba(255,255,255,.96); border-radius: 18px; }
 .presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; margin-bottom: 14px; }
 .presets button, .mode-row button { padding: 14px; border: 1px solid #e5e5e7; border-radius: 12px; background: #fff; color: #1d1d1f; text-align: left; cursor: pointer; }
 .presets button.active, .mode-row button.active { border-color: #0066cc; background: #f2f8ff; }

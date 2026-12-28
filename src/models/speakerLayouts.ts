@@ -1,6 +1,6 @@
 import type { ChannelLayout } from '../services/backend'
 
-export type SpeakerLayoutId = '2.0' | '2.1' | '4.0' | '5.1'
+export type SpeakerLayoutId = '2.0' | '2.1' | '4.0' | '5.0' | '5.1'
 
 export type SpeakerChannelId =
   | 'front-left'
@@ -118,6 +118,16 @@ const quadSurroundRight: SpeakerPlacement = {
   outputChannel: 3,
 }
 
+const fiveZeroSurroundLeft: SpeakerPlacement = {
+  ...surroundLeft,
+  outputChannel: 3,
+}
+
+const fiveZeroSurroundRight: SpeakerPlacement = {
+  ...surroundRight,
+  outputChannel: 4,
+}
+
 export const speakerLayouts: Record<SpeakerLayoutId, SpeakerLayout> = {
   '2.0': {
     id: '2.0',
@@ -140,6 +150,19 @@ export const speakerLayouts: Record<SpeakerLayoutId, SpeakerLayout> = {
     listenerPosition: [0, 0, 0.92],
     speakers: [frontLeft, frontRight, quadSurroundLeft, quadSurroundRight],
   },
+  '5.0': {
+    id: '5.0',
+    label: '5.0 环绕声',
+    description: '前方三声道与约 110° 左右环绕组成，无独立低音炮',
+    listenerPosition: [0, 0, 0.92],
+    speakers: [
+      frontLeft,
+      center,
+      frontRight,
+      fiveZeroSurroundLeft,
+      fiveZeroSurroundRight,
+    ],
+  },
   '5.1': {
     id: '5.1',
     label: '5.1 环绕声',
@@ -161,6 +184,7 @@ export function layoutForDeviceType(
 ): SpeakerLayoutId {
   if (deviceType === '2.1') return '2.1'
   if (deviceType === '4.0') return '4.0'
+  if (deviceType === '5.0') return '5.0'
   if (deviceType === '5.1') return '5.1'
   return '2.0'
 }
@@ -169,7 +193,10 @@ export function channelLayoutForDeviceType(
   deviceType: string | null | undefined,
 ): ChannelLayout {
   if (deviceType === '4.0') return 'surround-4.0'
-  return deviceType === '5.1' ? 'surround-5.1' : 'stereo'
+  if (deviceType === '5.1') return 'surround-5.1'
+  // Measurement sessions only support stereo, 4.0 and 5.1 PCM. A 5.0
+  // decoder layout must not be opened as a six-channel 5.1 measurement.
+  return 'stereo'
 }
 
 export function activeChannelsForSweep(

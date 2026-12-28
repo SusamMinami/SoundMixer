@@ -47,12 +47,6 @@
           <span>{{ baselineConfirmation }}</span>
         </label>
 
-        <SpeakerLayout3D
-          class="layout-model"
-          layout="2.1"
-          :active-channels="activeChannels"
-          compact
-        />
 
         <AudioWaveform
           v-if="testing"
@@ -127,7 +121,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AudioWaveform from '../components/AudioWaveform.vue'
-import SpeakerLayout3D from '../components/SpeakerLayout3D.vue'
+import { useSpeakerScene } from '../stores/speakerScene'
 import WizardLayout from '../components/WizardLayout.vue'
 import {
   routeAfterSubwoofer,
@@ -469,6 +463,7 @@ onUnmounted(() => {
   disposeStatus?.()
   disposeRemoteAction?.()
 })
+useSpeakerScene(() => ({ layout: '2.1', activeChannels: activeChannels.value }))
 </script>
 
 <style scoped>
@@ -494,7 +489,6 @@ p { margin: 0; color: #6e6e73; line-height: 1.5; }
 .control-grid span, .result-grid span { color: #6e6e73; font-size: 9px; }
 .control-grid strong, .result-grid strong { margin-top: 3px; color: #1d1d1f; font-size: 13px; }
 .result-grid { grid-template-columns: repeat(4, 1fr); }
-.layout-model { margin-top: 14px; }
 .test-waveform { margin-top: 14px; }
 .result-note { margin-top: 12px; padding: 11px 12px; background: rgba(255,255,255,.82); }
 .result-note strong { display: block; margin-bottom: 4px; color: #187a31; font-size: 12px; }
@@ -505,7 +499,7 @@ p { margin: 0; color: #6e6e73; line-height: 1.5; }
 .verification-required { margin-top: 6px; color: #9a6700; }
 .btn { margin-top: 15px; }
 .error { margin-top: 10px; color: #b42318; font-size: 12px; }
-@media (max-width: 680px) {
+@container (max-width: 680px) {
   .topology-card, .control-grid, .result-grid { grid-template-columns: 1fr; }
 }
 </style>

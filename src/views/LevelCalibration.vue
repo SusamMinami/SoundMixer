@@ -57,29 +57,23 @@
             }}
           </button>
           <small v-if="signalAvailable">
-            相对通过：RMS ≥ {{ MIN_SIGNAL_RMS_DBFS }} dBFS、比底噪高
+            通过：RMS ≥ {{ MIN_SIGNAL_RMS_DBFS }} dBFS、高于底噪
             {{ MIN_SIGNAL_TO_NOISE_DB }} dB、峰值低于 {{ MAX_SIGNAL_PEAK_DBFS }} dBFS
           </small>
           <small v-if="signalAvailable" class="program-hint">
-            外部节目仍会因母带和播放器设置产生约数 dB 差异；建议同时开启播放器的响度标准化。
+            外部节目可能有数 dB 差异，建议开启播放器响度标准化。
           </small>
           <small v-else>
             正在等待手机实时音频
           </small>
           <small v-if="config.hasKnobs && !knobsConfirmed" class="knob-hint">
-            先确认高低音旋钮在中点 / 0，避免把硬件音调误当成房间问题。
+            先将高低音旋钮恢复到中点 / 0。
           </small>
         </div>
         <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
       </section>
 
       <div class="monitoring-grid">
-        <SpeakerLayout3D
-          class="position-model"
-          :layout="layoutId"
-          :active-channels="calibrationActiveChannels"
-          compact
-        />
 
         <AudioWaveform
           class="input-waveform"
@@ -97,7 +91,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AudioWaveform from '../components/AudioWaveform.vue'
-import SpeakerLayout3D from '../components/SpeakerLayout3D.vue'
+import { useSpeakerScene } from '../stores/speakerScene'
 import WizardLayout from '../components/WizardLayout.vue'
 import {
   layoutForDeviceType,
@@ -185,8 +179,8 @@ const resultTitle = computed(() => ({
 
 const resultMessage = computed(() => ({
   idle: '粉噪使用约 -19 dBFS RMS、-6 dBFS 峰值参考，接近正式扫频但不代表绝对声压级。',
-  running: '保持手机和音量不动。该参考比旧粉噪更接近正式扫频和常见节目响度。',
-  passed: '当前信号相对底噪已有足够余量；保持此音量，不需要为后续扫频继续调大。',
+  running: '保持手机和音量不动。',
+  passed: '余量充足；保持此音量，无需为后续扫频继续调大。',
   low: '请小幅提高系统音量或音响音量，然后重新测试。',
   high: '请降低系统或音响音量，避免正式扫频时手机录音削波。',
   noisy: '优先降低环境噪声；房间已安静时，再小幅提高音量后重测。',
@@ -352,6 +346,7 @@ onUnmounted(() => {
 const formatDb = (value: number) => `${value.toFixed(1)} dBFS`
 const next = () => router.push(routeAfterLevel(config.deviceType, config.listeningMode))
 const back = () => router.push('/ambient')
+useSpeakerScene(() => ({ layout: layoutId.value, activeChannels: calibrationActiveChannels.value }))
 </script>
 
 <style scoped>
@@ -379,12 +374,12 @@ p { margin: 0; color: #6e6e73; line-height: 1.5; }
 .monitoring-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(250px, .65fr); gap: 14px; align-items: start; }
 .monitoring-grid > * { min-width: 0; }
 .error { grid-column: 1 / -1; margin: 0; color: #b42318; font-size: 12px; }
-@media (max-width: 700px) {
+@container (max-width: 700px) {
   .status-card, .monitoring-grid { grid-template-columns: 1fr; }
   .action-area { grid-template-columns: minmax(180px, auto) 1fr; align-items: center; }
   .action-area small { text-align: left; }
 }
-@media (max-width: 480px) {
+@container (max-width: 480px) {
   .volume-targets, .result-metrics, .action-area { grid-template-columns: 1fr; }
 }
 </style>

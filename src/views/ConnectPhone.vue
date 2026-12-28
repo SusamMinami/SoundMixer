@@ -630,8 +630,8 @@ code { display: block; width: 100%; padding: 9px 10px; border-radius: 8px; backg
 .remove-calibration:hover { color: #b42318; }
 .usb-panel > .error { margin: 12px 0 0; font-size: 12px; }
 .usb-boundary { margin: 14px 0 0; padding-top: 12px; border-top: 1px solid #ececf0; font-size: 11px; }
-@media (max-width: 640px) {
-  .panel { grid-template-columns: 1fr; }
+@container (max-width: 640px) {
+  .panel { grid-template-columns: minmax(0, 1fr); padding: 14px; gap: 12px; }
   .method-switch, .pairing-mode-switch { grid-template-columns: 1fr; }
   .usb-controls, .calibration-summary dl { grid-template-columns: 1fr; }
   .usb-heading { display: block; }

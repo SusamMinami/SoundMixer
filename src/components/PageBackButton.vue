@@ -30,28 +30,29 @@ defineEmits<{
 <style scoped>
 .page-back-button {
   display: inline-flex;
-  min-width: 108px;
-  min-height: 44px;
+  min-height: 36px;
+  flex: none;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  padding: 9px 16px 9px 13px;
-  border: 1px solid #b9d0d7;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, .92);
-  box-shadow: 0 6px 18px rgba(21, 61, 76, .08);
-  color: #245c6d;
+  gap: 6px;
+  padding: 8px 11px;
+  border: 1px solid var(--metro-border, #c5d2e0);
+  border-radius: 0;
+  background: var(--metro-surface, #fff);
+  box-shadow: none;
+  color: var(--metro-text, #102a43);
   cursor: pointer;
   font: inherit;
-  font-size: 13px;
-  font-weight: 650;
-  backdrop-filter: blur(12px);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: border-color .15s ease, background-color .15s ease, color .15s ease;
 }
 
 .page-back-button:hover:not(:disabled) {
-  border-color: #77afbc;
-  background: #f4fbfc;
-  color: #0d7188;
+  border-color: var(--metro-accent, #0a64c8);
+  background: #eef5fc;
+  color: var(--metro-accent, #0a64c8);
 }
 
 .page-back-button:disabled {
@@ -60,17 +61,12 @@ defineEmits<{
 }
 
 .page-back-button svg {
-  width: 18px;
-  height: 18px;
+  width: 15px;
+  height: 15px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 2;
+  stroke-width: 1.9;
   stroke-linecap: round;
   stroke-linejoin: round;
-}
-
-:global(html[data-platform="windows"]) .page-back-button {
-  border-radius: 2px;
-  box-shadow: none;
 }
 </style>

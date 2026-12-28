@@ -12,7 +12,7 @@
       <section v-if="rawRecordingDirectory" class="recovery-banner">
         <div>
           <span class="eyebrow">自动恢复已开启</span>
-          <strong>每次原始录音都会保存为 Float32 WAV</strong>
+          <strong>原始录音自动保存为 Float32 WAV</strong>
           <small>{{ rawRecordingDirectory }}</small>
         </div>
         <span v-if="failedMeasurements.length" class="failure-count">
@@ -47,10 +47,10 @@
           {{
             allComplete
               ? wholeRoom
-                ? '曲线来自逐声道移动麦克风扫描，下一步将生成适合大范围聆听的稳定 PEQ。'
-                : '水平与高度采样已经完成。亮蓝线为加权空间平均，校正会保留主听音位相位并避开位置不稳定的提升。'
+                ? '全屋空间平均已生成，可继续设置目标曲线。'
+                : '可继续设置目标曲线。'
               : latestCompletedPoint === null
-                ? '已恢复之前完成的位置；继续测量后，新曲线会在这里叠加。'
+                ? '已载入历史测量结果，继续测量会叠加新曲线。'
                 : `${measurementPoints[latestCompletedPoint]?.label ?? '当前位置'}已完成，新曲线和空间平均已更新。`
           }}
         </p>
@@ -79,6 +79,16 @@
         <div class="progress-row">
           <span class="eyebrow">测量进度</span>
           <strong>{{ completedCount }} / {{ totalMeasurements }}</strong>
+        </div>
+        <div
+          class="progress-track"
+          role="progressbar"
+          aria-label="测量进度"
+          aria-valuemin="0"
+          :aria-valuemax="totalMeasurements"
+          :aria-valuenow="completedCount"
+        >
+          <span :style="{ width: `${progressPercent}%` }"></span>
         </div>
         <div v-if="!wholeRoom" class="points">
           <button
@@ -129,17 +139,10 @@
           <span class="eyebrow">{{ currentPointName }}</span>
           <h3>{{ measuring ? phaseText : '把手机移动到该位置' }}</h3>
           <p>
-            手机麦克风朝上并保持姿态一致。点击开始后请保持安静，系统会依次播放
+            麦克风朝上并保持姿态一致，点击开始后保持安静。系统会依次播放
             {{ channelSequenceDescription }}扫频。
           </p>
           <p class="position-hint">{{ currentPointHint }}</p>
-          <SpeakerLayout3D
-            v-if="measuring"
-            class="measurement-model"
-            :layout="layoutId"
-            :active-channels="activeChannels"
-            compact
-          />
           <AudioWaveform
             v-if="measuring"
             class="measurement-waveform"
@@ -179,22 +182,12 @@
         <div v-else-if="!allComplete" class="instruction">
           <span class="eyebrow">全屋覆盖 · {{ currentRoomChannelLabel }}</span>
           <h3>{{ measuring ? phaseText : '拿起手机，准备缓慢走遍常用区域' }}</h3>
-          <p>
-            播放粉红噪声后，从头部到腰部平稳移动手机，并覆盖房间内经常听音乐的位置。
-            不要靠近音箱、不要遮挡麦克风，也不要在扫描期间调整音量。
-          </p>
+          <p>播放时不要靠近音箱、遮挡麦克风或调整音量。</p>
           <div class="scan-guidance">
             <span><strong>12 秒</strong>每个声道</span>
             <span><strong>头部 ↕ 腰部</strong>缓慢移动</span>
             <span><strong>全屋常用区</strong>空间平均</span>
           </div>
-          <SpeakerLayout3D
-            v-if="measuring"
-            class="measurement-model"
-            :layout="layoutId"
-            :active-channels="activeChannels"
-            compact
-          />
           <AudioWaveform
             v-if="measuring"
             class="measurement-waveform"
@@ -219,13 +212,12 @@
         </div>
 
         <div v-else class="result-area">
-          <span class="eyebrow">真实测量结果</span>
-          <h3>{{ wholeRoom ? '全屋覆盖扫描已完成' : '三维听音区域测量已完成' }}</h3>
+          <h3>{{ wholeRoom ? '全屋覆盖扫描已完成' : '定点测量完成' }}</h3>
           <p>
             {{
               wholeRoom
-                ? '所有声道均已完成空间扫描，可以进入目标曲线设置。'
-                : `已完成 ${measurementPoints.length} 个位置、共 ${measurementPoints.length * roomChannels.length} 次逐声道扫频。下一步将基于三维空间数据生成校正。`
+                ? '所有声道已完成空间扫描。'
+                : `已完成 ${measurementPoints.length} 个位置、共 ${measurementPoints.length * roomChannels.length} 次逐声道扫频。`
             }}
           </p>
         </div>
@@ -238,7 +230,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AudioWaveform from '../components/AudioWaveform.vue'
-import SpeakerLayout3D from '../components/SpeakerLayout3D.vue'
+import { useSpeakerScene } from '../stores/speakerScene'
 import WizardLayout from '../components/WizardLayout.vue'
 import {
   activeChannelsForSweep,
@@ -246,6 +238,7 @@ import {
   layoutForDeviceType,
   type SpeakerChannelId,
 } from '../models/speakerLayouts'
+import type { MeasurementMarker } from '../models/measurementMarkers'
 import {
   measurementStep,
   routeBeforeMeasurement,
@@ -356,6 +349,9 @@ const completedCount = computed(() => (
     ? roomScanResults.value.filter(Boolean).length
     : measurementResults.value.filter(Boolean).length
 ))
+const progressPercent = computed(() => (
+  Math.min(100, completedCount.value / Math.max(1, totalMeasurements.value) * 100)
+))
 const allComplete = computed(() => (
   completedCount.value === totalMeasurements.value
   && failedMeasurements.value.length === 0
@@ -373,6 +369,32 @@ const hasMeasuredResponse = computed(() => (
     ? allComplete.value && measurementResults.value.some(Boolean)
     : completedPointResults.value.length > 0
 ))
+const measurementMarkers = computed<MeasurementMarker[]>(() => {
+  if (wholeRoom.value) return []
+  return measurementPoints.value.map((point, index): MeasurementMarker => {
+    const pointNumber = index + 1
+    const failures = pointFailures(pointNumber)
+    const active = !allComplete.value && currentPoint.value === pointNumber
+    const completed = Boolean(measurementResults.value[index])
+    const status = failures.length
+      ? 'failed' as const
+      : active
+        ? 'current' as const
+        : completed
+          ? 'complete' as const
+          : 'pending' as const
+    return {
+      id: point.id,
+      index: pointNumber,
+      label: point.label,
+      offsetCm: [point.offset_cm[0], point.offset_cm[1], point.offset_cm[2]],
+      status,
+      active,
+      completed,
+      failedChannels: failures.length,
+    }
+  })
+})
 const chartAriaLabel = computed(() => (
   wholeRoom.value
     ? '全屋移动麦克风空间平均频率响应'
@@ -388,25 +410,22 @@ const currentRoomFailure = computed(
 )
 
 function placementHint(point?: MeasurementPoint) {
-  if (!point || point.id === 'center') {
-    return '手机位于日常听音时耳朵所在位置，麦克风朝上。'
-  }
+  if (!point) return '手机位于日常听音时的耳朵高度，麦克风朝上。'
   const [x, y, z] = point.offset_cm
-  if (z > 0) {
-    return `从主听音位垂直抬高约 ${z} cm，手机不要前后偏移，麦克风继续朝上。`
+  if (x === 0 && y === 0 && z === 0) {
+    return '手机位于日常听音时的耳朵高度，麦克风朝上。'
   }
-  if (z < 0) {
-    return `从主听音位垂直降低约 ${Math.abs(z)} cm，手机不要前后偏移，麦克风继续朝上。`
-  }
-  if (y > 0) return `从主听音位向前、朝音箱方向移动约 ${y} cm，保持耳朵高度。`
-  if (y < 0) return `从主听音位向后移动约 ${Math.abs(y)} cm，保持耳朵高度。`
-  if (x > 0) return `从主听音位向右移动约 ${x} cm，保持耳朵高度。`
-  return `从主听音位向左移动约 ${Math.abs(x)} cm，保持耳朵高度。`
+  if (z > 0) return `从主听音位垂直抬高 ${z} cm，保持前后位置不变。`
+  if (z < 0) return `从主听音位垂直降低 ${Math.abs(z)} cm，保持前后位置不变。`
+  if (y > 0) return `从主听音位向前（朝音箱）移动 ${y} cm，保持耳朵高度。`
+  if (y < 0) return `从主听音位向后移动 ${Math.abs(y)} cm，保持耳朵高度。`
+  if (x > 0) return `从主听音位向右移动 ${x} cm，保持耳朵高度。`
+  return `从主听音位向左移动 ${Math.abs(x)} cm，保持耳朵高度。`
 }
 
 function pointOffsetLabel(point: MeasurementPoint) {
   const [x, y, z] = point.offset_cm
-  if (x === 0 && y === 0 && z === 0) return '相位与时间基准'
+  if (x === 0 && y === 0 && z === 0) return '基准位置'
   if (z !== 0) return `垂直 ${z > 0 ? '+' : ''}${z} cm`
   return `水平 ${Math.max(Math.abs(x), Math.abs(y))} cm`
 }
@@ -785,10 +804,10 @@ function publishMobileWorkflow() {
     instruction: complete
       ? '测量数据已经回传电脑，可以进入目标曲线与校正设置。'
       : wholeRoom.value
-        ? '播放粉红噪声时缓慢覆盖常用听音区域，并在头部到腰部高度之间平稳移动手机。'
-        : '开始后会逐声道播放扫频。保持手机静止、房间安静，并等待该位置全部声道完成。',
+        ? '从头部到腰部平稳移动手机，覆盖房间常用聆听区域。'
+        : '开始后逐声道播放扫频。保持手机静止、房间安静。',
     placementHint: wholeRoom.value
-      ? '不要靠近音箱、遮挡麦克风或在扫描过程中调整音量。'
+      ? '不要靠近音箱、遮挡麦克风或调整音量。'
       : currentPointHint.value,
     levelMode: 'signal',
     busy: measuring.value,
@@ -858,67 +877,141 @@ const back = () => router.push(routeBeforeMeasurement(
   config.deviceType,
   config.listeningMode,
 ))
+useSpeakerScene(() => ({
+  layout: layoutId.value,
+  activeChannels: measuring.value ? activeChannels.value : [],
+  measurementMarkers: allComplete.value ? [] : measurementMarkers.value,
+}))
 </script>
 
 <style scoped>
-.measure-page { width: 760px; max-width: 100%; display: grid; grid-template-columns: 240px 1fr; gap: 16px; }
-.recovery-banner { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 11px 14px; border: 1px solid #b8dfc2; border-radius: 12px; background: #f4fbf6; }
+.measure-page {
+  --m-accent: var(--metro-accent, #0078d4);
+  --m-text: var(--metro-text, #1a1a1a);
+  --m-muted: var(--metro-muted, #5d5d5d);
+  --m-surface: var(--metro-surface, #ffffff);
+  --m-subtle: var(--metro-subtle, #f0f2f4);
+  --m-border: var(--metro-border, #d2d2d7);
+  --m-success: var(--metro-success, #107c10);
+  --m-warning: var(--metro-warning, #8a4b08);
+  --m-error: var(--metro-error, #c42b1c);
+  width: 100%;
+  max-width: 760px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  color: var(--m-text);
+  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+.recovery-banner {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 13px;
+  border: 1px solid #b7dfc0;
+  border-left: 4px solid var(--m-success);
+  border-radius: 2px;
+  background: #f3faf5;
+}
 .recovery-banner strong, .recovery-banner small { display: block; }
-.recovery-banner strong { margin-top: 3px; color: #1d1d1f; font-size: 12px; }
-.recovery-banner small { max-width: 560px; margin-top: 2px; overflow: hidden; color: #6e6e73; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
-.failure-count { flex: none; color: #9a4d00; font-size: 10px; font-weight: 700; }
-.panel { padding: 22px; border: 1px solid #e5e5e7; border-radius: 18px; background: #fff; }
-.measurement-feedback { grid-column: 1 / -1; padding: 18px 20px; background: linear-gradient(145deg, #fbfeff, #f4fbfd); }
-.measurement-feedback.complete { border-color: #b8dfc2; background: linear-gradient(145deg, #fbfffc, #f2fbf5); }
-.feedback-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
-.feedback-heading h3 { margin: 5px 0 0; font-size: 19px; }
-.feedback-count { display: flex; align-items: baseline; gap: 4px; flex: none; color: #6e6e73; }
-.feedback-count strong { color: #087f9a; font: 700 28px ui-monospace, SFMono-Regular, Menlo, monospace; }
+.recovery-banner strong { margin-top: 3px; color: var(--m-text); font-size: 12px; font-weight: 600; }
+.recovery-banner small { max-width: 560px; margin-top: 2px; overflow: hidden; color: var(--m-muted); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.failure-count { flex: none; padding: 3px 6px; border-left: 3px solid var(--m-warning); background: #fff6e8; color: var(--m-warning); font-size: 10px; font-weight: 700; }
+.panel {
+  min-width: 0;
+  padding: 15px 16px;
+  border: 1px solid var(--m-border);
+  border-radius: 2px;
+  background: var(--m-surface);
+}
+.measurement-feedback {
+  grid-column: 1 / -1;
+  border-top: 4px solid var(--m-accent);
+  background: var(--m-surface);
+}
+.measurement-feedback.complete { border-top-color: var(--m-success); }
+.feedback-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.feedback-heading h3 { margin: 5px 0 0; color: var(--m-text); font-size: 18px; font-weight: 400; line-height: 1.3; letter-spacing: 0; }
+.feedback-count { display: flex; align-items: baseline; gap: 4px; flex: none; color: var(--m-muted); font-variant-numeric: tabular-nums; }
+.feedback-count strong { color: var(--m-accent); font-size: 26px; font-weight: 700; line-height: 1; }
 .feedback-count span { font-size: 10px; }
-.feedback-copy { margin: 7px 0 0; font-size: 11px; }
-.progress-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
-.eyebrow { color: #0066cc; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .6px; }
-.points { display: flex; flex-direction: column; gap: 8px; }
-.point { display: flex; align-items: center; gap: 11px; width: 100%; padding: 10px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: #1d1d1f; text-align: left; cursor: pointer; }
-.point > span { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: #e8e8ed; font-size: 12px; }
+.feedback-copy { margin: 7px 0 0; color: var(--m-muted); font-size: 11px; line-height: 1.55; }
+.progress-row { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 7px; }
+.progress-row strong { color: var(--m-text); font-size: 12px; font-variant-numeric: tabular-nums; }
+.progress-track { height: 4px; margin-bottom: 14px; overflow: hidden; background: var(--m-subtle); }
+.progress-track span { display: block; height: 100%; background: var(--m-accent); transition: width .2s ease; }
+.eyebrow { color: var(--m-accent); font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+.points { display: flex; flex-direction: column; gap: 6px; }
+.point {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-left: 3px solid transparent;
+  border-radius: 2px;
+  background: var(--m-subtle);
+  color: var(--m-text);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color .16s ease, border-color .16s ease;
+}
+.point:hover:not(:disabled) { background: #edf4fa; }
+.point:focus-visible { outline: 2px solid var(--m-accent); outline-offset: -2px; }
+.point:disabled { cursor: default; opacity: .68; }
+.point > span { flex: none; display: grid; place-items: center; width: 27px; height: 27px; border-radius: 2px; background: #d8e1e7; color: #28414f; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .point strong, .point small { display: block; }
-.point small { margin-top: 2px; color: #8e8e93; }
-.point.active { border-color: #0066cc; background: #f2f8ff; }
-.point.done > span { background: #dff7e5; color: #187a31; }
-.point.failed { border-color: #e9b76e; background: #fff9ef; }
-.point.failed > span { background: #ffe4bd; color: #8a4b08; }
-.work-area { min-height: 390px; display: grid; place-items: center; }
+.point strong { overflow: hidden; font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.point small { margin-top: 2px; overflow: hidden; color: #66737c; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.point.active { border-color: var(--m-accent); border-left-color: var(--m-accent); background: #e5f1fb; }
+.point.active > span { background: var(--m-accent); color: #fff; }
+.point.done:not(.active):not(.failed) { border-left-color: #78b985; background: #f1f8f2; }
+.point.done > span { background: #d9efdd; color: #0b5a1a; }
+.point.failed,
+.point.failed.active { border-color: #e0b6b0; border-left-color: var(--m-error); background: #fff3f1; }
+.point.failed > span,
+.point.failed.active > span { background: #fbdcd8; color: var(--m-error); }
+.work-area { grid-row: 1; min-height: 0; padding: 18px 16px; display: grid; place-items: center; border-top: 4px solid var(--m-accent); }
 .instruction, .result-area { width: 100%; text-align: center; }
-h3 { margin: 9px 0; color: #1d1d1f; font-size: 24px; }
-p { color: #6e6e73; line-height: 1.55; }
-.position-hint { margin: 10px 0 0; padding: 9px 11px; border-radius: 9px; background: #f2f8ff; color: #31566b; font-size: 11px; }
-.measurement-waveform { margin: 18px 0; }
-.measurement-model { margin: 18px 0 12px; }
-.failed-channel-list { display: grid; gap: 6px; margin: 12px 0; }
-.failed-channel-list button { display: grid; grid-template-columns: minmax(90px, auto) 1fr auto; gap: 10px; align-items: center; width: 100%; padding: 9px 11px; border: 1px solid #e9b76e; border-radius: 9px; background: #fff9ef; color: #1d1d1f; text-align: left; cursor: pointer; }
-.failed-channel-list small { overflow: hidden; color: #8a4b08; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
-.failed-channel-list strong { color: #0066cc; font-size: 10px; }
-.scan-guidance { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin: 16px 0; }
-.scan-guidance span { padding: 9px; background: #f5f5f7; color: #6e6e73; font-size: 9px; }
-.scan-guidance strong { display: block; margin-bottom: 3px; color: #1d1d1f; font-size: 11px; }
-.next-point-notice { margin-top: 10px; color: #187a31; font-size: 12px; font-weight: 600; }
-.error { margin-top: 14px; color: #b42318; }
-canvas { display: block; width: 100%; height: auto; margin-top: 14px; border-radius: 10px; background: #071521; }
-.result-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 15px; margin-top: 10px; color: #6e6e73; font-size: 10px; }
+.instruction h3, .result-area h3 { margin: 7px 0; color: var(--m-text); font-size: 22px; font-weight: 350; line-height: 1.25; letter-spacing: 0; }
+.instruction p, .result-area p { color: var(--m-muted); font-size: 12px; line-height: 1.55; }
+.instruction > p { margin: 7px 0; }
+.position-hint { margin: 10px 0 0; padding: 8px 10px; border-left: 3px solid var(--m-accent); border-radius: 0; background: #eff5fa; color: #294655; font-size: 11px; text-align: left; }
+.instruction .btn-primary { width: 100%; max-width: 230px; margin-top: 12px; }
+.measurement-waveform { margin: 14px 0; }
+.failed-channel-list { display: grid; gap: 5px; margin: 10px 0; }
+.failed-channel-list button { display: grid; grid-template-columns: minmax(90px, auto) 1fr auto; gap: 8px; align-items: center; width: 100%; padding: 8px 10px; border: 1px solid #e0b6b0; border-left: 3px solid var(--m-error); border-radius: 2px; background: #fff3f1; color: var(--m-text); text-align: left; cursor: pointer; }
+.failed-channel-list button:hover:not(:disabled) { background: #fcebe8; }
+.failed-channel-list button:disabled { cursor: default; opacity: .65; }
+.failed-channel-list small { overflow: hidden; color: #8f3028; font-size: 9px; text-overflow: ellipsis; white-space: nowrap; }
+.failed-channel-list strong { color: var(--m-accent); font-size: 10px; }
+.scan-guidance { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 14px 0; }
+.scan-guidance span { min-width: 0; padding: 8px 6px; border-top: 2px solid var(--m-accent); border-radius: 0; background: var(--m-subtle); color: var(--m-muted); font-size: 9px; line-height: 1.35; }
+.scan-guidance strong { display: block; margin-bottom: 2px; color: var(--m-text); font-size: 11px; font-weight: 700; }
+.next-point-notice { margin-top: 8px; padding: 7px 9px; border-left: 3px solid var(--m-success); border-radius: 0; background: #f1f9f3; color: #0b5d1b; font-size: 11px; font-weight: 600; text-align: left; }
+.error { margin-top: 10px; padding: 7px 9px; border-left: 3px solid var(--m-error); border-radius: 0; background: #fff3f1; color: var(--m-error); font-size: 11px; text-align: left; }
+.measurement-feedback canvas { display: block; width: 100%; height: auto; margin-top: 12px; border: 1px solid #354f61; border-radius: 0; background: #071521; }
+.result-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 7px 13px; margin-top: 9px; color: var(--m-muted); font-size: 10px; }
 .result-legend span { transition: color .2s ease, font-weight .2s ease; }
-.result-legend span.latest { color: #087f9a; font-weight: 700; animation: curve-arrive .35s ease-out; }
+.result-legend span.latest { color: var(--m-accent); font-weight: 700; animation: curve-arrive .25s ease-out; }
 .result-legend i { display: inline-block; width: 18px; height: 3px; margin-right: 6px; vertical-align: middle; }
-.result-legend .average { background: #2dd4ff; box-shadow: 0 0 8px rgba(45, 212, 255, .5); }
+.result-legend .average { background: #2dd4ff; }
 @keyframes curve-arrive {
   from { opacity: .35; transform: translateY(3px); }
   to { opacity: 1; transform: translateY(0); }
 }
-@media (max-width: 700px) {
-  .measure-page, .scan-guidance { grid-template-columns: 1fr; }
+@container (max-width: 340px) {
+  .scan-guidance { grid-template-columns: 1fr; }
+  .failed-channel-list button { grid-template-columns: 1fr; }
   .feedback-heading { align-items: center; }
   .feedback-copy { text-align: left; }
 }
 @media (prefers-reduced-motion: reduce) {
+  .point, .progress-track span { transition: none; }
   .result-legend span { transition: none; }
   .result-legend span.latest { animation: none; }
 }
