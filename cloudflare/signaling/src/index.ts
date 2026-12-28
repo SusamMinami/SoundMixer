@@ -82,7 +82,7 @@ export default {
     }
     const response = await env.ASSETS.fetch(request)
     const headers = new Headers(response.headers)
-    headers.set('content-security-policy', "default-src 'self'; connect-src 'self' https://stun.cloudflare.com; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; worker-src blob:")
+    headers.set('content-security-policy', "default-src 'self'; connect-src 'self' https://stun.cloudflare.com https://api.samluo.top; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; worker-src blob:")
     headers.set('referrer-policy', 'no-referrer')
     headers.set('x-content-type-options', 'nosniff')
     return new Response(response.body, {

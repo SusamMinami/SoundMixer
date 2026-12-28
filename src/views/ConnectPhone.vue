@@ -113,7 +113,7 @@
                 </button>
               </div>
               <strong>{{ roomScanStatusText }}</strong>
-              <p class="room-scan-note">需支持 WebXR 的手机，深度不可用时可点选箱角</p>
+              <p class="room-scan-note">支持 WebXR 的手机可扫描，iPhone 可手动录入摆位。</p>
             </div>
           </div>
         </section>

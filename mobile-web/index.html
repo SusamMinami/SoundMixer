@@ -166,6 +166,14 @@
       text-align: right;
     }
     .scan-panel > button { margin-top: 12px; }
+    #manualRoom { margin-top: 12px; font-size: 14px; }
+    #manualRoom summary { cursor: pointer; padding: 10px 0; font-weight: 600; }
+    #manualRoom fieldset { border: 0; border-top: 1px solid #8799aa; margin: 16px 0; padding: 8px 0; min-width: 0; }
+    #manualRoom legend { padding-right: 8px; font-weight: 600; }
+    #manualRoom label { display: grid; grid-template-columns: 1fr 92px 76px; align-items: center; gap: 6px; margin-top: 6px; }
+    #manualRoom input, #manualRoom select { min-width: 0; width: 100%; font-size: 16px; padding: 6px; height: 40px; border: 1px solid #8799aa; border-radius: 0; }
+    #manualRoom input { grid-column: 3; }
+    #manualError { color: #c44b30; }
     .scan-result {
       margin-top: 12px;
       padding: 10px 12px;
@@ -396,6 +404,15 @@
           <input id="earHeightInput" type="number" inputmode="decimal" min="0.3" max="2.2" step="0.01" value="1.20">
         </div>
         <button id="scanButton" type="button" disabled>开始扫描</button>
+        <details id="manualRoom">
+          <summary>手动录入摆位</summary>
+          <p>坐在听音位面向正前方，量到每只音箱正面上沿中点。音箱正面与视线反向平行为 0°，从上方看旋转方向。</p>
+          <form id="manualForm">
+            <div id="manualFields"></div>
+            <p role="alert" id="manualError"></p>
+            <button type="submit">发送摆位到电脑</button>
+          </form>
+        </details>
         <div id="scanResult" class="scan-result" hidden></div>
       </section>
       <section class="workflow" aria-live="polite">
@@ -479,6 +496,10 @@
     const guestButton = document.querySelector('#guestButton')
     const authError = document.querySelector('#authError')
     const authResult = document.querySelector('#authResult')
+    const manualRoom = document.querySelector('#manualRoom')
+    const manualForm = document.querySelector('#manualForm')
+    const manualFields = document.querySelector('#manualFields')
+    const manualError = document.querySelector('#manualError')
     const scanPanel = document.querySelector('#scanPanel')
     const scanBadge = document.querySelector('#scanBadge')
     const scanHint = document.querySelector('#scanHint')
@@ -704,11 +725,11 @@
         return
       }
       if (!scanSupported) {
-        scanBadge.textContent = '不支持'
+        scanBadge.textContent = '手动定位'
         scanBadge.className = 'scan-badge error'
-        scanHint.textContent = scanSupportMessage
+        scanHint.textContent = '此浏览器不支持 AR 环扫。可用卷尺录入位置，或直接继续声学测量。'
+        scanButton.hidden = true
         scanButton.disabled = true
-        scanButton.textContent = '无法扫描'
         return
       }
       if (!scanConfig) {
@@ -775,7 +796,79 @@
       updateScanControls()
     }
 
+    function renderManualFields(channels) {
+      manualFields.replaceChildren()
+      for (const {id, label} of channels) {
+        const fieldset = document.createElement('fieldset')
+        const legend = document.createElement('legend')
+        legend.textContent = label
+        fieldset.append(legend)
+        function field(title, name, min, max, directions, negative) {
+          const row = document.createElement('label')
+          row.append(title)
+          if (directions) {
+            const select = document.createElement('select')
+            select.name = name + 'Sign'
+            select.setAttribute('aria-label', label + title + '方向')
+            select.add(new Option(directions[0], '-1'))
+            select.add(new Option(directions[1], '1'))
+            select.value = negative ? '-1' : '1'
+            row.append(select)
+          }
+          const input = document.createElement('input')
+          Object.assign(input, { name, type:'number', inputMode:'decimal', required:true, min, max, step:'any' })
+          input.setAttribute('aria-label', label + title)
+          row.append(input)
+          fieldset.append(row)
+        }
+        field('横向 (m)', 'x', 0, 10, ['左','右'], id.endsWith('left'))
+        field('纵向 (m)', 'z', 0, 10, ['前','后'], !id.startsWith('surround'))
+        field('箱顶 (m)', 'y', .02, 3.2)
+        field('朝向 (°)', 'yaw', 0, 180, ['顺时针','逆时针'], id.endsWith('right'))
+        manualFields.append(fieldset)
+      }
+    }
+
+    manualForm.addEventListener('submit', event => {
+      event.preventDefault()
+      manualError.textContent = ''
+      if (!scanConfig || channel?.readyState !== 'open' || isScanBusy() || recording || workflowBusy || activeCaptureId) {
+        manualError.textContent = '请在电脑的手机配对页面连接后发送。'
+        return
+      }
+      const height = readEarHeight()
+      if (height === null) {
+        manualError.textContent = '请输入 0.3 至 2.2 米的耳高。'
+        return
+      }
+      const speakers = []
+      for (const [index, fieldset] of [...manualFields.children].entries()) {
+        const {id, label} = scanConfig.channels[index]
+        const value = name => fieldset.elements.namedItem(name).valueAsNumber
+          * Number(fieldset.elements.namedItem(name + 'Sign')?.value ?? 1)
+        const x = value('x'), z = value('z'), y = value('y'), yaw = value('yaw')
+        const range = Math.hypot(x,z)
+        if (![x,y,z,yaw].every(Number.isFinite) || range < .15 || range > 10) {
+          manualError.textContent = label + '与听音位的水平距离需在 0.15 至 10 米之间。'
+          return
+        }
+        speakers.push({id,x,y,z,yaw})
+      }
+      try {
+        channel.send(JSON.stringify({type:'room-scan', version:1, layout:scanConfig.layout, earHeight:height, speakers}))
+      } catch {
+        manualError.textContent = '发送失败，请检查配对连接。'
+        return
+      }
+      manualRoom.open = false
+      scanResult.hidden = false
+      scanResult.textContent = `已发送 ${speakers.length} 只音箱的手动摆位，请在电脑核对。`
+    })
+
     function receiveScanConfig(command) {
+      manualRoom.open = false
+      manualFields.replaceChildren()
+      manualError.textContent = ''
       const rawChannels = Array.isArray(command.channels) ? command.channels : []
       const channels = []
       const seen = new Set()
@@ -800,6 +893,7 @@
       }
       if (isScanBusy()) cancelScanSession()
       scanConfig = { layout, channels }
+      renderManualFields(channels)
       scanComplete = false
       scanError = ''
       scanResult.hidden = true
