@@ -7,8 +7,11 @@
       class="scene"
       embedded
       v-bind="speakerScene"
-      :layout="route.path === '/connect' && route.query.hdmi ? '5.0' : speakerScene.layout"
-      :placement-hints="route.path === '/measure' || inspecting ? placementHints : speakerScene.placementHints"
+      :layout="sceneLayout"
+      :room-scan="scan"
+      :targets="advice.targets"
+      :show-targets="showTargets && canCompare"
+      :placement-hints="sceneHints"
       :aria-hidden="inWorkspace ? undefined : 'true'"
     />
     <router-view v-slot="{ Component, route: viewRoute }">
@@ -23,6 +26,10 @@
         </div>
       </Transition>
     </router-view>
+    <button v-if="canCompare" class="scan-toggle" type="button" :aria-pressed="showTargets"
+      @click="showTargets = !showTargets">
+      {{ showTargets ? '隐藏建议摆位' : '叠加建议摆位' }}
+    </button>
     <button
       v-if="overlay"
       class="inspect-toggle"
@@ -56,7 +63,10 @@ import {
   isSignedIn,
 } from './stores/account'
 import { placementHints } from './stores/placement'
-import { speakerScene } from './stores/speakerScene'
+import { getRoomScan } from './stores/roomScan'
+import { config } from './stores/tuning'
+import { suggestTargets } from './models/roomTargets'
+import { speakerScene, workspaceOutput } from './stores/speakerScene'
 
 const SpeakerLayout3D = defineAsyncComponent(() => import('./components/SpeakerLayout3D.vue'))
 const DOCKED_ROUTES = new Set([
@@ -103,6 +113,21 @@ const sceneMode = computed(() => {
 })
 const transitionDirection = ref<'forward' | 'back'>('forward')
 const inspecting = ref(false)
+const showTargets = ref(true)
+const sceneLayout = computed(() => route.path === '/connect' && route.query.hdmi ? '5.0' : speakerScene.value.layout)
+const scan = computed(() => {
+  if (!inWorkspace.value || route.path === '/device') return null
+  const id = route.path === '/' ? workspaceOutput.value :
+    typeof route.query.hdmi === 'string' ? route.query.hdmi : config.outputDeviceId
+  return id ? getRoomScan(id, sceneLayout.value) : null
+})
+const acousticHints = computed(() => route.path === '/measure' || inspecting.value
+  ? placementHints.value : speakerScene.value.placementHints ?? [])
+const advice = computed(() => scan.value ? suggestTargets(scan.value, acousticHints.value) : {targets: [], hints: [], checked: acousticHints.value})
+const canCompare = computed(() => !!advice.value.targets.length && (!overlay.value || inspecting.value)
+  && !speakerScene.value.activeChannels?.length && !speakerScene.value.measurementMarkers?.length)
+const sceneHints = computed(() => canCompare.value && showTargets.value
+  ? [...advice.value.checked, ...advice.value.hints] : advice.value.checked)
 watch(
   () => route.path,
   (nextPath, previousPath) => {
@@ -165,7 +190,17 @@ function openAccount() {
   opacity: 1;
   transform-origin: 50% 48%;
 }
+.workspace.scene-home:has(.placement-note) :deep(.scene-caption),
+.workspace.scene-home:has(.scan-readout) :deep(.scene-caption) { visibility: hidden; }
+.workspace.scene-home > .scene {
+  --scan-top: 108px;
+  --note-bottom: 122px;
+  --callout-bottom: 124px;
+}
+.workspace.inspecting > .scene { --scan-top: 50px; }
 .workspace.scene-home:has(.upmix-trigger[aria-expanded="true"]) > .scene {
+  --scan-top: 24px;
+  --note-bottom: 24px;
   right: calc(var(--drawer-width) + 24px);
   top: 86px;
   bottom: 100px;
@@ -240,6 +275,11 @@ function openAccount() {
 .route-frame.is-overlay > :deep(.complete-page) {
   padding: 0;
 }
+.scan-toggle {
+  position: absolute; right: 22px; top: 62px; z-index: 2;
+  border: 1px solid #9fbad3; color: #005b99; background: white; padding: 8px; font-size: 12px;
+}
+.scan-toggle[aria-pressed="true"] { background: #0067b8; color: white; }
 .inspect-toggle {
   position: absolute;
   z-index: 3;

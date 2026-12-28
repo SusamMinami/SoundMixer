@@ -1,3 +1,10 @@
+import {
+  speakerLayouts,
+  type SpeakerChannelId,
+  type SpeakerLayoutId,
+} from '../models/speakerLayouts'
+import { parseRoomScan, type RoomScan } from '../stores/roomScan'
+
 export interface PeerStatus {
   connected: boolean
   microphoneReady: boolean
@@ -81,6 +88,21 @@ export interface PairedAuthContext {
   error?: string
 }
 
+export interface ScanConfigChannel {
+  id: SpeakerChannelId
+  label: string
+}
+
+export interface ScanConfigMessage {
+  type: 'scan-config'
+  layout: SpeakerLayoutId
+  channels: ScanConfigChannel[]
+}
+
+export interface ScanConfigCancelMessage {
+  type: 'scan-config-cancel'
+}
+
 interface PairRecord {
   offer?: RTCSessionDescriptionInit
   answer?: RTCSessionDescriptionInit
@@ -99,6 +121,8 @@ export class DesktopMeasurementPeer {
   private readonly audioListeners = new Set<(frame: AudioFrame) => void>()
   private readonly remoteActionListeners = new Set<(action: RemoteActionId) => void>()
   private readonly authRequestListeners = new Set<(request: PairedAuthRequest) => void>()
+  private readonly roomScanListeners = new Set<(scan: RoomScan) => void>()
+  private scanConfig: ScanConfigMessage | null = null
   private workflowRevision = 0
   private readonly pendingStops = new Map<number, {
     resolve: () => void
@@ -122,7 +146,10 @@ export class DesktopMeasurementPeer {
       ordered: true,
     })
     this.channel.binaryType = 'arraybuffer'
-    this.channel.onopen = () => this.emitStatus()
+    this.channel.onopen = () => {
+      this.sendScanConfig()
+      this.emitStatus()
+    }
     this.channel.onclose = () => this.emitStatus()
     this.channel.onmessage = (event) => {
       if (typeof event.data === 'string') {
@@ -160,6 +187,12 @@ export class DesktopMeasurementPeer {
             this.authRequestListeners.forEach((listener) => listener({
               type: 'guest-session',
             }))
+          } else if (message.type === 'room-scan') {
+            if (!this.scanConfig) return
+            const scan = parseRoomScan(message, this.scanConfig.layout)
+            if (scan) {
+              this.roomScanListeners.forEach((listener) => listener(scan))
+            }
           }
         } catch {
           // Ignore malformed control messages.
@@ -209,6 +242,40 @@ export class DesktopMeasurementPeer {
   onPairedAuthRequest(listener: (request: PairedAuthRequest) => void): () => void {
     this.authRequestListeners.add(listener)
     return () => this.authRequestListeners.delete(listener)
+  }
+
+  onRoomScan(listener: (scan: RoomScan) => void): () => void {
+    this.roomScanListeners.add(listener)
+    return () => this.roomScanListeners.delete(listener)
+  }
+
+  publishScanConfig(layout: SpeakerLayoutId): void {
+    const definition = speakerLayouts[layout]
+    if (!definition) {
+      this.cancelScanConfig()
+      return
+    }
+    this.scanConfig = {
+      type: 'scan-config',
+      layout,
+      channels: definition.speakers.map((speaker) => ({
+        id: speaker.id,
+        label: speaker.label,
+      })),
+    }
+    this.sendScanConfig()
+  }
+
+  cancelScanConfig(): void {
+    const hadConfig = this.scanConfig !== null
+    this.scanConfig = null
+    if (!hadConfig || this.channel?.readyState !== 'open') return
+    const message: ScanConfigCancelMessage = { type: 'scan-config-cancel' }
+    try {
+      this.channel.send(JSON.stringify(message))
+    } catch {
+      // Pairing and measurement continue even if the scan hint cannot be sent.
+    }
   }
 
   send(command: MeasurementCommand): void {
@@ -265,6 +332,7 @@ export class DesktopMeasurementPeer {
     this.connection = null
     this.microphoneReady = false
     this.microphoneSampleRate = null
+    this.scanConfig = null
     this.workflowRevision = 0
     for (const pending of this.pendingStops.values()) {
       window.clearTimeout(pending.timeout)
@@ -272,6 +340,15 @@ export class DesktopMeasurementPeer {
     }
     this.pendingStops.clear()
     this.emitStatus()
+  }
+
+  private sendScanConfig(): void {
+    if (!this.scanConfig || this.channel?.readyState !== 'open') return
+    try {
+      this.channel.send(JSON.stringify(this.scanConfig))
+    } catch {
+      // The pending config is retried when the channel next opens.
+    }
   }
 
   private pollForAnswer = async (): Promise<void> => {

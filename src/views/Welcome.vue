@@ -261,6 +261,8 @@ import {
   isPro,
 } from '../stores/account'
 import { platformCapabilities } from '../stores/platform'
+import { placementHints } from '../stores/placement'
+import { getRoomScan } from '../stores/roomScan'
 import { useSpeakerScene, workspaceOutput } from '../stores/speakerScene'
 import {
   activeProfileId,
@@ -398,6 +400,13 @@ const upmixStatus = computed(() => {
 useSpeakerScene(() => ({
   layout: displayedLayout.value,
   inactiveChannels: inactiveChannels.value,
+  // Loading a profile would replace the backend correction. Only reuse an
+  // already loaded, matching measurement while previewing the room at home.
+  placementHints: loadedProfileId.value && sceneProfile.value?.id === loadedProfileId.value
+    && config.outputDeviceId === selectedOutputId.value
+    && displayedLayout.value === layoutForDeviceType(config.deviceType)
+    && getRoomScan(selectedOutputId.value, displayedLayout.value)
+    ? placementHints.value : [],
 }))
 
 function toggleUpmix() {

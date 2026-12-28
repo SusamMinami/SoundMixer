@@ -7,8 +7,8 @@
     <header v-if="!embedded">
       <div>
         <span class="eyebrow">空间布局模型</span>
-        <strong>{{ layoutData.label }}</strong>
-        <p>{{ layoutData.description }}</p>
+        <strong>{{ sceneLayoutData.label }}</strong>
+        <p>{{ sceneLayoutData.description }}</p>
       </div>
       <span class="view-hint">拖动旋转视角</span>
     </header>
@@ -23,13 +23,35 @@
         @pointerup="inspectSpeaker"
       ></canvas>
 
+      <div v-if="!renderError && roomScan" class="scan-meta">
+        <span>实测场景 · 耳高 {{ formatMeters(roomScan.earHeight) }}</span>
+        <span v-if="showTargets && targets.length" class="target-legend">
+          <i aria-hidden="true"></i>建议摆位
+        </span>
+      </div>
+
+      <div
+        v-if="!renderError && selectedReadout"
+        class="scan-readout"
+        :class="{ target: selectedReadout.kind === 'target' }"
+        aria-live="polite"
+        :style="readoutPositions[selectedReadout.key] ?? fallbackReadoutPosition(selectedReadout.speaker)"
+      >
+        <strong>{{ selectedReadout.shortLabel }} · {{ selectedReadout.kind === 'target' ? '建议' : '实测' }}</strong>
+        <small>{{ formatScanReadout(selectedReadout.speaker) }}</small>
+        <small v-if="selectedReadout.target" class="target-reading">
+          建议 {{ formatScanReadout(selectedReadout.target) }}
+        </small>
+      </div>
+
       <div v-if="renderError" class="fallback" role="img" :aria-label="sceneDescription">
         <span class="listener-dot">主听音位</span>
         <span
-          v-for="speaker in layoutData.speakers"
+          v-for="speaker in renderedSpeakers"
           :key="speaker.id"
           class="fallback-speaker"
           :class="{
+            scan: speaker.scan && inspectionChannel === speaker.id,
             active: effectiveActiveChannels.includes(speaker.id),
             inactive: inactiveChannelSet.has(speaker.id),
             inspected: inspectionChannel === speaker.id,
@@ -37,6 +59,9 @@
           :style="fallbackPosition(speaker.position)"
         >
           {{ speaker.shortLabel }}
+          <small v-if="speaker.scan && inspectionChannel === speaker.id">
+            {{ formatFallbackReadout(speaker.scan) }}
+          </small>
         </span>
       </div>
 
@@ -73,7 +98,7 @@
 
     <div v-if="!embedded" class="speaker-list">
       <button
-        v-for="speaker in layoutData.speakers"
+        v-for="speaker in renderedSpeakers"
         :key="speaker.id"
         type="button"
         :class="{
@@ -87,7 +112,7 @@
       >
         <span>{{ speaker.shortLabel }}</span>
         <strong>{{ speaker.label }}</strong>
-        <small>{{ formatAngle(speaker) }}</small>
+        <small>{{ speaker.scan ? formatScanReadout(speaker.scan) : formatAngle(speaker) }}</small>
       </button>
     </div>
   </section>
@@ -105,6 +130,7 @@ import {
   type SpeakerLayoutId,
   type SpeakerPlacement,
 } from '../models/speakerLayouts'
+import type { RoomScan, ScannedSpeaker } from '../stores/roomScan'
 import {
   createMeasurementMarkers,
   type MeasurementMarker,
@@ -119,6 +145,9 @@ const props = withDefaults(defineProps<{
   compact?: boolean
   embedded?: boolean
   showAngles?: boolean
+  roomScan?: RoomScan | null
+  showTargets?: boolean
+  targets?: ScannedSpeaker[]
 }>(), {
   activeChannels: () => [],
   inactiveChannels: () => [],
@@ -127,6 +156,9 @@ const props = withDefaults(defineProps<{
   compact: false,
   embedded: false,
   showAngles: false,
+  roomScan: null,
+  showTargets: false,
+  targets: () => [],
 })
 
 interface MaterialOpacityBinding {
@@ -155,6 +187,7 @@ interface ListenerVisual {
   body: THREE.Group
   material: THREE.MeshStandardMaterial
   shadowMaterial: THREE.MeshBasicMaterial
+  heightScale: number
 }
 
 interface LayoutTransition {
@@ -163,12 +196,103 @@ interface LayoutTransition {
   stagger: number
 }
 
+interface DisplaySpeaker extends SpeakerPlacement {
+  scan?: ScannedSpeaker
+}
+
+interface ScanReadoutItem {
+  key: string
+  id: SpeakerChannelId
+  shortLabel: string
+  speaker: ScannedSpeaker
+}
+
+interface SelectedReadout extends ScanReadoutItem {
+  kind: 'scan' | 'target'
+  target?: ScannedSpeaker
+}
+
 const stage = ref<HTMLElement | null>(null)
 const canvas = ref<HTMLCanvasElement | null>(null)
 const renderError = ref(false)
 const inspectionChannel = ref<SpeakerChannelId | null>(null)
 const layoutData = computed(() => speakerLayouts[props.layout])
-const suggestedSpeakers = computed(() => layoutData.value.speakers.filter(s =>
+const scanData = computed(() => props.roomScan ?? null)
+const sceneLayoutData = computed(() => {
+  const scanLayout = scanData.value?.layout
+  return scanLayout && scanLayout in speakerLayouts
+    ? speakerLayouts[scanLayout as SpeakerLayoutId]
+    : layoutData.value
+})
+const listenerPosition = computed<[number, number, number]>(() => (
+  scanData.value ? [0, 0, 0] : sceneLayoutData.value.listenerPosition
+))
+function speakerMetadata(id: SpeakerChannelId): SpeakerPlacement {
+  const direct = sceneLayoutData.value.speakers.find(speaker => speaker.id === id)
+  if (direct) return direct
+  for (const layout of Object.values(speakerLayouts)) {
+    const match = layout.speakers.find(speaker => speaker.id === id)
+    if (match) return match
+  }
+  return {
+    id,
+    label: id,
+    shortLabel: id.slice(0, 2).toUpperCase(),
+    kind: 'tower',
+    position: [0, 0, 0],
+    azimuthDeg: 0,
+    toeInDeg: 0,
+    outputChannel: null,
+  }
+}
+const renderedSpeakers = computed<DisplaySpeaker[]>(() => {
+  const scan = scanData.value
+  if (!scan) return sceneLayoutData.value.speakers.map(speaker => ({ ...speaker }))
+  const seen = new Set<SpeakerChannelId>()
+  return scan.speakers.flatMap((speaker) => {
+    if (seen.has(speaker.id)) return []
+    seen.add(speaker.id)
+    const metadata = speakerMetadata(speaker.id)
+    return [{
+      ...metadata,
+      position: [speaker.x, 0, speaker.z] as [number, number, number],
+      scan: speaker,
+    }]
+  })
+})
+const scanReadouts = computed<ScanReadoutItem[]>(() => (
+  renderedSpeakers.value.flatMap((speaker) => {
+    if (!speaker.scan) return []
+    return [{
+      key: `scan:${speaker.id}`,
+      id: speaker.id,
+      shortLabel: speaker.shortLabel,
+      speaker: speaker.scan,
+    }]
+  })
+))
+const targetReadouts = computed<ScanReadoutItem[]>(() => {
+  if (!props.showTargets) return []
+  return props.targets.flatMap((speaker, index) => {
+    const metadata = speakerMetadata(speaker.id)
+    return [{
+      key: `target:${speaker.id}:${index}`,
+      id: speaker.id,
+      shortLabel: metadata.shortLabel,
+      speaker,
+    }]
+  })
+})
+const selectedReadout = computed<SelectedReadout | null>(() => {
+  const id = inspectionChannel.value
+  if (!id) return null
+  const actual = scanReadouts.value.find(item => item.id === id)
+  const target = targetReadouts.value.find(item => item.id === id)
+  if (actual) return { ...actual, kind: 'scan', target: target?.speaker }
+  if (target) return { ...target, kind: 'target' }
+  return null
+})
+const suggestedSpeakers = computed(() => sceneLayoutData.value.speakers.filter(s =>
   props.placementHints.some(hint => hint.channel === s.id)))
 const selectedHints = computed(() => props.placementHints.filter(h => h.channel === inspectionChannel.value))
 function actionsFor(id: SpeakerChannelId) {
@@ -176,11 +300,16 @@ function actionsFor(id: SpeakerChannelId) {
 }
 const pinPositions = ref<Record<string, { left: string, top: string }>>({})
 function projectPins(view: THREE.Camera) {
-  if (!suggestedSpeakers.value.length) return
+  if (!suggestedSpeakers.value.length) {
+    if (Object.keys(pinPositions.value).length) pinPositions.value = {}
+    return
+  }
   const positions: typeof pinPositions.value = {}
   for (const speaker of suggestedSpeakers.value) {
-    const point = new THREE.Vector3(...speaker.position)
-    point.y += 1.65
+    const scan = scanData.value?.speakers.find(item => item.id === speaker.id)
+    const point = scan
+      ? new THREE.Vector3(scan.x, scan.y + 0.42, scan.z)
+      : new THREE.Vector3(speaker.position[0], speaker.position[1] + 1.65, speaker.position[2])
     point.project(view)
     positions[speaker.id] = {
       left: Math.max(8, Math.min(92, 50 + 50 * point.x)) + '%',
@@ -188,6 +317,28 @@ function projectPins(view: THREE.Camera) {
     }
   }
   pinPositions.value = positions
+}
+const readoutPositions = ref<Record<string, { left: string, top: string }>>({})
+function projectReadouts(view: THREE.Camera) {
+  const stageElement = stage.value
+  const readout = selectedReadout.value
+  if (!readout || !stageElement) {
+    if (Object.keys(readoutPositions.value).length) readoutPositions.value = {}
+    return
+  }
+  const width = Math.max(1, stageElement.clientWidth)
+  const height = Math.max(1, stageElement.clientHeight)
+  const point = new THREE.Vector3(
+    readout.speaker.x,
+    readout.speaker.y + 0.18,
+    readout.speaker.z,
+  ).project(view)
+  readoutPositions.value = {
+    [readout.key]: {
+      left: `${Math.max(132, Math.min(width - 132, (point.x * 0.5 + 0.5) * width)) / width * 100}%`,
+      top: `${Math.max(36, Math.min(height - 34, (0.5 - point.y * 0.5) * height - 64)) / height * 100}%`,
+    },
+  }
 }
 watch(suggestedSpeakers, () => requestRender())
 const inactiveChannelSet = computed(() => new Set(props.inactiveChannels))
@@ -198,11 +349,11 @@ const effectiveActiveChannels = computed<SpeakerChannelId[]>(() => (
     ),
   )
 ))
-const activeSpeakers = computed(() => layoutData.value.speakers.filter(
+const activeSpeakers = computed(() => sceneLayoutData.value.speakers.filter(
   (speaker) => effectiveActiveChannels.value.includes(speaker.id),
 ))
 const inspectedSpeaker = computed(() => (
-  layoutData.value.speakers.find((speaker) => speaker.id === inspectionChannel.value) ?? null
+  sceneLayoutData.value.speakers.find((speaker) => speaker.id === inspectionChannel.value) ?? null
 ))
 const activeTitle = computed(() => (
   props.activeChannels.length ? '当前测试' : inspectedSpeaker.value ? '模型检查' : '等待开始'
@@ -214,15 +365,19 @@ const activeDescription = computed(() => {
   if (inspectedSpeaker.value) return `${inspectedSpeaker.value.label} · 仅检查`
   return '等待开始测试'
 })
-const sceneDescription = computed(() => (
-  `${layoutData.value.label}三维布局。${activeDescription.value}。${layoutData.value.description}`
-))
+const sceneDescription = computed(() => {
+  const scanSummary = scanData.value
+    ? `实测扫描，耳高 ${formatMeters(scanData.value.earHeight)}，${scanData.value.speakers.length} 个实测音箱。`
+    : ''
+  return `${sceneLayoutData.value.label}三维布局。${scanSummary}${activeDescription.value}。${sceneLayoutData.value.description}`
+})
 
 let renderer: THREE.WebGLRenderer | null = null
 let scene: THREE.Scene | null = null
 let camera: THREE.PerspectiveCamera | null = null
 let controls: OrbitControls | null = null
 let layoutRoot: THREE.Group | null = null
+let targetRoot: THREE.Group | null = null
 let angleGuides: THREE.Group | null = null
 let listenerVisual: ListenerVisual | null = null
 let measurementLayer: ReturnType<typeof createMeasurementMarkers> | null = null
@@ -235,6 +390,7 @@ let pulseUntil = 0
 let layoutTransition: LayoutTransition | null = null
 let woodTexture: THREE.CanvasTexture | null = null
 let contactShadowTexture: THREE.CanvasTexture | null = null
+let cameraUserMoved = false
 const visuals = new Map<SpeakerChannelId, SpeakerVisual>()
 const pickTargets: THREE.Object3D[] = []
 const raycaster = new THREE.Raycaster()
@@ -244,17 +400,110 @@ const LAYOUT_TRANSITION_DURATION = 560
 const LAYOUT_TRANSITION_STAGGER = 54
 const SPEAKER_ENTER_OFFSET = 0.11
 const SPEAKER_ENTER_SCALE = 0.9
+const SPEAKER_BODY_BOTTOM = 0.06
+const TARGET_COLOR = 0x1677ff
+
+function dimensionsForSpeaker(kind: SpeakerPlacement['kind']) {
+  if (kind === 'center') return { width: 1.12, height: 0.42, depth: 0.42 }
+  if (kind === 'subwoofer') return { width: 0.82, height: 0.74, depth: 0.72 }
+  return { width: 0.5, height: 1.2, depth: 0.45 }
+}
 
 function applyInitialCameraPose() {
   if (!camera || !controls) return
-  const surroundLayout = props.layout === '4.0' || props.layout === '5.1'
+  const surroundLayout = ['4.0', '5.0', '5.1'].includes(sceneLayoutData.value.id)
   camera.position.set(
     surroundLayout ? 7.6 : 6.8,
     surroundLayout ? 7.1 : 6.4,
     surroundLayout ? 8.7 : 7.8,
   )
   controls.target.set(0, 0.45, surroundLayout ? 0 : -0.2)
+  controls.minDistance = 6.4
+  controls.maxDistance = 13
+  if (camera) {
+    camera.near = 0.1
+    camera.far = 120
+    camera.updateProjectionMatrix()
+  }
+  if (scene?.fog instanceof THREE.Fog) {
+    scene.fog.near = 10.5
+    scene.fog.far = 20
+  }
+  cameraUserMoved = false
   controls.update()
+}
+
+function expandBoxForSpeaker(
+  box: THREE.Box3,
+  speaker: SpeakerPlacement,
+  scan?: ScannedSpeaker,
+) {
+  const dimensions = dimensionsForSpeaker(speaker.kind)
+  const topY = scan ? scan.y : SPEAKER_BODY_BOTTOM + dimensions.height
+  const x = scan ? scan.x : speaker.position[0]
+  const z = scan ? scan.z : speaker.position[2]
+  const centerY = topY - dimensions.height / 2
+  const radius = Math.hypot(
+    dimensions.width / 2,
+    dimensions.height / 2,
+    dimensions.depth / 2,
+  )
+  box.expandByPoint(new THREE.Vector3(x - radius, centerY - radius, z - radius))
+  box.expandByPoint(new THREE.Vector3(x + radius, centerY + radius, z + radius))
+}
+
+function fitCameraToScene() {
+  if (!camera || !controls) return
+  const hasTargets = props.showTargets && props.targets.length > 0
+  if (!scanData.value && !hasTargets) return
+
+  const box = new THREE.Box3()
+  const earHeight = scanData.value?.earHeight ?? sceneLayoutData.value.listenerPosition[1]
+  box.expandByPoint(new THREE.Vector3(0, 0, 0))
+  box.expandByPoint(new THREE.Vector3(0, Math.max(0.8, earHeight), 0))
+  renderedSpeakers.value.forEach(speaker => expandBoxForSpeaker(box, speaker, speaker.scan))
+  if (hasTargets) {
+    props.targets.forEach(target => {
+      expandBoxForSpeaker(box, speakerMetadata(target.id), target)
+    })
+  }
+  if (box.isEmpty()) box.set(new THREE.Vector3(-3, 0, -3), new THREE.Vector3(3, 2.5, 3))
+
+  const sphere = box.getBoundingSphere(new THREE.Sphere())
+  const radius = Math.max(1.35, sphere.radius * 1.08)
+  const direction = camera.position.clone().sub(controls.target)
+  if (direction.lengthSq() < 0.001) direction.set(0.72, 0.58, 0.82)
+  direction.normalize()
+
+  const zoom = Math.max(0.1, camera.zoom)
+  const tanVertical = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / zoom
+  const tanHorizontal = tanVertical * Math.max(0.1, camera.aspect)
+  const limitingHalfAngle = Math.atan(Math.min(tanVertical, tanHorizontal))
+  const distance = Math.max(
+    2.4,
+    radius / Math.sin(Math.max(0.08, limitingHalfAngle)) * 1.16,
+  )
+
+  controls.target.copy(sphere.center)
+  controls.target.y = Math.max(0.35, controls.target.y)
+  camera.position.copy(controls.target).addScaledVector(direction, distance)
+  camera.near = Math.max(0.05, distance / 120)
+  camera.far = Math.max(120, distance * 12)
+  camera.updateProjectionMatrix()
+  controls.minDistance = Math.max(1.2, radius * 0.45)
+  controls.maxDistance = Math.max(distance * 1.75, radius * 4.2)
+  controls.update()
+  cameraUserMoved = false
+
+  if (scene?.fog instanceof THREE.Fog) {
+    scene.fog.near = Math.max(10.5, distance * 1.15)
+    scene.fog.far = Math.max(20, distance * 2.6)
+  }
+  requestRender()
+}
+
+function handleControlStart() {
+  cameraUserMoved = true
 }
 
 function getWoodTexture() {
@@ -396,7 +645,7 @@ function initializeScene() {
 
     scene = new THREE.Scene()
     if (!props.embedded) scene.fog = new THREE.Fog(0xedf4f7, 10.5, 20)
-    camera = new THREE.PerspectiveCamera(34, 1, 0.1, 50)
+    camera = new THREE.PerspectiveCamera(34, 1, 0.1, 120)
 
     controls = new OrbitControls(camera, canvas.value)
     controls.enableDamping = true
@@ -434,9 +683,10 @@ function initializeScene() {
     resizeObserver = new ResizeObserver(resize)
     resizeObserver.observe(stage.value)
     controls.addEventListener('change', requestRender)
+    controls.addEventListener('start', handleControlStart)
     initializeMeasurementLayer()
-    rebuildLayout()
     resize()
+    rebuildLayout()
     requestRender()
   } catch (error) {
     console.error('Unable to initialize speaker layout WebGL scene', error)
@@ -456,6 +706,7 @@ function rebuildLayout() {
   angleGuides = null
   listenerVisual = null
   layoutTransition = null
+  targetRoot = null
 
   layoutRoot = new THREE.Group()
   scene.add(layoutRoot)
@@ -464,13 +715,28 @@ function rebuildLayout() {
   angleGuides = createAngleGuides()
   angleGuides.visible = props.showAngles
   layoutRoot.add(angleGuides)
-  layoutData.value.speakers.forEach((speaker, index) => addSpeaker(layoutRoot!, speaker, index))
+  renderedSpeakers.value.forEach((speaker, index) => addSpeaker(layoutRoot!, speaker, index))
+  syncTargetOverlay()
   startLayoutTransition()
   updateVisualStates(false)
   syncMeasurementMarkers()
+  if (scanData.value || (props.showTargets && props.targets.length)) {
+    fitCameraToScene()
+  } else {
+    applyInitialCameraPose()
+  }
 }
 
 function addFloor(root: THREE.Group) {
+  const reach = Math.max(
+    0,
+    ...renderedSpeakers.value.map(speaker => Math.hypot(speaker.position[0], speaker.position[2])),
+    ...(props.showTargets
+      ? props.targets.map(target => Math.hypot(target.x, target.z))
+      : []),
+  )
+  const floorRadius = Math.max(4.65, reach + 1.05)
+  const gridDivisions = Math.min(72, Math.max(16, Math.ceil(floorRadius * 2 / 0.52)))
   const floorMaterial = new THREE.MeshStandardMaterial({
     color: props.embedded ? 0xeaf3f6 : 0xe5eef2,
     metalness: 0.03,
@@ -479,7 +745,7 @@ function addFloor(root: THREE.Group) {
     opacity: props.embedded ? 0.52 : 0.94,
     depthWrite: false,
   })
-  const floor = new THREE.Mesh(new THREE.CircleGeometry(4.65, 96), floorMaterial)
+  const floor = new THREE.Mesh(new THREE.CircleGeometry(floorRadius, 96), floorMaterial)
   floor.rotation.x = -Math.PI / 2
   floor.position.y = -0.04
   floor.receiveShadow = true
@@ -487,7 +753,7 @@ function addFloor(root: THREE.Group) {
   root.add(floor)
 
   const floorEdge = new THREE.Mesh(
-    new THREE.RingGeometry(4.51, 4.54, 96),
+    new THREE.RingGeometry(floorRadius - 0.14, floorRadius - 0.11, 96),
     new THREE.MeshBasicMaterial({
       color: 0xa8c7d1,
       transparent: true,
@@ -501,7 +767,7 @@ function addFloor(root: THREE.Group) {
   floorEdge.renderOrder = 1
   root.add(floorEdge)
 
-  const grid = new THREE.GridHelper(8.4, 16, 0x87b4c1, 0xb5cbd3)
+  const grid = new THREE.GridHelper(floorRadius * 2, gridDivisions, 0x87b4c1, 0xb5cbd3)
   const materials = Array.isArray(grid.material) ? grid.material : [grid.material]
   materials.forEach((material) => {
     material.transparent = true
@@ -524,19 +790,23 @@ function addFloor(root: THREE.Group) {
   )
   listeningRing.rotation.x = -Math.PI / 2
   listeningRing.position.set(
-    layoutData.value.listenerPosition[0],
+    listenerPosition.value[0],
     -0.021,
-    layoutData.value.listenerPosition[2],
+    listenerPosition.value[2],
   )
   listeningRing.renderOrder = 3
   root.add(listeningRing)
 }
 
 function addListener(root: THREE.Group) {
-  const [x, , z] = layoutData.value.listenerPosition
+  const [x, , z] = listenerPosition.value
   const listener = new THREE.Group()
   listener.position.set(x, 0, z)
   const body = new THREE.Group()
+  const measuredEarHeight = scanData.value?.earHeight
+  const heightScale = measuredEarHeight && measuredEarHeight > 0.4
+    ? THREE.MathUtils.clamp(measuredEarHeight / 0.88, 0.75, 1.4)
+    : 1
 
   const bodyMaterial = new THREE.MeshStandardMaterial({
     color: 0x4d91a3,
@@ -563,14 +833,15 @@ function addListener(root: THREE.Group) {
     body,
     material: bodyMaterial,
     shadowMaterial: shadow.material as THREE.MeshBasicMaterial,
+    heightScale,
   }
 }
 
 function createAngleGuides() {
   const root = new THREE.Group()
-  const [listenerX, , listenerZ] = layoutData.value.listenerPosition
+  const [listenerX, , listenerZ] = listenerPosition.value
   const listener = new THREE.Vector3(listenerX, 0.025, listenerZ)
-  for (const speaker of layoutData.value.speakers) {
+  for (const speaker of renderedSpeakers.value) {
     if (speaker.id === 'subwoofer') continue
     const target = new THREE.Vector3(speaker.position[0], 0.025, speaker.position[2])
     const geometry = new THREE.BufferGeometry().setFromPoints([listener, target])
@@ -594,15 +865,34 @@ function markPickTarget(object: THREE.Object3D, channelId: SpeakerChannelId) {
   pickTargets.push(object)
 }
 
-function addSpeaker(root: THREE.Group, speaker: SpeakerPlacement, order: number) {
+function addSpeaker(root: THREE.Group, speaker: DisplaySpeaker, order: number) {
+  const scan = speaker.scan
+  const dimensions = dimensionsForSpeaker(speaker.kind)
+  const bodyBottom = SPEAKER_BODY_BOTTOM
+  const bodyCenterY = bodyBottom + dimensions.height / 2
+  const bodyTop = bodyBottom + dimensions.height
+  // The scan locates the upper front edge. Keep the model above the floor
+  // and put its front face at that edge even when the model depth is generic.
+  const scaleY = scan ? Math.min(1, scan.y / bodyTop) : 1
+  const baseY = scan ? scan.y - bodyTop * scaleY : speaker.position[1]
   const group = new THREE.Group()
-  group.position.set(...speaker.position)
-  group.userData.channelId = speaker.id
-  group.lookAt(
-    layoutData.value.listenerPosition[0],
-    0,
-    layoutData.value.listenerPosition[2],
+  group.position.set(
+    scan ? scan.x : speaker.position[0],
+    baseY,
+    scan ? scan.z : speaker.position[2],
   )
+  group.userData.channelId = speaker.id
+  if (scan) {
+    group.rotation.y = THREE.MathUtils.degToRad(scan.yaw)
+    group.translateZ(-dimensions.depth / 2)
+    group.scale.y = scaleY
+  } else {
+    group.lookAt(
+      listenerPosition.value[0],
+      0,
+      listenerPosition.value[2],
+    )
+  }
   const model = new THREE.Group()
   group.add(model)
 
@@ -610,14 +900,6 @@ function addSpeaker(root: THREE.Group, speaker: SpeakerPlacement, order: number)
   const baffleMaterials: THREE.MeshStandardMaterial[] = []
   const coneMaterials: THREE.MeshStandardMaterial[] = []
   const trimMaterials: THREE.MeshStandardMaterial[] = []
-  const dimensions = speaker.kind === 'center'
-    ? { width: 1.12, height: 0.42, depth: 0.42 }
-    : speaker.kind === 'subwoofer'
-      ? { width: 0.82, height: 0.74, depth: 0.72 }
-      : { width: 0.5, height: 1.2, depth: 0.45 }
-  const bodyBottom = 0.06
-  const bodyCenterY = bodyBottom + dimensions.height / 2
-  const bodyTop = bodyBottom + dimensions.height
 
   const cabinetMaterial = new THREE.MeshStandardMaterial({
     map: getWoodTexture(),
@@ -658,6 +940,7 @@ function addSpeaker(root: THREE.Group, speaker: SpeakerPlacement, order: number)
     dimensions.depth * 2.35,
     0.34,
   )
+  shadow.position.y = (-0.025 - baseY) / scaleY
   group.add(shadow)
 
   const plinth = new THREE.Mesh(
@@ -774,7 +1057,7 @@ function addSpeaker(root: THREE.Group, speaker: SpeakerPlacement, order: number)
     }),
   )
   halo.rotation.x = -Math.PI / 2
-  halo.position.y = -0.018
+  halo.position.y = (-0.018 - baseY) / scaleY
   halo.renderOrder = 4
   halo.visible = false
   group.add(halo)
@@ -790,7 +1073,7 @@ function addSpeaker(root: THREE.Group, speaker: SpeakerPlacement, order: number)
     }),
   )
   inspectRing.rotation.x = -Math.PI / 2
-  inspectRing.position.y = -0.016
+  inspectRing.position.y = (-0.016 - baseY) / scaleY
   inspectRing.renderOrder = 4
   inspectRing.visible = false
   group.add(inspectRing)
@@ -838,6 +1121,138 @@ function addSpeaker(root: THREE.Group, speaker: SpeakerPlacement, order: number)
   })
 }
 
+function syncTargetOverlay() {
+  if (!layoutRoot) return
+  if (targetRoot) {
+    layoutRoot.remove(targetRoot)
+    disposeObject(targetRoot)
+    targetRoot = null
+  }
+  if (!props.showTargets || !props.targets.length) {
+    requestRender()
+    return
+  }
+
+  const root = new THREE.Group()
+  root.name = 'suggested-placements'
+  layoutRoot.add(root)
+  const actualById = new Map<SpeakerChannelId, ScannedSpeaker>(
+    (scanData.value?.speakers ?? []).map(speaker => [speaker.id, speaker]),
+  )
+
+  for (const target of props.targets) {
+    const metadata = speakerMetadata(target.id)
+    const dimensions = dimensionsForSpeaker(metadata.kind)
+    const bodyTop = SPEAKER_BODY_BOTTOM + dimensions.height
+    const scaleY = Math.min(1, target.y / bodyTop)
+    const baseY = target.y - bodyTop * scaleY
+    const cabinetCenterY = bodyTop - dimensions.height / 2
+    const group = new THREE.Group()
+    group.name = `suggested-${target.id}`
+    group.position.set(target.x, baseY, target.z)
+    group.rotation.y = THREE.MathUtils.degToRad(target.yaw)
+    group.translateZ(-dimensions.depth / 2)
+    group.scale.y = scaleY
+
+    const boxGeometry = new THREE.BoxGeometry(
+      dimensions.width,
+      dimensions.height,
+      dimensions.depth,
+    )
+    const edgesGeometry = new THREE.EdgesGeometry(boxGeometry)
+    boxGeometry.dispose()
+    const edges = new THREE.LineSegments(
+      edgesGeometry,
+      new THREE.LineBasicMaterial({
+        color: TARGET_COLOR,
+        transparent: true,
+        opacity: 0.94,
+        depthTest: false,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    )
+    edges.position.y = cabinetCenterY
+    edges.renderOrder = 8
+    group.add(edges)
+
+    const fill = new THREE.Mesh(
+      new THREE.BoxGeometry(dimensions.width, dimensions.height, dimensions.depth),
+      new THREE.MeshBasicMaterial({
+        color: TARGET_COLOR,
+        transparent: true,
+        opacity: 0.08,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    )
+    fill.position.y = cabinetCenterY
+    fill.renderOrder = 7
+    group.add(fill)
+
+    const directionArrow = new THREE.ArrowHelper(
+      new THREE.Vector3(0, 0, 1),
+      new THREE.Vector3(0, cabinetCenterY, dimensions.depth / 2 + 0.02),
+      Math.max(0.42, dimensions.depth * 0.9),
+      TARGET_COLOR,
+      0.13,
+      0.085,
+    )
+    directionArrow.renderOrder = 9
+    group.add(directionArrow)
+
+    const dropGeometry = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, bodyTop + 0.08, 0),
+      new THREE.Vector3(0, -baseY / scaleY, 0),
+    ])
+    const drop = new THREE.Line(
+      dropGeometry,
+      new THREE.LineDashedMaterial({
+        color: TARGET_COLOR,
+        dashSize: 0.08,
+        gapSize: 0.06,
+        transparent: true,
+        opacity: 0.46,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    )
+    drop.computeLineDistances()
+    drop.renderOrder = 6
+    group.add(drop)
+    root.add(group)
+
+    const actual = actualById.get(target.id)
+    if (!actual) continue
+    const actualCenter = new THREE.Vector3(
+      actual.x,
+      actual.y - dimensions.height * Math.min(1, actual.y / bodyTop) / 2,
+      actual.z,
+    )
+    const targetCenter = new THREE.Vector3(
+      target.x,
+      target.y - dimensions.height * scaleY / 2,
+      target.z,
+    )
+    const movement = targetCenter.clone().sub(actualCenter)
+    const movementLength = movement.length()
+    if (movementLength <= 0.04) continue
+    const movementArrow = new THREE.ArrowHelper(
+      movement.normalize(),
+      actualCenter,
+      movementLength,
+      TARGET_COLOR,
+      Math.min(0.2, movementLength * 0.24),
+      Math.min(0.12, movementLength * 0.15),
+    )
+    movementArrow.name = `suggested-move-${target.id}`
+    movementArrow.renderOrder = 9
+    root.add(movementArrow)
+  }
+  targetRoot = root
+  requestRender()
+}
+
 function easeOutCubic(progress: number) {
   const clamped = Math.min(1, Math.max(0, progress))
   return 1 - (1 - clamped) ** 3
@@ -871,8 +1286,13 @@ function applyListenerPresentation(now: number) {
   if (layoutTransition) {
     presence = easeOutCubic((now - layoutTransition.startedAt) / layoutTransition.duration)
   }
+  const presenceScale = 0.92 + 0.08 * presence
   listenerVisual.body.position.y = -0.07 * (1 - presence)
-  listenerVisual.body.scale.setScalar(0.92 + 0.08 * presence)
+  listenerVisual.body.scale.set(
+    presenceScale,
+    presenceScale * listenerVisual.heightScale,
+    presenceScale,
+  )
   listenerVisual.material.opacity = 0.88 * presence
   listenerVisual.material.depthWrite = presence > 0.97
   listenerVisual.shadowMaterial.opacity = 0.28 * presence
@@ -947,9 +1367,15 @@ function updateVisualStates(allowPulse = true) {
 
 function syncMeasurementMarkers() {
   if (!measurementLayer) return
+  const listener = listenerPosition.value
   measurementLayer.update(
     props.measurementMarkers ?? [],
-    layoutData.value.listenerPosition,
+    [
+      listener[0],
+      scanData.value?.earHeight ?? listener[1],
+      listener[2],
+    ],
+    !!scanData.value,
   )
   requestRender()
 }
@@ -963,6 +1389,12 @@ function resize() {
   // Fit the full ring in the available area while preserving the orbit and user zoom.
   if (props.embedded) camera.zoom = Math.min(0.8, camera.aspect * 0.72)
   camera.updateProjectionMatrix()
+  if (
+    !cameraUserMoved
+    && (scanData.value || (props.showTargets && props.targets.length))
+  ) {
+    fitCameraToScene()
+  }
   requestRender()
 }
 
@@ -1020,6 +1452,7 @@ function renderFrame(now = window.performance.now()) {
   measurementLayer?.faceCamera(camera)
   renderer.render(scene, camera)
   projectPins(camera)
+  projectReadouts(camera)
   frameRunning = false
 
   if (controlsChanged || pulseActive || transitionActive) requestRender()
@@ -1051,9 +1484,39 @@ function selectInspection(channelId: SpeakerChannelId) {
 
 function fallbackPosition(position: [number, number, number]) {
   return {
-    left: `${50 + position[0] * 13}%`,
-    top: `${48 + position[2] * 11}%`,
+    left: `${Math.max(8, Math.min(92, 50 + position[0] * 13))}%`,
+    top: `${Math.max(8, Math.min(88, 48 + position[2] * 11))}%`,
   }
+}
+
+function fallbackReadoutPosition(speaker: ScannedSpeaker) {
+  return {
+    left: `${Math.max(12, Math.min(88, 50 + speaker.x * 13))}%`,
+    top: `${Math.max(16, Math.min(84, 42 + speaker.z * 11))}%`,
+  }
+}
+
+function formatCoordinate(value: number) {
+  const normalized = Math.abs(value) < 0.005 ? 0 : value
+  return normalized.toFixed(2)
+}
+
+function formatMeters(value: number) {
+  const normalized = Math.abs(value) < 0.005 ? 0 : value
+  return `${normalized.toFixed(2)}m`
+}
+
+function formatDegrees(value: number) {
+  const normalized = Math.abs(value) < 0.05 ? 0 : value
+  return `${Math.round(normalized)}°`
+}
+
+function formatScanReadout(speaker: ScannedSpeaker) {
+  return `X ${formatCoordinate(speaker.x)} · Z ${formatCoordinate(speaker.z)} · 箱顶 ${formatMeters(speaker.y)} · 朝向 ${formatDegrees(speaker.yaw)}`
+}
+
+function formatFallbackReadout(speaker: ScannedSpeaker) {
+  return `${formatCoordinate(speaker.x)},${formatCoordinate(speaker.z)} · ${formatMeters(speaker.y)} · ${formatDegrees(speaker.yaw)}`
 }
 
 function formatAngle(speaker: SpeakerPlacement) {
@@ -1066,7 +1529,12 @@ function formatAngle(speaker: SpeakerPlacement) {
 
 function disposeObject(object: THREE.Object3D) {
   object.traverse((child) => {
-    if (child instanceof THREE.Mesh || child instanceof THREE.Line || child instanceof THREE.LineSegments) {
+    if (
+      child instanceof THREE.Mesh
+      || child instanceof THREE.Line
+      || child instanceof THREE.LineSegments
+      || child instanceof THREE.LineLoop
+    ) {
       child.geometry?.dispose()
       const materials = Array.isArray(child.material) ? child.material : [child.material]
       materials.forEach((material) => material?.dispose())
@@ -1074,7 +1542,20 @@ function disposeObject(object: THREE.Object3D) {
   })
 }
 
-watch(() => props.layout, () => rebuildLayout())
+watch(
+  () => [props.layout, props.roomScan],
+  () => rebuildLayout(),
+  { deep: true },
+)
+watch(
+  () => [props.showTargets, props.targets],
+  () => {
+    syncTargetOverlay()
+    if (!cameraUserMoved && props.showTargets && props.targets.length) fitCameraToScene()
+    requestRender()
+  },
+  { deep: true },
+)
 watch(
   () => `${props.activeChannels.join(',')}::${props.inactiveChannels.join(',')}`,
   () => {
@@ -1099,16 +1580,27 @@ onUnmounted(() => {
   frameRunning = false
   resizeObserver?.disconnect()
   controls?.removeEventListener('change', requestRender)
+  controls?.removeEventListener('start', handleControlStart)
   controls?.dispose()
   measurementLayer?.dispose()
   if (measurementLayer?.group.parent) measurementLayer.group.parent.remove(measurementLayer.group)
   measurementLayer = null
   if (layoutRoot) disposeObject(layoutRoot)
+  targetRoot = null
+  layoutRoot = null
+  visuals.clear()
+  pickTargets.length = 0
   renderer?.dispose()
+  renderer?.forceContextLoss()
+  renderer = null
+  scene = null
+  camera = null
+  controls = null
   woodTexture?.dispose()
   woodTexture = null
   contactShadowTexture?.dispose()
   contactShadowTexture = null
+  resizeObserver = null
 })
 </script>
 
@@ -1183,6 +1675,102 @@ canvas:active { cursor: grabbing; }
 .fallback-speaker.inactive { opacity: .36; filter: saturate(.55); }
 .fallback-speaker.inspected:not(.active) { border-color: #4b9cb0; box-shadow: 0 0 0 2px rgba(75, 156, 176, .18), 0 4px 14px rgba(30, 73, 90, .12); }
 .fallback-speaker.active { border-color: #1287a5; background: #1287a5; color: #fff; box-shadow: 0 5px 16px rgba(18, 135, 165, .28); }
+.fallback-speaker.scan {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  width: 70px;
+  height: auto;
+  min-height: 38px;
+  padding: 3px 4px;
+  line-height: 1.1;
+}
+.fallback-speaker.scan small {
+  display: block;
+  max-width: 100%;
+  margin-top: 2px;
+  overflow: hidden;
+  font-size: 6px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scan-meta {
+  position: absolute;
+  z-index: 2;
+  top: var(--scan-top, 10px);
+  left: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: calc(100% - 24px);
+  pointer-events: none;
+}
+.scan-meta > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 7px;
+  border: 1px solid rgba(20, 126, 156, .22);
+  border-radius: 0;
+  background: rgba(255, 255, 255, .86);
+  color: #315c6d;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  backdrop-filter: blur(8px);
+}
+.scan-meta .target-legend { border-color: rgba(22, 119, 255, .32); color: #0e55c7; }
+.scan-meta i {
+  width: 8px;
+  height: 8px;
+  border: 1px solid #1677ff;
+  background: rgba(22, 119, 255, .12);
+}
+.scan-readout {
+  position: absolute;
+  z-index: 3;
+  max-width: calc(100% - 12px);
+  padding: 4px 6px;
+  overflow: hidden;
+  transform: translate(-50%, -50%);
+  border: 1px solid rgba(20, 126, 156, .26);
+  border-radius: 0;
+  background: rgba(255, 255, 255, .9);
+
+  color: #183f50;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  backdrop-filter: blur(8px);
+}
+.scan-readout strong {
+  display: block;
+  color: #147e9b;
+  font-size: 12px;
+  line-height: 1.2;
+}
+.scan-readout small {
+  display: block;
+  max-width: 100%;
+  margin-top: 1px;
+  overflow: hidden;
+  color: #4f6f7c;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+}
+.scan-readout.target {
+  border-color: rgba(22, 119, 255, .48);
+  background: rgba(242, 248, 255, .92);
+}
+.scan-readout.target strong { color: #0f57cc; }
+.scan-readout.target small { color: #3565a8; }
+.scan-readout .target-reading {
+  margin-top: 2px;
+  color: #0f57cc;
+}
 .compact header { padding: 12px 14px 8px; }
 .compact .stage { height: 210px; }
 .compact .speaker-list button { padding: 8px; }
@@ -1266,7 +1854,7 @@ canvas:active { cursor: grabbing; }
 }
 .placement-pin[aria-expanded="true"], .placement-pin:hover { background: #103b62; }
 .placement-note {
-  position: absolute; z-index: 3; bottom: 4px; left: 50%; width: min(95%, 470px);
+  position: absolute; z-index: 3; bottom: var(--note-bottom, 4px); left: 50%; width: min(95%, 470px);
   transform: translateX(-50%); max-height: 36%; overflow: auto; padding: 12px 16px;
   background: white; border-top: 2px solid #0067b8; color: #15334a; font-size: 13px;
 }

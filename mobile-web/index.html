@@ -127,6 +127,201 @@
     .remote-actions .secondary { border: 1px solid #d2d2d7; background: #fff; color: #1d1d1f; }
     .error-message { margin-top: 14px; color: #b42318; font-size: 14px; }
     .privacy { margin-top: 14px; font-size: 11px; text-align: center; }
+    .scan-panel button, .scan-overlay button, .scan-overlay input { border-radius: 0; }
+    .scan-panel {
+      margin-bottom: 16px;
+      padding: 16px;
+      border: 1px solid #d9e5f2;
+      border-radius: 0;
+      background: #f8fbff;
+    }
+    .scan-panel[hidden], .scan-result[hidden] { display: none; }
+    .scan-panel-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .scan-panel h2 { margin: 2px 0 0; font-size: 19px; }
+    .scan-badge {
+      flex: 0 0 auto;
+      padding: 4px 8px;
+      border-radius: 0;
+      background: #e8e8ed;
+      color: #515154;
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .scan-badge.ready { background: #e7f6eb; color: #187a31; }
+    .scan-badge.warn { background: #fff3df; color: #8a5600; }
+    .scan-badge.error { background: #fdecea; color: #b42318; }
+    .scan-panel p { margin-top: 10px; font-size: 13px; }
+    .scan-tools { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
+    .scan-tools label { color: #515154; font-size: 12px; font-weight: 600; }
+    .scan-tools input {
+      width: 104px;
+      min-height: 42px;
+      padding: 9px 11px;
+      border: 1px solid #c9d4df;
+      border-radius: 0;
+      background: #fff;
+      color: #1d1d1f;
+      font: inherit;
+      text-align: right;
+    }
+    .scan-panel > button { margin-top: 12px; }
+    .scan-result {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 0;
+      background: #edf8f0;
+      color: #25663a;
+      font-size: 12px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+    body.scan-active { overflow: hidden; }
+    .scan-xr-canvas {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+    .scan-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 1000;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 14px;
+      padding: max(14px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom));
+      color: #fff;
+      pointer-events: none;
+    }
+    .scan-overlay [hidden], .scan-overlay[hidden], .scan-reticle[hidden], .scan-toast[hidden] { display: none; }
+    .scan-overlay button, .scan-overlay input { pointer-events: auto; }
+    .scan-overlay-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    .scan-overlay-pill {
+      min-width: 0;
+      padding: 8px 12px;
+      overflow: hidden;
+      border-radius: 0;
+      background: rgba(0, 0, 0, .64);
+      font-size: 12px;
+      font-weight: 700;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      backdrop-filter: blur(10px);
+    }
+    .scan-cancel {
+      width: auto;
+      flex: 0 0 auto;
+      margin: 0;
+      padding: 9px 14px;
+      border-radius: 0;
+      background: rgba(0, 0, 0, .64);
+      color: #fff;
+      font-size: 13px;
+      backdrop-filter: blur(10px);
+    }
+    .scan-reticle {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 28px;
+      height: 28px;
+      margin: -14px 0 0 -14px;
+      border: 2px solid rgba(255, 255, 255, .88);
+      border-radius: 50%;
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, .35), inset 0 0 0 2px rgba(0, 0, 0, .18);
+      transition: border-color .16s ease, transform .16s ease, opacity .16s ease;
+    }
+    .scan-reticle::after {
+      content: "";
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: 4px;
+      height: 4px;
+      margin: -2px 0 0 -2px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .scan-reticle.stable { color: #5be37d; border-color: #5be37d; transform: scale(1.12); }
+    .scan-reticle.invalid { color: #ffb340; border-color: #ffb340; }
+    .scan-toast {
+      position: absolute;
+      left: 50%;
+      bottom: calc(45% + env(safe-area-inset-bottom));
+      z-index: 2;
+      max-width: calc(100% - 32px);
+      padding: 9px 13px;
+      border-radius: 0;
+      background: rgba(0, 0, 0, .84);
+      color: #fff;
+      font-size: 13px;
+      line-height: 1.35;
+      text-align: center;
+      opacity: 0;
+      transform: translate(-50%, 6px);
+      transition: opacity .18s ease, transform .18s ease;
+    }
+    .scan-toast.visible { opacity: 1; transform: translate(-50%, 0); }
+    #scanReview { max-height: 32vh; overflow-y: auto; }
+    #scanReview button { text-align: left; font-size: 13px; padding: 9px; border-radius: 0; background: #24435c; }
+    .scan-bottom {
+      max-height: 76vh;
+      overflow-y: auto;
+      width: min(100%, 520px);
+      margin: 0 auto;
+      padding: 16px;
+      border: 1px solid rgba(255, 255, 255, .14);
+      border-radius: 0;
+      background: rgba(18, 18, 20, .84);
+      box-shadow: 0 8px 32px rgba(0, 0, 0, .3);
+      pointer-events: auto;
+      backdrop-filter: blur(18px);
+    }
+    .scan-step-title { font-size: 18px; font-weight: 700; line-height: 1.3; }
+    .scan-step-hint { margin-top: 5px; color: rgba(255, 255, 255, .76); font-size: 13px; line-height: 1.45; }
+    .scan-stability { margin-top: 12px; }
+    .scan-stability-track { height: 5px; overflow: hidden; border-radius: 0; background: rgba(255, 255, 255, .18); }
+    .scan-stability-track span {
+      display: block;
+      width: 0;
+      height: 100%;
+      border-radius: inherit;
+      background: #ffb340;
+      transition: width .12s linear, background .18s ease;
+    }
+    .scan-stability.stable .scan-stability-track span { background: #5be37d; }
+    .scan-stability small { display: block; min-height: 17px; margin-top: 6px; color: rgba(255, 255, 255, .74); font-size: 12px; line-height: 1.4; }
+    .scan-ear {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid rgba(255, 255, 255, .14);
+      color: rgba(255, 255, 255, .82);
+      font-size: 13px;
+    }
+    .scan-ear input {
+      width: 104px;
+      min-height: 40px;
+      padding: 8px 10px;
+      border: 1px solid rgba(255, 255, 255, .28);
+      border-radius: 0;
+      background: rgba(255, 255, 255, .12);
+      color: #fff;
+      font: inherit;
+      text-align: right;
+    }
+    .scan-actions { display: grid; grid-template-columns: 1fr; gap: 8px; margin-top: 12px; }
+    .scan-actions.has-secondary { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); }
+    .scan-actions button { min-height: 46px; margin: 0; padding: 11px 14px; }
+    .scan-actions .secondary { border: 1px solid rgba(255, 255, 255, .28); background: rgba(255, 255, 255, .1); color: #fff; }
+    .scan-privacy { margin-top: 10px; color: rgba(255, 255, 255, .58); font-size: 11px; line-height: 1.4; text-align: center; }
     @media (prefers-color-scheme: dark) {
       :root, body { background: #000; color: #f5f5f7; }
       .card { background: #1c1c1e; border-color: #38383a; }
@@ -139,14 +334,24 @@
       .auth-result { background: #173521; color: #9fe0ae; }
       .placement-hint { border-color: #334251; color: #a9c9d8; }
       .remote-actions .secondary { border-color: #4a4a4d; background: #2c2c2e; color: #f5f5f7; }
+      .scan-panel { border-color: #334251; background: #18202a; }
+      .scan-badge { background: #2c2c2e; color: #aeaeb2; }
+      .scan-badge.ready { background: #173521; color: #9fe0ae; }
+      .scan-badge.warn { background: #3a2a12; color: #ffd18a; }
+      .scan-badge.error { background: #3b1b1b; color: #ff9f98; }
+      .scan-tools label { color: #c7c7cc; }
+      .scan-tools input { border-color: #4a4a4d; background: #2c2c2e; color: #f5f5f7; }
+      .scan-result { background: #173521; color: #9fe0ae; }
     }
     @media (max-width: 360px) {
       .remote-actions { grid-template-columns: 1fr; }
       .remote-actions .primary:last-child:nth-child(odd) { grid-column: auto; }
+      .scan-actions.has-secondary { grid-template-columns: 1fr; }
     }
     @media (prefers-reduced-motion: reduce) {
       .meter > div, .workflow-progress span { transition: none; }
       button.tap-feedback { animation: none; filter: brightness(.88); }
+      .scan-reticle, .scan-toast, .scan-stability-track span { transition: none; }
     }
   </style>
 </head>
@@ -177,6 +382,22 @@
         <div id="authError" class="auth-error" role="alert"></div>
       </section>
       <div id="authResult" class="auth-result" hidden></div>
+      <section id="scanPanel" class="scan-panel" hidden>
+        <div class="scan-panel-header">
+          <div>
+            <span class="eyebrow">可选 · 空间扫描</span>
+            <h2>采集音箱位置</h2>
+          </div>
+          <span id="scanBadge" class="scan-badge">等待配置</span>
+        </div>
+        <p id="scanHint">连接桌面端并收到扫描配置后可用。</p>
+        <div class="scan-tools">
+          <label for="earHeightInput">耳高（米）</label>
+          <input id="earHeightInput" type="number" inputmode="decimal" min="0.3" max="2.2" step="0.01" value="1.20">
+        </div>
+        <button id="scanButton" type="button" disabled>开始扫描</button>
+        <div id="scanResult" class="scan-result" hidden></div>
+      </section>
       <section class="workflow" aria-live="polite">
         <span id="workflowEyebrow" class="eyebrow">等待桌面端</span>
         <h2 id="workflowTitle">准备测量</h2>
@@ -200,6 +421,34 @@
     </section>
   </main>
 
+  <div id="scanOverlay" class="scan-overlay" hidden aria-hidden="true">
+    <div class="scan-overlay-top">
+      <span id="scanOverlayStep" class="scan-overlay-pill">房间扫描</span>
+      <button id="scanCancelButton" class="scan-cancel" type="button">取消</button>
+    </div>
+    <div id="scanReticle" class="scan-reticle" aria-hidden="true"></div>
+    <div id="scanToast" class="scan-toast" role="status" aria-live="polite"></div>
+    <section class="scan-bottom" aria-live="polite">
+      <div id="scanOverlayTitle" class="scan-step-title">准备扫描</div>
+      <p id="scanOverlayHint" class="scan-step-hint"></p>
+      <div id="scanReview" hidden></div>
+      <div id="scanStability" class="scan-stability">
+        <div class="scan-stability-track"><span id="scanStabilityFill"></span></div>
+        <small id="scanStabilityText">正在寻找可命中的表面</small>
+      </div>
+      <label class="scan-ear" for="scanEarHeight">
+        <span>耳高（米）</span>
+        <input id="scanEarHeight" type="number" inputmode="decimal" min="0.3" max="2.2" step="0.01" value="1.20">
+      </label>
+      <div id="scanActions" class="scan-actions">
+        <button id="scanRetryButton" class="secondary" type="button" hidden>重测上一声道</button>
+        <button id="scanCaptureButton" type="button" disabled>确认地面与朝向</button>
+      </div>
+      <p class="scan-privacy">仅在本机计算命中位置，不保存或上传相机画面。</p>
+    </section>
+  </div>
+
+  <script src="./depth-scan.js"></script>
   <script type="module">
     const statusDot = document.querySelector('#statusDot')
     const statusText = document.querySelector('#statusText')
@@ -230,6 +479,26 @@
     const guestButton = document.querySelector('#guestButton')
     const authError = document.querySelector('#authError')
     const authResult = document.querySelector('#authResult')
+    const scanPanel = document.querySelector('#scanPanel')
+    const scanBadge = document.querySelector('#scanBadge')
+    const scanHint = document.querySelector('#scanHint')
+    const earHeightInput = document.querySelector('#earHeightInput')
+    const scanButton = document.querySelector('#scanButton')
+    const scanResult = document.querySelector('#scanResult')
+    const scanOverlay = document.querySelector('#scanOverlay')
+    const scanOverlayStep = document.querySelector('#scanOverlayStep')
+    const scanCancelButton = document.querySelector('#scanCancelButton')
+    const scanReticle = document.querySelector('#scanReticle')
+    const scanToast = document.querySelector('#scanToast')
+    const scanOverlayTitle = document.querySelector('#scanOverlayTitle')
+    const scanOverlayHint = document.querySelector('#scanOverlayHint')
+    const scanStability = document.querySelector('#scanStability')
+    const scanStabilityFill = document.querySelector('#scanStabilityFill')
+    const scanStabilityText = document.querySelector('#scanStabilityText')
+    const scanEarHeight = document.querySelector('#scanEarHeight')
+    const scanActions = document.querySelector('#scanActions')
+    const scanRetryButton = document.querySelector('#scanRetryButton')
+    const scanCaptureButton = document.querySelector('#scanCaptureButton')
     const pair = new URLSearchParams(location.search).get('pair')
 
     let connection
@@ -250,6 +519,47 @@
     let authMode = 'login'
     let authResolved = false
     let authPending = false
+    let lastWorkflowCommand = null
+    const DEFAULT_EAR_HEIGHT = 1.2
+    const EAR_HEIGHT_MIN = 0.3
+    const EAR_HEIGHT_MAX = 2.2
+    const SCAN_STABLE_MS = 560
+    let earHeight = DEFAULT_EAR_HEIGHT
+    let scanConfig = null
+    let scanSupportChecked = false
+    let scanSupported = false
+    let scanSupportMessage = '正在检查 WebXR AR 支持…'
+    let scanStarting = false
+    let scanCancelRequested = false
+    let scanComplete = false
+    let scanError = ''
+    let scanSession = null
+    let scanReferenceSpace = null
+    let scanViewerSpace = null
+    let scanHitTestSource = null
+    let scanCanvas = null
+    let scanGl = null
+    let scanLayer = null
+    let scanFrameRequest = 0
+    const reviewList = document.querySelector('#scanReview')
+    let depthScanner = null
+    let scanPhase = 'idle'
+    let scanChannelIndex = 0
+    let scanGround = null
+    let scanFirstCorner = null
+    let scanSpeakers = []
+    let scanCurrentHit = null
+    let scanCurrentViewer = null
+    let scanLastRenderTime = 0
+    let scanToastTimer = 0
+    let scanStabilityState = {
+      anchor: null,
+      viewerAnchor: null,
+      since: 0,
+      progress: 0,
+      stable: false,
+    }
+    let scanLastEvaluation = { valid: false, hint: '正在寻找可命中的表面' }
 
     function setStatus(text, state = '') {
       statusText.textContent = text
@@ -352,6 +662,964 @@
       guestButton.textContent = '正在同步游客状态…'
     }
 
+    function isScanBusy() {
+      return scanStarting || Boolean(scanSession) || scanPhase !== 'idle'
+    }
+
+    function scanConflictReason() {
+      if (channel?.readyState !== 'open') return '尚未连接桌面端'
+      if (scanSupportChecked && !scanSupported) return scanSupportMessage
+      if (!scanConfig) return '等待桌面端发送扫描配置'
+      if (recording || workflowBusy || activeCaptureId) {
+        return '当前正在测量，请先结束录音后再开始扫描'
+      }
+      return ''
+    }
+
+    function updateScanControls() {
+      const connected = channel?.readyState === 'open'
+      scanPanel.hidden = !connected || !scanConfig
+      if (!connected) {
+        scanBadge.textContent = '等待连接'
+        scanBadge.className = 'scan-badge'
+        scanHint.textContent = '连接桌面端并收到扫描配置后可用。'
+        scanButton.disabled = true
+        scanButton.textContent = '开始扫描'
+        return
+      }
+      if (isScanBusy()) {
+        scanBadge.textContent = '扫描中'
+        scanBadge.className = 'scan-badge ready'
+        scanHint.textContent = 'AR 扫描进行中，请在手机覆盖层中完成采集。'
+        scanButton.disabled = true
+        scanButton.textContent = '扫描中…'
+        return
+      }
+      if (!scanSupportChecked) {
+        scanBadge.textContent = '检查中'
+        scanBadge.className = 'scan-badge'
+        scanHint.textContent = scanSupportMessage
+        scanButton.disabled = true
+        scanButton.textContent = '开始扫描'
+        return
+      }
+      if (!scanSupported) {
+        scanBadge.textContent = '不支持'
+        scanBadge.className = 'scan-badge error'
+        scanHint.textContent = scanSupportMessage
+        scanButton.disabled = true
+        scanButton.textContent = '无法扫描'
+        return
+      }
+      if (!scanConfig) {
+        scanBadge.textContent = '等待配置'
+        scanBadge.className = 'scan-badge'
+        scanHint.textContent = '等待声道配置。'
+        scanButton.disabled = true
+        scanButton.textContent = '开始扫描'
+        return
+      }
+      const conflict = scanConflictReason()
+      if (conflict) {
+        scanBadge.textContent = '测量中'
+        scanBadge.className = 'scan-badge warn'
+        scanHint.textContent = conflict
+        scanButton.disabled = true
+        scanButton.textContent = '开始扫描'
+        return
+      }
+      if (scanError) {
+        scanBadge.textContent = '扫描失败'
+        scanBadge.className = 'scan-badge error'
+        scanHint.textContent = scanError
+        scanButton.disabled = false
+        scanButton.textContent = '重试扫描'
+        return
+      }
+      scanBadge.textContent = scanComplete ? '已完成' : '可扫描'
+      scanBadge.className = 'scan-badge ready'
+      scanHint.textContent = scanComplete
+        ? '扫描结果已发送给桌面端，可重新扫描覆盖。'
+        : `${scanConfig.layout} · 从听音位开始，无需贴纸。`
+      scanButton.disabled = false
+      scanButton.textContent = scanComplete ? '重新扫描' : '开始扫描'
+    }
+
+    async function detectScanSupport() {
+      scanSupportMessage = '正在检查 WebXR AR 支持…'
+      updateScanControls()
+      if (!window.isSecureContext) {
+        scanSupportChecked = true
+        scanSupported = false
+        scanSupportMessage = 'WebXR 需要 HTTPS 安全页面，当前页面无法启动 AR 扫描。'
+        updateScanControls()
+        return
+      }
+      if (!navigator.xr) {
+        scanSupportChecked = true
+        scanSupported = false
+        scanSupportMessage = '当前浏览器不支持 WebXR AR，请使用支持 沉浸式 AR 与 DOM Overlay 的浏览器。'
+        updateScanControls()
+        return
+      }
+      try {
+        scanSupported = await navigator.xr.isSessionSupported('immersive-ar')
+        scanSupportMessage = scanSupported
+          ? 'WebXR AR 可用'
+          : '当前设备或浏览器不支持 WebXR AR（需要 immersive-ar、hit-test 和 dom-overlay）。'
+      } catch (error) {
+        scanSupported = false
+        scanSupportMessage = `无法检查 WebXR AR 支持：${error?.message || error}`
+      }
+      scanSupportChecked = true
+      updateScanControls()
+    }
+
+    function receiveScanConfig(command) {
+      const rawChannels = Array.isArray(command.channels) ? command.channels : []
+      const channels = []
+      const seen = new Set()
+      for (const item of rawChannels) {
+        const id = typeof item?.id === 'string' ? item.id.trim() : String(item?.id ?? '').trim()
+        if (!id || seen.has(id)) continue
+        seen.add(id)
+        channels.push({
+          id,
+          label: typeof item?.label === 'string' && item.label.trim() ? item.label.trim() : id,
+        })
+      }
+      const layout = typeof command.layout === 'string' ? command.layout.trim() : ''
+      if (!layout || !channels.length || channels.length !== rawChannels.length) {
+        scanConfig = null
+        scanComplete = false
+        scanError = ''
+        scanResult.hidden = true
+        if (isScanBusy()) cancelScanSession()
+        updateScanControls()
+        return
+      }
+      if (isScanBusy()) cancelScanSession()
+      scanConfig = { layout, channels }
+      scanComplete = false
+      scanError = ''
+      scanResult.hidden = true
+      scanResult.textContent = ''
+      scanSpeakers = []
+      scanChannelIndex = 0
+      scanGround = null
+      scanFirstCorner = null
+      scanPhase = 'idle'
+      updateScanControls()
+    }
+
+    function resetScanState() {
+      scanPhase = 'initializing'
+      scanChannelIndex = 0
+      scanGround = null
+      scanFirstCorner = null
+      scanSpeakers = []
+      scanCurrentHit = null
+      scanCurrentViewer = null
+      scanLastRenderTime = 0
+      scanLastEvaluation = { valid: false, hint: '正在启动 WebXR AR…' }
+      resetScanStability()
+    }
+
+    function resetScanStability() {
+      scanStabilityState = {
+        anchor: null,
+        viewerAnchor: null,
+        since: 0,
+        progress: 0,
+        stable: false,
+      }
+    }
+
+    function createScanGlContext() {
+      const canvas = document.createElement('canvas')
+      canvas.className = 'scan-xr-canvas'
+      canvas.setAttribute('aria-hidden', 'true')
+      const ratio = Math.min(window.devicePixelRatio || 1, 2)
+      canvas.width = Math.max(1, Math.round(window.innerWidth * ratio))
+      canvas.height = Math.max(1, Math.round(window.innerHeight * ratio))
+      document.body.append(canvas)
+      const attributes = {
+        alpha: true,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        preserveDrawingBuffer: false,
+        xrCompatible: true,
+      }
+      const gl = canvas.getContext('webgl2', attributes) || canvas.getContext('webgl', attributes)
+      if (!gl) {
+        canvas.remove()
+        throw new Error('无法初始化 WebGL，AR 扫描不可用')
+      }
+      scanCanvas = canvas
+      scanGl = gl
+    }
+
+    function showScanOverlay() {
+      scanOverlay.hidden = false
+      scanOverlay.setAttribute('aria-hidden', 'false')
+      document.body.classList.add('scan-active')
+    }
+
+    function hideScanOverlay() {
+      scanOverlay.hidden = true
+      scanOverlay.setAttribute('aria-hidden', 'true')
+      document.body.classList.remove('scan-active')
+    }
+
+    function showScanToast(message, duration = 2200) {
+      window.clearTimeout(scanToastTimer)
+      scanToast.textContent = message
+      scanToast.hidden = false
+      scanToast.classList.remove('visible')
+      void scanToast.offsetWidth
+      scanToast.classList.add('visible')
+      scanToastTimer = window.setTimeout(() => {
+        scanToast.classList.remove('visible')
+        scanToastTimer = window.setTimeout(() => {
+          scanToast.hidden = true
+        }, 200)
+      }, duration)
+    }
+
+    function hideScanToast() {
+      window.clearTimeout(scanToastTimer)
+      scanToast.classList.remove('visible')
+      scanToast.hidden = true
+      scanToast.textContent = ''
+    }
+
+    function describeScanError(error) {
+      const name = error?.name || ''
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        return '相机权限被拒绝，请在浏览器设置中允许相机访问后重试。'
+      }
+      if (name === 'SecurityError') {
+        return 'WebXR 需要 HTTPS 安全页面，请重新打开安全配对地址。'
+      }
+      if (name === 'NotSupportedError' || name === 'InvalidStateError') {
+        return '无法启动 WebXR AR 会话，请确认设备支持 immersive-ar、hit-test 和 dom-overlay，并关闭占用相机的应用。'
+      }
+      return `无法启动 AR 扫描：${error?.message || error}`
+    }
+
+    async function startScan() {
+      if (isScanBusy()) return
+      const conflict = scanConflictReason()
+      if (conflict) {
+        scanError = conflict
+        updateScanControls()
+        return
+      }
+      scanStarting = true
+      scanCancelRequested = false
+      scanComplete = false
+      scanError = ''
+      scanResult.hidden = true
+      resetScanState()
+      showScanOverlay()
+      renderScanOverlay(true)
+      updateScanControls()
+      try {
+        if (!window.isSecureContext) {
+          throw new DOMException('WebXR requires a secure context', 'SecurityError')
+        }
+        if (!navigator.xr) {
+          throw new DOMException('WebXR is unavailable', 'NotSupportedError')
+        }
+        createScanGlContext()
+        const session = await navigator.xr.requestSession('immersive-ar', {
+          requiredFeatures: ['hit-test', 'dom-overlay'],
+          optionalFeatures: ['local-floor', 'depth-sensing'],
+          depthSensing: {
+            usagePreference: ['cpu-optimized'],
+            dataFormatPreference: ['luminance-alpha', 'float32'],
+          },
+          domOverlay: { root: scanOverlay },
+        })
+        scanSession = session
+        session.addEventListener('end', handleScanSessionEnd)
+        if (scanCancelRequested) {
+          await session.end().catch(() => {})
+          return
+        }
+        if (typeof scanGl.makeXRCompatible === 'function') {
+          await scanGl.makeXRCompatible()
+        }
+        if (scanSession !== session || scanCancelRequested) {
+          if (scanSession === session) await session.end().catch(() => {})
+          return
+        }
+        if (!window.XRWebGLLayer) {
+          throw new DOMException('XRWebGLLayer is unavailable', 'NotSupportedError')
+        }
+        scanLayer = new XRWebGLLayer(session, scanGl, {
+          alpha: true,
+          antialias: false,
+          ignoreDepthValues: true,
+        })
+        session.updateRenderState({ baseLayer: scanLayer })
+        scanReferenceSpace = await session.requestReferenceSpace('local')
+        scanViewerSpace = await session.requestReferenceSpace('viewer')
+        scanHitTestSource = await session.requestHitTestSource({ space: scanViewerSpace })
+        if (scanSession !== session || scanCancelRequested) {
+          if (scanSession === session) await session.end().catch(() => {})
+          return
+        }
+        scanStarting = false
+        scanPhase = 'ground'
+        scanLastEvaluation = { valid: false, hint: '请将准星对准听音位正前方地面' }
+        resetScanStability()
+        renderScanOverlay(true)
+        scanFrameRequest = session.requestAnimationFrame(onScanXRFrame)
+      } catch (error) {
+        const wasCancelled = scanCancelRequested
+        const activeSession = scanSession
+        if (activeSession) {
+          await activeSession.end().catch(() => {})
+        }
+        cleanupScanSession()
+        if (!wasCancelled) {
+          scanError = describeScanError(error)
+          updateScanControls()
+        }
+      }
+    }
+
+    async function endScanSession(reason = 'cancelled') {
+      if (reason !== 'completed') scanCancelRequested = true
+      const session = scanSession
+      if (!session) {
+        cleanupScanSession()
+        return
+      }
+      scanCaptureButton.disabled = true
+      scanRetryButton.disabled = true
+      try {
+        await session.end()
+      } catch {
+        cleanupScanSession()
+      }
+    }
+
+    function cancelScanSession() {
+      if (!scanStarting && !scanSession) return
+      scanCancelRequested = true
+      if (scanSession) {
+        showScanToast('正在结束扫描…', 1200)
+        void endScanSession('cancelled')
+      } else {
+        showScanToast('正在取消扫描…', 1200)
+      }
+    }
+
+    function handleScanSessionEnd() {
+      cleanupScanSession()
+    }
+
+    function cleanupScanSession() {
+      depthScanner = null
+      reviewList.replaceChildren()
+      if (scanSession && scanFrameRequest) {
+        try {
+          scanSession.cancelAnimationFrame(scanFrameRequest)
+        } catch {
+          // The session may already be ending.
+        }
+      }
+      scanFrameRequest = 0
+      if (scanHitTestSource) {
+        try {
+          void scanHitTestSource.cancel().catch(() => {})
+        } catch {
+          // Ignore cleanup failures from an already ended session.
+        }
+      }
+      scanHitTestSource = null
+      scanReferenceSpace = null
+      scanViewerSpace = null
+      scanLayer = null
+      if (scanGl) {
+        try {
+          scanGl.getExtension('WEBGL_lose_context')?.loseContext()
+        } catch {
+          // Ignore context cleanup failures.
+        }
+      }
+      scanGl = null
+      if (scanCanvas) {
+        scanCanvas.remove()
+        scanCanvas = null
+      }
+      scanSession = null
+      scanStarting = false
+      scanCancelRequested = false
+      scanPhase = 'idle'
+      scanChannelIndex = 0
+      scanGround = null
+      scanFirstCorner = null
+      scanSpeakers = []
+      scanCurrentHit = null
+      scanCurrentViewer = null
+      scanLastEvaluation = { valid: false, hint: '正在寻找可命中的表面' }
+      resetScanStability()
+      hideScanToast()
+      hideScanOverlay()
+      updateScanControls()
+      if (lastWorkflowCommand) renderWorkflow(lastWorkflowCommand)
+    }
+
+    function copyPoint(point) {
+      return { x: point.x, y: point.y, z: point.z }
+    }
+
+    function rotateVectorByQuaternion(vector, quaternion) {
+      const x = Number(quaternion?.x) || 0
+      const y = Number(quaternion?.y) || 0
+      const z = Number(quaternion?.z) || 0
+      const w = Number(quaternion?.w) || 1
+      const xx = x * x
+      const yy = y * y
+      const zz = z * z
+      const xy = x * y
+      const xz = x * z
+      const yz = y * z
+      const wx = w * x
+      const wy = w * y
+      const wz = w * z
+      return {
+        x: (1 - 2 * (yy + zz)) * vector.x + 2 * (xy - wz) * vector.y + 2 * (xz + wy) * vector.z,
+        y: 2 * (xy + wz) * vector.x + (1 - 2 * (xx + zz)) * vector.y + 2 * (yz - wx) * vector.z,
+        z: 2 * (xz - wy) * vector.x + 2 * (yz + wx) * vector.y + (1 - 2 * (xx + yy)) * vector.z,
+      }
+    }
+
+    function worldToScan(position, ground) {
+      if (!ground || !position) return null
+      const dx = position.x - ground.origin.x
+      const dz = position.z - ground.origin.z
+      return {
+        x: dx * ground.right.x + dz * ground.right.z,
+        y: position.y - ground.origin.y,
+        z: -(dx * ground.forward.x + dz * ground.forward.z),
+      }
+    }
+
+    function evaluateScanHit(hit, viewer) {
+      if (!hit || !viewer) {
+        return { valid: false, hint: '请缓慢移动手机，将准星对准可命中的表面' }
+      }
+      if (scanPhase === 'ground') {
+        const horizontal = Math.hypot(hit.position.x - viewer.x, hit.position.z - viewer.z)
+        const drop = viewer.y - hit.position.y
+        if (horizontal < 0.25) {
+          return { valid: false, hint: '请将准星对准正前方至少 0.3 米处的地面' }
+        }
+        if (drop < 0.25) {
+          return { valid: false, hint: '请向下瞄准听音位正前方的水平地面' }
+        }
+        const normal = rotateVectorByQuaternion({ x: 0, y: 1, z: 0 }, hit.orientation)
+        if (Math.abs(normal.y) < 0.93) {
+          return { valid: false, hint: '检测到的表面不是水平地面，请重新瞄准地面' }
+        }
+        return { valid: true, hint: '地面位置有效，请保持稳定' }
+      }
+      if (!scanGround) {
+        return { valid: false, hint: '请先完成地面与朝向校准' }
+      }
+      const point = worldToScan(hit.position, scanGround)
+      const distance = Math.hypot(point.x, point.z)
+      if (distance < 0.15 || distance > 10) {
+        return { valid: false, hint: '位置超出合理范围，请靠近音箱后重试' }
+      }
+      if (point.y < 0.02 || point.y > 3.2) {
+        return { valid: false, hint: '请将准星对准箱体正面的上角边缘' }
+      }
+      return { valid: true, hint: '命中位置有效，请保持稳定' }
+    }
+
+    function updateScanStability(hitPoint, viewerPoint, now) {
+      const threshold = scanPhase === 'ground' ? 0.045 : 0.028
+      const anchor = scanStabilityState.anchor
+      const viewerAnchor = scanStabilityState.viewerAnchor
+      const moved = !anchor
+        || Math.hypot(hitPoint.x - anchor.x, hitPoint.y - anchor.y, hitPoint.z - anchor.z) > threshold
+        || (
+          scanPhase === 'ground'
+          && (
+            !viewerAnchor
+            || Math.hypot(
+              viewerPoint.x - viewerAnchor.x,
+              viewerPoint.y - viewerAnchor.y,
+              viewerPoint.z - viewerAnchor.z,
+            ) > threshold
+          )
+        )
+      if (moved) {
+        scanStabilityState.anchor = copyPoint(hitPoint)
+        scanStabilityState.viewerAnchor = copyPoint(viewerPoint)
+        scanStabilityState.since = now
+        scanStabilityState.progress = 0
+        scanStabilityState.stable = false
+        return
+      }
+      scanStabilityState.progress = Math.min(1, Math.max(0, (now - scanStabilityState.since) / SCAN_STABLE_MS))
+      scanStabilityState.stable = scanStabilityState.progress >= 1
+    }
+
+    function onScanXRFrame(time, frame) {
+      const session = scanSession
+      if (!session) return
+      try {
+        scanFrameRequest = session.requestAnimationFrame(onScanXRFrame)
+      } catch {
+        return
+      }
+      if (scanGl && scanLayer) {
+        scanGl.bindFramebuffer(scanGl.FRAMEBUFFER, scanLayer.framebuffer)
+        scanGl.clearColor(0, 0, 0, 0)
+        scanGl.clear(scanGl.COLOR_BUFFER_BIT)
+      }
+      if (scanPhase === 'review' || scanCancelRequested) return
+      const viewerPose = scanReferenceSpace ? frame.getViewerPose(scanReferenceSpace) : null
+      if (!viewerPose || !scanHitTestSource) {
+        scanCurrentViewer = null
+        scanCurrentHit = null
+        scanLastEvaluation = { valid: false, hint: '请缓慢移动手机以识别周围表面' }
+        resetScanStability()
+        renderScanOverlay(false, time)
+        return
+      }
+      if (scanPhase === 'sweep') {
+        try {
+          const view = viewerPose.views[0]
+          const depth = frame.getDepthInformation(view)
+          if (depth) {
+            depthScanner.observe(time, view, depth, point => worldToScan(point, scanGround))
+            scanSpeakers = depthScanner.candidates(scanConfig.channels)
+          }
+        } catch {
+          nextMissingChannel()
+        }
+        renderScanOverlay(false, time)
+        return
+      }
+      const viewer = viewerPose.transform.position
+      let hit = null
+      const results = frame.getHitTestResults(scanHitTestSource)
+      if (results.length) {
+        const hitPose = results[0].getPose(scanReferenceSpace)
+        if (hitPose) {
+          hit = {
+            position: hitPose.transform.position,
+            orientation: hitPose.transform.orientation,
+          }
+        }
+      }
+      scanCurrentViewer = copyPoint(viewer)
+      scanCurrentHit = hit
+        ? {
+            position: copyPoint(hit.position),
+            orientation: {
+              x: hit.orientation.x,
+              y: hit.orientation.y,
+              z: hit.orientation.z,
+              w: hit.orientation.w,
+            },
+          }
+        : null
+      scanLastEvaluation = evaluateScanHit(scanCurrentHit, scanCurrentViewer)
+      if (!scanLastEvaluation.valid) {
+        resetScanStability()
+      } else {
+        updateScanStability(scanCurrentHit.position, scanCurrentViewer, time)
+      }
+      renderScanOverlay(false, time)
+    }
+
+    function currentScanChannel() {
+      return scanConfig?.channels?.[scanChannelIndex] || null
+    }
+
+    function canFinishScan() {
+      return Boolean(
+        scanConfig
+        && scanSpeakers.length === scanConfig.channels.length
+        && channel?.readyState === 'open'
+        && readEarHeight() !== null,
+      )
+    }
+
+    function renderScanOverlay(force = false, time = performance.now()) {
+      if (scanOverlay.hidden) return
+      if (!force && time - scanLastRenderTime < 75) return
+      scanLastRenderTime = time
+      const channels = scanConfig?.channels || []
+      const channel = currentScanChannel()
+      let step = '房间扫描'
+      let title = '准备扫描'
+      let hint = ''
+      let captureLabel = '确认地面与朝向'
+      let showReticle = true
+      if (scanPhase === 'initializing') {
+        step = '启动 AR'
+        title = '正在启动 WebXR AR'
+        hint = '请允许相机权限，并将手机对准听音位正前方地面。'
+        captureLabel = '正在启动…'
+      } else if (scanPhase === 'ground') {
+        step = '步骤 1 · 地面与朝向'
+        title = '确定地面和正前方向'
+        hint = '站在听音位，将准星对准正前方地面。保持稳定后确认。'
+        captureLabel = '确认地面与朝向'
+      } else if (scanPhase === 'sweep') {
+        step = `环扫 · ${scanSpeakers.length}/${channels.length}`
+        title = '缓慢转一圈，每只音箱停留约一秒'
+        hint = '保持箱顶和两侧入镜。未识别的音箱可单独补测。'
+        captureLabel = scanSpeakers.length === channels.length ? '核对识别结果' : '结束环扫并补测'
+        showReticle = false
+      } else if (scanPhase === 'left') {
+        step = `声道 ${scanChannelIndex + 1}/${channels.length} · 左上角`
+        title = `${channel?.label || '当前声道'} · 左上角`
+        hint = '从音箱正面看，将准星对准箱体正面的左上角。'
+        captureLabel = '采集左上角'
+      } else if (scanPhase === 'right') {
+        step = `声道 ${scanChannelIndex + 1}/${channels.length} · 右上角`
+        title = `${channel?.label || '当前声道'} · 右上角`
+        hint = '保持与左上角相同高度，将准星对准箱体正面的右上角。'
+        captureLabel = '采集右上角'
+      } else if (scanPhase === 'review') {
+        step = `核对 · ${scanSpeakers.length}/${channels.length} 个声道`
+        title = '核对音箱位置'
+        hint = '水平距离 · 箱顶离地 · 朝向。点选一行可补测。'
+        captureLabel = '完成并发送'
+        showReticle = false
+      }
+      reviewList.hidden = scanPhase !== 'review'
+      if (!reviewList.hidden && force) {
+        reviewList.replaceChildren(...scanSpeakers.map(s => {
+          const button = document.createElement('button')
+          button.type = 'button'
+          const label = channels.find(c => c.id === s.id)?.label
+          button.textContent = `${label} · ${Math.hypot(s.x,s.z).toFixed(2)} m · ${s.y.toFixed(2)} m · ${Math.round(s.yaw)}°`
+          button.onclick = () => {
+            scanSpeakers = scanSpeakers.filter(other => other !== s)
+            nextMissingChannel()
+          }
+          return button
+        }))
+      }
+      scanOverlayStep.textContent = step
+      scanOverlayTitle.textContent = title
+      scanOverlayHint.textContent = hint
+      scanReticle.hidden = !showReticle
+      scanEarHeight.closest('label').hidden = scanPhase !== 'review'
+      scanStability.hidden = scanPhase === 'review'
+
+      let stabilityText = '正在寻找可命中的表面'
+      let stabilityProgress = 0
+      let stable = false
+      let reticleClass = ''
+      if (scanPhase === 'review') {
+        stabilityText = `已记录 ${scanSpeakers.length} 个声道位置`
+        stabilityProgress = 1
+        stable = true
+      } else if (scanPhase === 'sweep') {
+        stabilityProgress = scanSpeakers.length / channels.length
+        stabilityText = channels.filter(c => scanSpeakers.some(s => s.id === c.id)).map(c => c.label).join(' · ') || '正在寻找箱体轮廓…'
+      } else if (scanPhase === 'initializing') {
+        stabilityText = '正在启动 WebXR AR…'
+      } else if (!scanLastEvaluation.valid) {
+        stabilityText = scanLastEvaluation.hint
+        reticleClass = 'invalid'
+      } else {
+        stabilityProgress = scanStabilityState.progress
+        stable = scanStabilityState.stable
+        stabilityText = stable
+          ? '位置稳定，可以采集'
+          : `保持稳定 ${Math.round(stabilityProgress * 100)}%`
+        reticleClass = stable ? 'stable' : ''
+      }
+      scanStability.classList.toggle('stable', stable)
+      scanStabilityFill.style.width = `${Math.round(stabilityProgress * 100)}%`
+      scanStabilityText.textContent = stabilityText
+      scanReticle.className = `scan-reticle ${reticleClass}`.trim()
+
+      let retryLabel = ''
+      if (scanPhase === 'right') {
+        retryLabel = '重测当前声道'
+      } else if (scanPhase === 'left' && scanSpeakers.length > 0) {
+        retryLabel = '重测上一声道'
+      }
+      scanRetryButton.hidden = !retryLabel
+      scanRetryButton.disabled = false
+      scanRetryButton.textContent = retryLabel || '重测上一声道'
+      scanActions.classList.toggle('has-secondary', Boolean(retryLabel))
+      scanCaptureButton.textContent = captureLabel
+      if (scanPhase === 'review') {
+        scanCaptureButton.disabled = !canFinishScan()
+      } else if (scanPhase === 'sweep') {
+        scanCaptureButton.disabled = false
+      } else {
+        scanCaptureButton.disabled = scanPhase === 'initializing'
+          || !scanLastEvaluation.valid
+          || !scanStabilityState.stable
+      }
+    }
+
+    function roundNumber(value, digits = 4) {
+      const factor = 10 ** digits
+      const rounded = Math.round(value * factor) / factor
+      return Object.is(rounded, -0) ? 0 : rounded
+    }
+
+    function readEarHeight() {
+      const mainValue = Number(earHeightInput.value)
+      const overlayValue = Number(scanEarHeight.value)
+      if (
+        !Number.isFinite(mainValue)
+        || mainValue < EAR_HEIGHT_MIN
+        || mainValue > EAR_HEIGHT_MAX
+        || !Number.isFinite(overlayValue)
+        || overlayValue < EAR_HEIGHT_MIN
+        || overlayValue > EAR_HEIGHT_MAX
+      ) {
+        return null
+      }
+      return roundNumber(overlayValue, 2)
+    }
+
+    function handleEarHeightInput(source) {
+      const value = Number(source.value)
+      if (!Number.isFinite(value) || value < EAR_HEIGHT_MIN || value > EAR_HEIGHT_MAX) return
+      earHeight = value
+      const other = source === earHeightInput ? scanEarHeight : earHeightInput
+      other.value = value.toFixed(2)
+      if (scanPhase === 'review') renderScanOverlay(true)
+    }
+
+    function normalizeEarHeightInput(source) {
+      let value = Number(source.value)
+      if (!Number.isFinite(value)) value = DEFAULT_EAR_HEIGHT
+      value = Math.min(EAR_HEIGHT_MAX, Math.max(EAR_HEIGHT_MIN, value))
+      earHeight = value
+      earHeightInput.value = value.toFixed(2)
+      scanEarHeight.value = value.toFixed(2)
+      if (scanPhase === 'review') renderScanOverlay(true)
+    }
+
+    function nextMissingChannel() {
+      if (!scanConfig) return
+      scanChannelIndex = scanConfig.channels.findIndex(c => !scanSpeakers.some(s => s.id === c.id))
+      scanPhase = scanChannelIndex < 0 ? 'review' : 'left'
+      depthScanner = null
+      scanFirstCorner = null
+      resetScanStability()
+      scanLastEvaluation = {valid:false, hint:'请对准音箱正面的左上角'}
+      renderScanOverlay(true)
+    }
+
+    function captureScanPoint() {
+      if (scanPhase === 'sweep') {
+        nextMissingChannel()
+        return
+      }
+      if (scanPhase === 'review') {
+        finishRoomScan()
+        return
+      }
+      if (
+        scanPhase === 'idle'
+        || scanPhase === 'initializing'
+        || !scanLastEvaluation.valid
+        || !scanStabilityState.stable
+        || !scanCurrentHit
+        || !scanCurrentViewer
+      ) {
+        showScanToast('请先保持准星稳定')
+        return
+      }
+      scanCaptureButton.disabled = true
+      if (scanPhase === 'ground') {
+        const hit = scanCurrentHit.position
+        const viewer = scanCurrentViewer
+        let fx = hit.x - viewer.x
+        let fz = hit.z - viewer.z
+        const length = Math.hypot(fx, fz)
+        if (length < 0.25) {
+          showScanToast('请对准更靠前的地面后重试')
+          resetScanStability()
+          renderScanOverlay(true)
+          return
+        }
+        fx /= length
+        fz /= length
+        scanGround = {
+          origin: { x: viewer.x, y: hit.y, z: viewer.z },
+          forward: { x: fx, z: fz },
+          right: { x: -fz, z: fx },
+        }
+        try {
+          if (scanSession.depthUsage === 'cpu-optimized' && globalThis.createDepthScan) {
+            depthScanner = globalThis.createDepthScan()
+          }
+        } catch { /* The optional feature may not have been granted. */ }
+        scanPhase = depthScanner ? 'sweep' : 'left'
+        scanChannelIndex = 0
+        scanFirstCorner = null
+        resetScanStability()
+        scanLastEvaluation = { valid: false, hint: '请将准星对准音箱正面左上角' }
+        renderScanOverlay(true)
+        showScanToast('地面与朝向已确定')
+        return
+      }
+      if (scanPhase === 'left') {
+        scanFirstCorner = worldToScan(scanCurrentHit.position, scanGround)
+        scanPhase = 'right'
+        resetScanStability()
+        scanLastEvaluation = { valid: false, hint: '请将准星对准同高的右上角' }
+        renderScanOverlay(true)
+        showScanToast('左上角已记录，请采集右上角')
+        return
+      }
+      if (scanPhase === 'right') {
+        const rightPoint = worldToScan(scanCurrentHit.position, scanGround)
+        const leftPoint = scanFirstCorner
+        if (!leftPoint || !rightPoint) {
+          showScanToast('角点数据不完整，请重测当前声道')
+          resetScanStability()
+          renderScanOverlay(true)
+          return
+        }
+        const dx = rightPoint.x - leftPoint.x
+        const dz = rightPoint.z - leftPoint.z
+        const width = Math.hypot(dx, dz)
+        if (width < 0.05) {
+          showScanToast('左右角间距过小，请重新采集右上角')
+          resetScanStability()
+          renderScanOverlay(true)
+          return
+        }
+        if (width > 2.5) {
+          showScanToast('左右角间距过大，请确认采集的是同一只音箱')
+          resetScanStability()
+          renderScanOverlay(true)
+          return
+        }
+        if (Math.abs(rightPoint.y - leftPoint.y) > 0.08) {
+          showScanToast('左右角高度差过大，请保持同高后重新采集')
+          resetScanStability()
+          renderScanOverlay(true)
+          return
+        }
+        const midX = (leftPoint.x + rightPoint.x) / 2
+        const midY = (leftPoint.y + rightPoint.y) / 2
+        const midZ = (leftPoint.z + rightPoint.z) / 2
+        const distance = Math.hypot(midX, midZ)
+        if (distance < 0.15 || distance > 10) {
+          showScanToast('音箱位置超出合理范围，请重测当前声道')
+          resetScanStability()
+          renderScanOverlay(true)
+          return
+        }
+        // Left and right are defined while looking at the front baffle.
+        // Preserve its actual orientation even if it points away from the seat.
+        const edgeX = dx / width
+        const edgeZ = dz / width
+        const yaw = Math.atan2(-edgeZ, edgeX) * 180 / Math.PI
+        const channel = currentScanChannel()
+        if (!channel) {
+          showScanToast('声道配置缺失，扫描已停止')
+          void endScanSession('cancelled')
+          return
+        }
+        scanSpeakers.push({
+          id: channel.id,
+          x: roundNumber(midX, 4),
+          y: roundNumber(midY, 4),
+          z: roundNumber(midZ, 4),
+          yaw: roundNumber(yaw, 2),
+        })
+        scanFirstCorner = null
+        resetScanStability()
+        nextMissingChannel()
+      }
+    }
+
+    function retryScanStep() {
+      if (scanPhase === 'right') {
+        scanPhase = 'left'
+        scanFirstCorner = null
+        resetScanStability()
+        scanLastEvaluation = { valid: false, hint: '请重新对准当前声道左上角' }
+        renderScanOverlay(true)
+        showScanToast('已返回当前声道左上角')
+        return
+      }
+      if (scanPhase === 'left' && scanSpeakers.length > 0) {
+        const previous = scanSpeakers.pop()
+        scanChannelIndex = scanConfig.channels.findIndex(c => c.id === previous.id)
+        scanPhase = 'left'
+        scanFirstCorner = null
+        resetScanStability()
+        scanLastEvaluation = { valid: false, hint: '请重新对准上一声道左上角' }
+        renderScanOverlay(true)
+        showScanToast('已移除上一声道，请重新采集')
+      }
+    }
+
+    function finishRoomScan() {
+      if (!scanConfig || scanSpeakers.length !== scanConfig.channels.length) {
+        showScanToast('还有声道尚未采集')
+        return
+      }
+      const currentEarHeight = readEarHeight()
+      if (currentEarHeight === null) {
+        showScanToast(`耳高需在 ${EAR_HEIGHT_MIN.toFixed(1)}–${EAR_HEIGHT_MAX.toFixed(1)} 米之间`)
+        scanEarHeight.focus()
+        return
+      }
+      if (channel?.readyState !== 'open') {
+        showScanToast('桌面连接已断开，无法发送扫描结果')
+        return
+      }
+      const speakers = scanConfig.channels.map(configChannel => {
+        const speaker = scanSpeakers.find(s => s.id === configChannel.id)
+        return {
+          id: configChannel.id,
+          x: speaker.x,
+          y: speaker.y,
+          z: speaker.z,
+          yaw: speaker.yaw,
+        }
+      })
+      const message = {
+        type: 'room-scan',
+        version: 1,
+        layout: scanConfig.layout,
+        earHeight: currentEarHeight,
+        speakers,
+      }
+      try {
+        channel.send(JSON.stringify(message))
+      } catch (error) {
+        showScanToast(`发送失败：${error?.message || error}`)
+        return
+      }
+      scanComplete = true
+      scanResult.hidden = false
+      scanResult.textContent = `已发送 ${speakers.length} 个声道位置 · ${message.layout} · 耳高 ${currentEarHeight.toFixed(2)} m`
+      scanHint.textContent = '扫描结果已发送给桌面端，可重新扫描覆盖。'
+      scanCaptureButton.disabled = true
+      scanRetryButton.disabled = true
+      scanCancelRequested = false
+      void endScanSession('completed')
+    }
+
     function setCaptureState(state) {
       const states = {
         unavailable: {
@@ -412,10 +1680,13 @@
         channel.onopen = () => {
           setStatus('已连接，等待账户状态', 'connected')
           permissionButton.disabled = true
+          updateScanControls()
         }
         channel.onclose = () => {
+          if (isScanBusy()) cancelScanSession()
           releaseMicrophone()
           setStatus('连接已断开，请重新扫码', 'error')
+          updateScanControls()
         }
         channel.onmessage = handleCommand
       }
@@ -432,6 +1703,7 @@
 
     function releaseMicrophone() {
       monitoring = recording = false
+      activeCaptureId = 0
       microphoneStream?.getTracks().forEach(track => track.stop())
       microphoneStream = null
       if (worklet) worklet.port.onmessage = null
@@ -440,11 +1712,16 @@
       if (audioContext) void audioContext.close().catch(() => {})
       audioContext = null
       setCaptureState('unavailable')
+      updateScanControls()
     }
 
     async function enableMicrophone() {
       if (!authResolved) {
         authError.textContent = '请先登录邮箱账户或选择游客继续'
+        return
+      }
+      if (isScanBusy()) {
+        errorMessage.textContent = '房间扫描进行中，暂时不能启用麦克风'
         return
       }
       try {
@@ -511,6 +1788,7 @@
             recording = false
             activeCaptureId = 0
             setCaptureState('processing')
+            updateScanControls()
             pointText.textContent = '本段录音已结束，电脑正在分析'
             if (channel?.readyState === 'open') {
               channel.send(JSON.stringify({
@@ -533,6 +1811,7 @@
         pointText.textContent = '麦克风已就绪，等待桌面端指令'
         setCaptureState('ready')
         updateLevelAdvice(smoothedDb, -90)
+        updateScanControls()
       } catch (error) {
         releaseMicrophone()
         fail(`无法使用麦克风：${error.message}`)
@@ -577,7 +1856,7 @@
       meterFill.style.width = `${Math.max(0, Math.min(100, (smoothedDb + 60) / 60 * 100))}%`
       levelValue.textContent = smoothedDb < -59 ? '-∞ dBFS' : `${smoothedDb.toFixed(1)} dBFS`
       updateLevelAdvice(smoothedDb, peakDb)
-      if ((!recording && !monitoring) || channel?.readyState !== 'open') return
+      if (isScanBusy() || (!recording && !monitoring) || channel?.readyState !== 'open') return
 
       const packet = new ArrayBuffer(16 + samples.byteLength)
       const view = new DataView(packet)
@@ -597,15 +1876,24 @@
       } catch {
         return
       }
-      if (command.type === 'start-measurement') {
+      if (command.type === 'scan-config') {
+        receiveScanConfig(command)
+      } else if (command.type === 'scan-config-cancel') {
+        receiveScanConfig({ layout: '', channels: [] })
+      } else if (command.type === 'start-measurement') {
+        if (isScanBusy()) cancelScanSession()
         activeCaptureId = Number(command.captureId) || 0
         recording = true
         setCaptureState('recording')
+        updateScanControls()
       } else if (command.type === 'start-monitor') {
         monitoring = true
+        updateScanControls()
       } else if (command.type === 'stop-monitor') {
         monitoring = false
+        updateScanControls()
       } else if (command.type === 'stop-measurement') {
+        if (isScanBusy()) return
         const captureId = Number(command.captureId) || activeCaptureId
         setCaptureState('stopping')
         worklet?.port.postMessage({ type: 'flush', captureId })
@@ -619,6 +1907,7 @@
     }
 
     function renderWorkflow(command) {
+      lastWorkflowCommand = command
       workflowRevision = Number(command.revision) || 0
       workflowBusy = Boolean(command.busy)
       if (!recording && !workflowBusy && audioContext) {
@@ -664,15 +1953,16 @@
         button.type = 'button'
         button.className = action.kind === 'secondary' ? 'secondary' : 'primary'
         button.textContent = action.label
-        button.disabled = !action.enabled || workflowBusy
+        button.disabled = !action.enabled || workflowBusy || isScanBusy()
         button.addEventListener('click', () => sendRemoteAction(action.id))
         remoteActions.append(button)
       }
       updateLevelAdvice(smoothedDb, -90)
+      updateScanControls()
     }
 
     function sendRemoteAction(action) {
-      if (channel?.readyState !== 'open' || !workflowRevision) return
+      if (channel?.readyState !== 'open' || !workflowRevision || isScanBusy()) return
       remoteActions.querySelectorAll('button').forEach((button) => {
         button.disabled = true
       })
@@ -775,13 +2065,26 @@
       void button.offsetWidth
       button.classList.add('tap-feedback')
       setTimeout(() => button.classList.remove('tap-feedback'), 150)
-      playButtonFeedback()
+      if (!button.closest('.scan-overlay')) playButtonFeedback()
     }, true)
 
     permissionButton.addEventListener('click', enableMicrophone)
     authForm.addEventListener('submit', submitAuth)
     authToggle.addEventListener('click', toggleAuthMode)
     guestButton.addEventListener('click', requestGuestSession)
+    scanButton.addEventListener('click', () => { void startScan() })
+    scanCancelButton.addEventListener('click', cancelScanSession)
+    scanCaptureButton.addEventListener('click', captureScanPoint)
+    scanRetryButton.addEventListener('click', retryScanStep)
+    earHeightInput.addEventListener('input', () => handleEarHeightInput(earHeightInput))
+    earHeightInput.addEventListener('change', () => normalizeEarHeightInput(earHeightInput))
+    scanEarHeight.addEventListener('input', () => handleEarHeightInput(scanEarHeight))
+    scanEarHeight.addEventListener('change', () => normalizeEarHeightInput(scanEarHeight))
+    window.addEventListener('pagehide', () => {
+      if (scanSession) void scanSession.end().catch(() => {})
+    })
+
+    void detectScanSupport()
     connect().catch((error) => fail(error.message))
   </script>
 </body>

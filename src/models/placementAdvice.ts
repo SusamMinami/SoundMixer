@@ -5,6 +5,7 @@ export interface PlacementHint {
   channel: SpeakerChannelId
   action: 'rotate' | 'move'
   text: string
+  delay?: { other: SpeakerChannelId, ms: number, uncertaintyMs: number }
 }
 
 type Response = Pick<MeasurementResult, 'frequencies_hz' | 'magnitude_db'>
@@ -41,6 +42,7 @@ export function pairHints(
     if (Math.abs(delta) > Math.max(0.5, a.repeatability_ms + b.repeatability_ms)) {
       hints.push({
         channel: delta > 0 ? left : right, action: 'move',
+        delay: { other: delta > 0 ? right : left, ms: Math.abs(delta), uncertaintyMs: a.repeatability_ms + b.repeatability_ms },
         text: `比另一侧晚到 ${Math.abs(delta).toFixed(2)} ms。先核对功放延时和两侧到听音位的距离。若这只更远，可向听音位小幅移近，再复测。`,
       })
     }

@@ -71,7 +71,7 @@ const STATUS_PALETTE: Record<MeasurementMarkerStatus, {
 
 export function createMeasurementMarkers(): {
   group: THREE.Group
-  update(points: MeasurementMarker[], listener: [number, number, number]): void
+  update(points: MeasurementMarker[], listener: [number, number, number], measured?: boolean): void
   faceCamera(camera: THREE.Camera): void
   dispose(): void
 } {
@@ -86,12 +86,13 @@ export function createMeasurementMarkers(): {
   function update(
     points: MeasurementMarker[],
     listener: [number, number, number],
+    measured = false,
   ) {
     if (disposed) return
     const seen = new Set<string>()
     const listenerX = listener[0]
     const listenerZ = listener[2]
-    const earHeight = listener[1] >= 0.7 ? listener[1] : LISTENER_EAR_HEIGHT
+    const earHeight = measured || listener[1] >= 0.7 ? listener[1] : LISTENER_EAR_HEIGHT
 
     for (const marker of points) {
       const key = `${marker.id || 'point'}:${marker.index}`
@@ -108,9 +109,9 @@ export function createMeasurementMarkers(): {
 
       const [offsetX, offsetY, offsetZ] = marker.offsetCm
       const anchor = new THREE.Vector3(
-        listenerX + offsetX / 100 * HORIZONTAL_EXAGGERATION,
-        earHeight + offsetZ / 100 * VERTICAL_EXAGGERATION,
-        listenerZ - offsetY / 100 * HORIZONTAL_EXAGGERATION,
+        listenerX + offsetX / 100 * (measured ? 1 : HORIZONTAL_EXAGGERATION),
+        earHeight + offsetZ / 100 * (measured ? 1 : VERTICAL_EXAGGERATION),
+        listenerZ - offsetY / 100 * (measured ? 1 : HORIZONTAL_EXAGGERATION),
       )
 
       const horizontalDelta = new THREE.Vector2(

@@ -100,6 +100,21 @@
               <p>Android：在“安全 > 安装证书 > CA 证书”中安装。</p>
             </details>
             <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
+            <div v-if="!showingCaQr" class="room-scan-status" role="status" aria-live="polite">
+              <div class="room-scan-heading">
+                <span class="eyebrow">房间扫描</span>
+                <button
+                  v-if="roomScan"
+                  type="button"
+                  class="scan-clear"
+                  @click="clearCurrentRoomScan"
+                >
+                  清除
+                </button>
+              </div>
+              <strong>{{ roomScanStatusText }}</strong>
+              <p class="room-scan-note">需支持 WebXR 的手机，深度不可用时可点选箱角</p>
+            </div>
           </div>
         </section>
 
@@ -227,6 +242,7 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import QRCode from 'qrcode'
 import AudioWaveform from '../components/AudioWaveform.vue'
 import WizardLayout from '../components/WizardLayout.vue'
+import { layoutForDeviceType, type SpeakerLayoutId } from '../models/speakerLayouts'
 import { connectStep, wizardTotalSteps } from '../models/workflow'
 import {
   acceptPairedAuth,
@@ -256,6 +272,13 @@ import {
   type ConnectionMode,
   usbMicrophoneCalibration,
 } from '../stores/tuning'
+import {
+  clearRoomScan,
+  getRoomScan,
+  setRoomScan,
+  type RoomScan,
+} from '../stores/roomScan'
+import { workspaceOutput } from '../stores/speakerScene'
 
 const router = useRouter()
 const route = useRoute()
@@ -279,6 +302,7 @@ const importingCalibration = ref(false)
 const calibrationFileInput = ref<HTMLInputElement | null>(null)
 let disposeStatus: (() => void) | null = null
 let disposeAuthRequest: (() => void) | null = null
+let disposeRoomScan: (() => void) | null = null
 let monitorActive = false
 let authSyncBusy = false
 let authApiUrl: string | null = null
@@ -293,6 +317,25 @@ const selectedMethod = computed(() => methods.find((method) => method.id === con
 const selectedInputDevice = computed(
   () => inputDevices.value.find((device) => device.id === config.usbInputDeviceId) ?? null,
 )
+const currentOutputId = computed(
+  () => hdmi || config.outputDeviceId || workspaceOutput.value || '',
+)
+const currentLayout = computed<SpeakerLayoutId>(
+  () => (hdmi ? '5.0' : layoutForDeviceType(config.deviceType)),
+)
+const roomScan = computed(() => (
+  currentOutputId.value
+    ? getRoomScan(currentOutputId.value, currentLayout.value)
+    : null
+))
+const roomScanStatusText = computed(() => {
+  if (!currentOutputId.value) return '缺少输出设备，无法保存房间扫描'
+  if (roomScan.value) {
+    return `已接收 ${roomScan.value.speakers.length} 个音箱${phoneConnected.value ? '' : '（已保存）'}`
+  }
+  if (!phoneConnected.value) return '等待手机连接后接收房间扫描'
+  return '扫描配置已发送，等待手机返回数据'
+})
 const canProceed = computed(
   () => (
     webMode.value
@@ -305,6 +348,17 @@ const activeQrUrl = computed(() => (
   showingCaQr.value ? caDownloadUrl.value : serverUrl.value
 ))
 const isResume = computed(() => route.query.resume === '1' && !!measurementSession.value)
+
+function handleRoomScan(scan: RoomScan) {
+  const outputId = currentOutputId.value
+  if (!outputId || scan.layout !== currentLayout.value) return
+  setRoomScan(outputId, scan.layout, scan)
+}
+
+function clearCurrentRoomScan() {
+  if (!currentOutputId.value) return
+  clearRoomScan(currentOutputId.value, currentLayout.value)
+}
 
 async function createPairing() {
   errorMessage.value = ''
@@ -333,6 +387,7 @@ async function createPairing() {
       signalingBase.value,
       mobilePageBase.value,
     )
+    measurementPeer.publishScanConfig(currentLayout.value)
     serverUrl.value = pairing.url
     showingCaQr.value = false
     await nextTick()
@@ -472,6 +527,7 @@ onMounted(async () => {
   disposeAuthRequest = measurementPeer.onPairedAuthRequest((request) => {
     void handlePairedAuth(request)
   })
+  disposeRoomScan = measurementPeer.onRoomScan(handleRoomScan)
   disposeStatus = measurementPeer.onStatus((status) => {
     phoneConnected.value = status.connected
     microphoneReady.value = status.microphoneReady
@@ -499,15 +555,18 @@ onMounted(async () => {
 })
 
 onBeforeRouteLeave((to) => {
+  measurementPeer.cancelScanConfig()
   if (hdmi && to.path !== '/hdmi-50') measurementPeer.close()
 })
 
 onUnmounted(() => {
+  measurementPeer.cancelScanConfig()
   if (monitorActive) {
     try { measurementPeer.send({ type: 'stop-monitor' }) } catch {}
   }
   disposeStatus?.()
   disposeAuthRequest?.()
+  disposeRoomScan?.()
 })
 
 const next = () => router.push(hdmi ? { path: '/hdmi-50', query: { hdmi } } : isResume.value ? '/measure' : '/ambient')
@@ -597,6 +656,12 @@ code { display: block; width: 100%; padding: 9px 10px; border-radius: 8px; backg
 .certificate-guide { width: 100%; margin-top: 10px; color: #6e6e73; font-size: 11px; }
 .certificate-guide summary { color: #0066cc; cursor: pointer; font-weight: 600; }
 .certificate-guide p { margin: 5px 0 0; font-size: 10px; }
+.room-scan-status { width: 100%; margin-top: 14px; padding-top: 12px; border-top: 1px solid #ececf0; }
+.room-scan-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.room-scan-status strong { display: block; margin-top: 5px; color: #1d1d1f; font-size: 13px; overflow-wrap: anywhere; }
+.room-scan-note { margin: 5px 0 0; color: #6e6e73; font-size: 10px; line-height: 1.5; }
+.scan-clear { padding: 3px 7px; border: 1px solid #d2d2d7; border-radius: 0; background: #fff; color: #1d1d1f; cursor: pointer; font-size: 10px; }
+.scan-clear:hover { border-color: #0066cc; color: #0066cc; }
 .waveform-debug { margin-top: 14px; }
 .unavailable { display: block; min-height: 230px; }
 .usb-panel { display: block; padding: 24px; }

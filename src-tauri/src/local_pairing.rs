@@ -227,6 +227,12 @@ async fn handle_request(
         } else {
             json_error(StatusCode::FORBIDDEN, "pairing API requires HTTPS")
         }
+    } else if secure && path == "/depth-scan.js" {
+        bytes_response(
+            StatusCode::OK,
+            include_bytes!("../../mobile-web/depth-scan.js").to_vec(),
+            "text/javascript; charset=utf-8",
+        )
     } else if path == "/" || path == "/index.html" {
         if secure {
             mobile_page_response()
@@ -681,6 +687,17 @@ mod tests {
             .await
             .expect("HTTPS health response should be JSON");
         assert_eq!(secure_health["secure"], true);
+        let depth_script = secure_client
+            .get(format!("{}/depth-scan.js", info.secure_mobile_url))
+            .send()
+            .await
+            .expect("embedded depth scanner should load over HTTPS");
+        assert_eq!(depth_script.status(), StatusCode::OK);
+        assert_eq!(
+            depth_script.headers()[CONTENT_TYPE],
+            "text/javascript; charset=utf-8"
+        );
+        assert!(depth_script.text().await.unwrap().contains("createDepthScan"));
         let pairing_url = format!(
             "{}/api/pair/0123456789abcdef0123456789abcdef",
             info.local_api_url
