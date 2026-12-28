@@ -69,6 +69,7 @@ Tauri 2 + Vue 3 桌面端音响校准工具。Windows 使用 Equalizer APO，mac
 - macOS Process Tap 排除本应用输出；macOS 14/15 使用物理输出时钟 Aggregate，macOS 26 优先使用 Tap-only Aggregate，经无锁环形缓冲送入 AUHAL；Rust 实时处理逐声道 Biquad、分区 FIR、Delay、预衰减、响度匹配旁路和 4.0/5.1 上混。为避免应用自身扫频绕过 Tap，校正后复测会先用同一逐声道处理器离线渲染测试信号，再以所有声道统一安全增益直出。
 - Windows 界面遵循 Metro 的排版优先和平面信息层级；macOS 保留独立平台外观。
 - 原创 Rust 流式 2.0→4.0/5.1 上混：STFT 相关度/能量分析、中心与环境分离、steering 平滑、可选 LFE 和 ITU 回落兼容；Windows 使用 Equalizer APO 4 入 4 出/6 入 6 出 VST2，macOS 在 Process Tap 回调内实时路由到 AUHAL。两端检测到原生多声道时都会保持两秒自动旁路。macOS 必须先在“音频 MIDI 设置”中让目标设备暴露精确的 4/6 声道布局。
+- 上混面板提供「启用码率提升（高频修复）」开关（默认关闭）：在上混前用自训的 north-star 风格神经网络模型（`models/north-star-hf-44k.onnx`，见 `models/README.md`）预测并补回低码率音源缺失的高频，开关随方案保存，并同步到 Windows VST2 的 `HF` 参数；模型缺失时回退到移植自 paradoxfist-audio-player 的 HF Restore 谐波激励（MIT，见 `THIRD_PARTY_NOTICES.md`）。
 - 完成页可命名保存方案；首页可按输出设备选择并启用以前的方案，恢复时继续使用原 endpoint GUID、距离延迟、数字声道映射、用户 EQ 与上混参数。
 - 启动后自动检查 GitHub Releases 签名更新，支持下载进度、安装和应用重启。
 - Windows NSIS 安装包构建。

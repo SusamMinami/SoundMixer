@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "调音专家",
-  "version": "0.2.0",
+  "version": "0.1.0",
   "identifier": "com.tuningexpert.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -41,11 +41,29 @@
       "minimumSystemVersion": "14.2",
       "entitlements": "Entitlements.plist"
     },
-    "externalBin": []
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "installerHooks": "installer/hooks.nsh",
+        "headerImage": "installer/header.bmp",
+        "sidebarImage": "installer/sidebar.bmp",
+        "languages": [
+          "SimpChinese"
+        ],
+        "displayLanguageSelector": false,
+        "installMode": "currentUser"
+      }
+    },
+    "externalBin": [],
+    "resources": {
+      "../models/north-star-hf-44k.onnx": "models/north-star-hf-44k.onnx",
+      "../models/north-star-hf-44k.onnx.data": "models/north-star-hf-44k.onnx.data"
+    }
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ5MUFBNzcxMzM1N0UyREMKUldUYzRsY3pjYWNhU2Z0OUtDbDB5MWUreS9HV1MrMGhHY1crWTk1dnE5VC9EL3ZDMEJGQ0VzV3YK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE5QkM2Qzk0QjcwQzhDRTEKUldUaGpBeTNsR3k4R1JsOGtkSWZXV2xpWDlaakVmeGVMN1hJK24zalA3VVh3YXdpT0llbnpKR3AK",
       "endpoints": [
         "https://github.com/SusamMinami/SoundMixer/releases/latest/download/latest.json"
       ],

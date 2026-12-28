@@ -160,6 +160,7 @@
   - 同相且居中的信息提取到 C，低相关/反相信息分配到 SL/SR；不添加人工混响或延迟。
   - FL/FR 扣除 ITU 回落所需的 C/环绕贡献，使 `FL + 0.707C + 0.707SL` 与右声道对应公式能重建带统一安全增益的原立体声。
   - LFE 默认关闭，可选八阶频率权重的保守低频输出；Music/Cinema/Ambient 三个预设可调。
+  - 「码率提升（高频修复）」默认关闭，开关保存在 `UpmixConfig.hf_restore_enabled`（旧配置缺少该字段按 `false` 兼容）。主路径为自训的 north-star 风格神经网络模型 `models/north-star-hf-44k.onnx`（`crates/dsp-core/src/hf_neural.rs`，ONNX Runtime 静态链接，44.1 kHz、62.5 ms 窗 50% 重叠相加；实时路径用固定延迟异步队列，`NeuralHfStream::delay_frames()`，VST/APO 首次推送时 `bypass_queue` 多垫 `neural_delay` 帧）：上混前对立体声输入预测并补回低码率音源缺失的高频，VST 从 DLL 同目录加载模型，APO 方案写入时把模型复制到 `tuning-expert` 目录，内置路径（预览/Windows 编码输出/macOS Process Tap）用 `dsp_core::set_default_model_path` 注册的 `models/` 资源。模型缺失、加载失败或推理失败时回退到移植自 paradoxfist-audio-player 的 HF Restore 谐波激励（MIT，见 `THIRD_PARTY_NOTICES.md`：在 `StereoUpmixer::process_interleaved_into` 上混前合成偶/奇次谐波，固定 Standard 强度、关闭 `auto_lossy_only`）。关闭时走原路径逐位一致；VST2 增加第 6 个参数 `HF`，APO 的 `VSTPlugin:` 行追加 `HF 0/1`。
   - `crates/upmix-vst-common` 复用实时处理；`upmix-vst`/`upmix-vst40` 分别输出 6×6 与 4×4 VST2，安装包按方案声道数选择资源。
   - macOS `RealtimeUpmixRouter` 在 Process Tap 回调内复用同一 `StereoUpmixer`，预分配最大回调、FFT 残留和干湿延迟队列，再把 4/6 声道结果送入逐声道校正。
   - 4.0 将 C 的 ITU 回落贡献重新并入 FL/FR，形成前方虚拟中心；SL/SR 映射到第三、第四声道，不生成中置或 LFE。

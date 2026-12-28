@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use thiserror::Error;
 
+use crate::hf_restore::{HfRestoreConfig, HfRestoreDsp, HfRestoreStrength};
+
 const OUTPUT_CHANNELS: usize = 6;
 const DOWNMIX_COEFFICIENT: f64 = std::f64::consts::FRAC_1_SQRT_2;
 
@@ -28,6 +30,10 @@ pub struct UpmixConfig {
     pub lfe_gain_db: f32,
     pub lfe_cutoff_hz: f32,
     pub output_gain_db: f32,
+    /// Optional adaptive high-frequency restoration (HF Restore) applied to the
+    /// stereo input before upmixing. Off by default; old configs deserialize as false.
+    #[serde(default)]
+    pub hf_restore_enabled: bool,
 }
 
 impl UpmixConfig {
@@ -50,6 +56,7 @@ impl UpmixConfig {
             lfe_gain_db: -10.0,
             lfe_cutoff_hz: 100.0,
             output_gain_db,
+            hf_restore_enabled: false,
         }
     }
 }
@@ -84,6 +91,8 @@ pub struct StereoUpmixer {
     left_spectrum: Vec<Complex64>,
     right_spectrum: Vec<Complex64>,
     output_spectra: [Vec<Complex64>; OUTPUT_CHANNELS],
+    hf_restore: Option<HfRestoreDsp>,
+    hf_scratch: Vec<f32>,
 }
 
 impl StereoUpmixer {
@@ -105,6 +114,20 @@ impl StereoUpmixer {
         let forward = planner.plan_fft_forward(config.fft_size);
         let inverse = planner.plan_fft_inverse(config.fft_size);
         let overlap = std::array::from_fn(|_| vec![0.0; config.fft_size]);
+        let hf_restore = if config.hf_restore_enabled {
+            let mut dsp = HfRestoreDsp::new(config.sample_rate);
+            dsp.set_source_is_lossy(true);
+            dsp.set_config(HfRestoreConfig {
+                enabled: true,
+                strength: HfRestoreStrength::Standard,
+                auto_lossy_only: false,
+                upsample_2x: false,
+            });
+            dsp.reset();
+            Some(dsp)
+        } else {
+            None
+        };
         Ok(Self {
             config,
             hop_size,
@@ -121,6 +144,8 @@ impl StereoUpmixer {
             output_spectra: std::array::from_fn(|_| {
                 vec![Complex64::new(0.0, 0.0); config.fft_size]
             }),
+            hf_restore,
+            hf_scratch: Vec::new(),
         })
     }
 
@@ -151,10 +176,21 @@ impl StereoUpmixer {
         if input.len() % 2 != 0 {
             return Err(UpmixError::InvalidInput);
         }
+        let restored: &[f32] = match self.hf_restore.as_mut() {
+            Some(hf) if hf.is_active() => {
+                if self.hf_scratch.len() != input.len() {
+                    self.hf_scratch.resize(input.len(), 0.0);
+                }
+                self.hf_scratch.copy_from_slice(input);
+                hf.process_f32(&mut self.hf_scratch);
+                &self.hf_scratch
+            }
+            _ => input,
+        };
         self.input_left
-            .extend(input.chunks_exact(2).map(|frame| frame[0] as f64));
+            .extend(restored.chunks_exact(2).map(|frame| frame[0] as f64));
         self.input_right
-            .extend(input.chunks_exact(2).map(|frame| frame[1] as f64));
+            .extend(restored.chunks_exact(2).map(|frame| frame[1] as f64));
 
         while self.input_left.len() >= self.config.fft_size {
             self.process_frame(output);
@@ -419,5 +455,54 @@ mod tests {
         assert_eq!(output.len() % OUTPUT_CHANNELS, 0);
         assert!(output.iter().all(|sample| sample.is_finite()));
         assert!(output.iter().any(|sample| sample.abs() > 1e-5));
+    }
+
+    #[test]
+    fn hf_restore_switch_is_opt_in_and_adds_high_band_energy_bits_ut() {
+        let sample_rate = 48_000;
+        let input: Vec<f32> = (0..sample_rate as usize)
+            .flat_map(|i| {
+                let t = i as f32 / sample_rate as f32;
+                let sample = (std::f32::consts::TAU * 1_000.0 * t).sin() * 0.15
+                    + (std::f32::consts::TAU * 7_000.0 * t).sin() * 0.2;
+                [sample, sample]
+            })
+            .collect();
+        let config = UpmixConfig::preset(UpmixMode::Music, sample_rate);
+        assert!(!config.hf_restore_enabled);
+        let off = upmix_stereo(&input, config).unwrap();
+        assert_eq!(
+            off,
+            upmix_stereo(&input, UpmixConfig::preset(UpmixMode::Music, sample_rate)).unwrap()
+        );
+        let mut with_hf = config;
+        with_hf.hf_restore_enabled = true;
+        let on = upmix_stereo(&input, with_hf).unwrap();
+
+        fn band_energy(output: &[f32], sample_rate: u32, from_hz: f32, to_hz: f32) -> f64 {
+            let skip_frames = 2048usize;
+            let frames = output.len() / OUTPUT_CHANNELS;
+            let mut power = 0.0;
+            let mut hz = from_hz;
+            while hz <= to_hz {
+                let mut re = 0.0;
+                let mut im = 0.0;
+                for frame_index in skip_frames..frames {
+                    let frame =
+                        &output[frame_index * OUTPUT_CHANNELS..(frame_index + 1) * OUTPUT_CHANNELS];
+                    let mixed: f32 = frame.iter().sum();
+                    let phase =
+                        std::f32::consts::TAU * hz * frame_index as f32 / sample_rate as f32;
+                    re += (mixed * phase.cos()) as f64;
+                    im -= (mixed * phase.sin()) as f64;
+                }
+                power += re * re + im * im;
+                hz += 500.0;
+            }
+            power
+        }
+        let off_band = band_energy(&off, sample_rate, 12_000.0, 22_000.0);
+        let on_band = band_energy(&on, sample_rate, 12_000.0, 22_000.0);
+        assert!(on_band > off_band * 4.0, "{on_band} vs {off_band}");
     }
 }

@@ -1,7 +1,8 @@
 #![allow(deprecated)]
 
-use dsp_core::{StereoUpmixer, UpmixConfig, UpmixMode};
+use dsp_core::{NeuralHfStream, StereoUpmixer, UpmixConfig, UpmixMode};
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 use vst::prelude::*;
 
@@ -9,6 +10,61 @@ const RENDERED_CHANNELS: usize = 6;
 const LATENCY_SAMPLES: usize = 2048;
 const AUXILIARY_ACTIVITY_POWER: f64 = 1e-10;
 const CENTER_DOWNMIX: f32 = std::f32::consts::FRAC_1_SQRT_2;
+const HF_MODEL_FILE: &str = "north-star-hf-44k.onnx";
+
+/// Directory of the loaded VST DLL (the model is shipped next to the DLL).
+#[cfg(target_os = "windows")]
+fn plugin_directory() -> Option<PathBuf> {
+    use std::ffi::c_void;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleExW(flags: u32, name: *const u16, module: *mut *mut c_void) -> i32;
+        fn GetModuleFileNameW(module: *mut c_void, buffer: *mut u16, size: u32) -> u32;
+    }
+    const FROM_ADDRESS: u32 = 0x0000_0004;
+    const UNCHANGED_REFCOUNT: u32 = 0x0000_0002;
+    let address = plugin_directory as *const () as *const u16;
+    let mut module: *mut c_void = std::ptr::null_mut();
+    let ok = unsafe {
+        GetModuleHandleExW(
+            FROM_ADDRESS | UNCHANGED_REFCOUNT,
+            address,
+            &mut module as *mut *mut c_void,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    let mut buffer = [0u16; 1024];
+    let len = unsafe { GetModuleFileNameW(module, buffer.as_mut_ptr(), buffer.len() as u32) };
+    if len == 0 {
+        return None;
+    }
+    let path = String::from_utf16_lossy(&buffer[..len as usize]);
+    PathBuf::from(path).parent().map(|dir| dir.to_path_buf())
+}
+
+/// Resolves the neural model file: explicit environment override first, then
+/// the directory of this plugin DLL.
+fn model_path_for_plugin() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("TUNING_EXPERT_HF_MODEL") {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(directory) = plugin_directory() {
+            let path = directory.join(HF_MODEL_FILE);
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
 
 struct UpmixParameters {
     mode: AtomicFloat,
@@ -16,6 +72,7 @@ struct UpmixParameters {
     surround: AtomicFloat,
     ambience: AtomicFloat,
     lfe: AtomicFloat,
+    hf: AtomicFloat,
 }
 
 impl Default for UpmixParameters {
@@ -26,6 +83,7 @@ impl Default for UpmixParameters {
             surround: AtomicFloat::new(6.0 / 11.0),
             ambience: AtomicFloat::new(0.525),
             lfe: AtomicFloat::new(0.0),
+            hf: AtomicFloat::new(0.0),
         }
     }
 }
@@ -43,6 +101,7 @@ impl UpmixParameters {
         config.surround_gain_db = self.surround.get().clamp(0.0, 1.0) * 11.0 - 12.0;
         config.ambience = self.ambience.get().clamp(0.0, 1.0) * 0.8 + 0.2;
         config.lfe_enabled = self.lfe.get() >= 0.5;
+        config.hf_restore_enabled = self.hf.get() >= 0.5;
         config.output_gain_db = 0.0;
         config
     }
@@ -56,6 +115,7 @@ impl PluginParameters for UpmixParameters {
             2 => self.surround.get(),
             3 => self.ambience.get(),
             4 => self.lfe.get(),
+            5 => self.hf.get(),
             _ => 0.0,
         }
     }
@@ -68,6 +128,7 @@ impl PluginParameters for UpmixParameters {
             2 => self.surround.set(value),
             3 => self.ambience.set(value),
             4 => self.lfe.set(value),
+            5 => self.hf.set(value),
             _ => {}
         }
     }
@@ -79,6 +140,7 @@ impl PluginParameters for UpmixParameters {
             2 => "Surround",
             3 => "Ambience",
             4 => "LFE",
+            5 => "HF",
             _ => "",
         }
         .to_string()
@@ -101,6 +163,13 @@ impl PluginParameters for UpmixParameters {
                     "Off".to_string()
                 }
             }
+            5 => {
+                if self.hf.get() >= 0.5 {
+                    "On".to_string()
+                } else {
+                    "Off".to_string()
+                }
+            }
             _ => String::new(),
         }
     }
@@ -115,16 +184,34 @@ pub struct TuningExpertUpmix<const CHANNELS: usize, const QUAD: bool> {
     multichannel_hold_samples: usize,
     stereo_scratch: Vec<f32>,
     rendered_scratch: Vec<f32>,
+    enhanced_scratch: Vec<f32>,
+    hf_stream: Option<NeuralHfStream>,
+    neural_delay: usize,
 }
 
 impl<const CHANNELS: usize, const QUAD: bool> TuningExpertUpmix<CHANNELS, QUAD> {
     fn rebuild(&mut self) {
-        self.upmixer = StereoUpmixer::new(self.parameters.config(self.sample_rate))
+        let mut config = self.parameters.config(self.sample_rate);
+        self.hf_stream = None;
+        self.neural_delay = 0;
+        if config.hf_restore_enabled {
+            // Prefer the neural model shipped next to the DLL; when it is
+            // missing or fails to load, keep the built-in harmonic exciter.
+            if let Some(path) = model_path_for_plugin() {
+                if let Ok(stream) = NeuralHfStream::new(self.sample_rate, &path, 2) {
+                    self.neural_delay = stream.delay_frames();
+                    self.hf_stream = Some(stream);
+                    config.hf_restore_enabled = false;
+                }
+            }
+        }
+        self.upmixer = StereoUpmixer::new(config)
             .expect("validated VST upmix configuration");
         self.upmix_queue.clear();
         self.bypass_queue.clear();
         self.upmix_queue.resize(LATENCY_SAMPLES * CHANNELS, 0.0);
-        self.bypass_queue.resize(LATENCY_SAMPLES * CHANNELS, 0.0);
+        self.bypass_queue
+            .resize((LATENCY_SAMPLES + self.neural_delay) * CHANNELS, 0.0);
         self.multichannel_hold_samples = 0;
     }
 
@@ -161,6 +248,9 @@ impl<const CHANNELS: usize, const QUAD: bool> Plugin for TuningExpertUpmix<CHANN
             multichannel_hold_samples: 0,
             stereo_scratch: Vec::new(),
             rendered_scratch: Vec::new(),
+            enhanced_scratch: Vec::new(),
+            hf_stream: None,
+            neural_delay: 0,
         };
         plugin.rebuild();
         plugin
@@ -178,8 +268,8 @@ impl<const CHANNELS: usize, const QUAD: bool> Plugin for TuningExpertUpmix<CHANN
             version: 200,
             inputs: CHANNELS as i32,
             outputs: CHANNELS as i32,
-            parameters: 5,
-            initial_delay: LATENCY_SAMPLES as i32,
+            parameters: 6,
+            initial_delay: (LATENCY_SAMPLES + self.neural_delay) as i32,
             category: Category::SurroundFx,
             ..Default::default()
         }
@@ -195,6 +285,7 @@ impl<const CHANNELS: usize, const QUAD: bool> Plugin for TuningExpertUpmix<CHANN
         self.stereo_scratch.reserve(frames * 2);
         self.rendered_scratch
             .reserve(frames * RENDERED_CHANNELS * 2);
+        self.enhanced_scratch.reserve(frames * 2);
         self.upmix_queue.reserve(frames * CHANNELS);
         self.bypass_queue.reserve(frames * CHANNELS);
     }
@@ -232,12 +323,44 @@ impl<const CHANNELS: usize, const QUAD: bool> Plugin for TuningExpertUpmix<CHANN
                 self.bypass_queue.push_back(inputs.get(channel)[frame]);
             }
         }
-        self.rendered_scratch.clear();
-        if self
-            .upmixer
-            .process_interleaved_into(&self.stereo_scratch, &mut self.rendered_scratch)
-            .is_ok()
-        {
+        let upmixed = {
+            let Self {
+                hf_stream,
+                enhanced_scratch,
+                stereo_scratch,
+                upmixer,
+                rendered_scratch,
+                ..
+            } = self;
+            let use_neural = hf_stream.is_some();
+            if use_neural {
+                enhanced_scratch.clear();
+                enhanced_scratch.extend_from_slice(stereo_scratch);
+                if let Some(stream) = hf_stream.as_mut() {
+                    let _ = stream.push(stereo_scratch);
+                    // Frames that are not ready keep the dry stereo input
+                    // (graceful degradation); the worker error is cleared here
+                    // and the stream is disabled below.
+                    let _ = stream.pull_into(enhanced_scratch);
+                    if stream.has_failed() {
+                        let _ = stream.take_error();
+                    }
+                }
+            }
+            let source: &[f32] = if use_neural {
+                enhanced_scratch.as_slice()
+            } else {
+                stereo_scratch.as_slice()
+            };
+            rendered_scratch.clear();
+            upmixer
+                .process_interleaved_into(source, rendered_scratch)
+                .is_ok()
+        };
+        if self.hf_stream.as_ref().is_some_and(NeuralHfStream::has_failed) {
+            self.hf_stream = None;
+        }
+        if upmixed {
             self.queue_rendered();
         }
 

@@ -20,7 +20,9 @@ fn main() {
         println!("cargo:rerun-if-changed=native/windows_encoded_output.cpp");
         cc::Build::new()
             .cpp(true)
-            .static_crt(true)
+            // 与 ONNX Runtime 静态库（/MD）保持同一套动态 C++ 运行库，
+            // 否则 exe 链接时会同时引入 msvcprt 与 libcpmt 导致 LNK2005。
+            .static_crt(false)
             .file("native/windows_encoded_output.cpp")
             .flag_if_supported("/std:c++17")
             .flag_if_supported("/utf-8")

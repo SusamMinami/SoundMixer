@@ -1,7 +1,9 @@
 use crate::calibration::CalibrationResult;
 use crate::system_eq::{EqBackendStatus, EqProfile, EqRealtimeDiagnostics, SystemEqBackend};
 use async_trait::async_trait;
-use dsp_core::{BiquadFilter, FilterType, MixedPhaseFir, StereoUpmixer, UpmixConfig};
+use dsp_core::{
+    BiquadFilter, FilterType, MixedPhaseFir, NeuralHfStream, StereoUpmixer, UpmixConfig,
+};
 use encoded_audio_core::realtime::{PcmQueueWrite, RealtimePcmQueueWriter};
 use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
@@ -947,23 +949,42 @@ struct RealtimeUpmixRouter {
     bypass_queue: VecDeque<f32>,
     multichannel_hold_frames: usize,
     stereo_scratch: Vec<f32>,
+    enhanced_scratch: Vec<f32>,
     rendered_scratch: Vec<f32>,
+    hf_stream: Option<NeuralHfStream>,
 }
 
 impl RealtimeUpmixRouter {
-    fn new(config: UpmixConfig, channel_count: usize) -> Result<Self, String> {
+    fn new(mut config: UpmixConfig, channel_count: usize) -> Result<Self, String> {
         if !matches!(channel_count, 4 | 6) {
             return Err("macOS 立体声上混只支持 4.0 或 5.1 输出".to_string());
         }
         validate_upmix_config(config)?;
         let latency_frames = config.fft_size;
-        let queue_capacity = (latency_frames + MAXIMUM_REALTIME_FRAMES * 2) * channel_count;
+        let hf_stream = if config.hf_restore_enabled {
+            dsp_core::default_model_path().and_then(|path| {
+                NeuralHfStream::new(config.sample_rate, &path, 2).ok()
+            })
+        } else {
+            None
+        };
+        let neural_delay = hf_stream
+            .as_ref()
+            .map(NeuralHfStream::delay_frames)
+            .unwrap_or(0);
+        if hf_stream.is_some() {
+            // The neural stream performs the restoration; the upmixer keeps
+            // its harmonic exciter off.
+            config.hf_restore_enabled = false;
+        }
+        let queue_capacity =
+            (latency_frames + neural_delay + MAXIMUM_REALTIME_FRAMES * 2) * channel_count;
         let mut upmixer = StereoUpmixer::new(config).map_err(|error| error.to_string())?;
         upmixer.reserve_input_frames(MAXIMUM_REALTIME_FRAMES + config.fft_size);
         let mut upmix_queue = VecDeque::with_capacity(queue_capacity);
         let mut bypass_queue = VecDeque::with_capacity(queue_capacity);
         upmix_queue.resize(latency_frames * channel_count, 0.0);
-        bypass_queue.resize(latency_frames * channel_count, 0.0);
+        bypass_queue.resize((latency_frames + neural_delay) * channel_count, 0.0);
         Ok(Self {
             upmixer,
             channel_count,
@@ -972,9 +993,11 @@ impl RealtimeUpmixRouter {
             bypass_queue,
             multichannel_hold_frames: 0,
             stereo_scratch: Vec::with_capacity(MAXIMUM_REALTIME_FRAMES * 2),
+            enhanced_scratch: Vec::with_capacity(MAXIMUM_REALTIME_FRAMES * 2),
             rendered_scratch: Vec::with_capacity(
                 (MAXIMUM_REALTIME_FRAMES + config.fft_size) * RENDERED_UPMIX_CHANNELS,
             ),
+            hf_stream,
         })
     }
 
@@ -1006,11 +1029,28 @@ impl RealtimeUpmixRouter {
                 .extend(frame.iter().copied().map(finite_or_zero));
         }
         self.rendered_scratch.clear();
-        if self
-            .upmixer
-            .process_interleaved_into(&self.stereo_scratch, &mut self.rendered_scratch)
-            .is_err()
-        {
+        let upmixed = if let Some(stream) = self.hf_stream.as_mut() {
+            let _ = stream.push(&self.stereo_scratch);
+            self.enhanced_scratch.clear();
+            self.enhanced_scratch.extend_from_slice(&self.stereo_scratch);
+            stream.pull_into(&mut self.enhanced_scratch);
+            if stream.has_failed() {
+                let _ = stream.take_error();
+            }
+            let result = self
+                .upmixer
+                .process_interleaved_into(&self.enhanced_scratch, &mut self.rendered_scratch)
+                .is_ok();
+            if stream.has_failed() {
+                self.hf_stream = None;
+            }
+            result
+        } else {
+            self.upmixer
+                .process_interleaved_into(&self.stereo_scratch, &mut self.rendered_scratch)
+                .is_ok()
+        };
+        if !upmixed {
             return false;
         }
         self.queue_rendered();

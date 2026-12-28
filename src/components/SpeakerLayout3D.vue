@@ -22,6 +22,9 @@
         @pointerdown="beginInspection"
         @pointerup="inspectSpeaker"
       ></canvas>
+      <div v-if="waveformActive" class="waveform-ring" aria-hidden="true">
+        <i v-for="index in 36" :key="index" :style="waveformBarStyle(index)"></i>
+      </div>
 
       <div v-if="!renderError && roomScan" class="scan-meta">
         <span>实测场景 · 耳高 {{ formatMeters(roomScan.earHeight) }}</span>
@@ -57,6 +60,10 @@
             inspected: inspectionChannel === speaker.id,
           }"
           :style="fallbackPosition(speaker.position)"
+          role="button"
+          tabindex="0"
+          @click="selectInspection(speaker.id, true)"
+          @keydown.enter.prevent="selectInspection(speaker.id, true)"
         >
           {{ speaker.shortLabel }}
           <small v-if="speaker.scan && inspectionChannel === speaker.id">
@@ -73,7 +80,7 @@
         :style="pinPositions[speaker.id] ?? fallbackPosition(speaker.position)"
         :aria-label="speaker.label + '摆位建议'"
         :aria-expanded="inspectionChannel === speaker.id"
-        @click="selectInspection(speaker.id)"
+        @click="selectInspection(speaker.id, true)"
       >
         <svg v-for="action in actionsFor(speaker.id)" :key="action" width="18" height="18"
           viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -108,7 +115,7 @@
         }"
         :aria-pressed="effectiveActiveChannels.includes(speaker.id)"
         :disabled="activeChannels.length > 0"
-        @click="selectInspection(speaker.id)"
+        @click="selectInspection(speaker.id, true)"
       >
         <span>{{ speaker.shortLabel }}</span>
         <strong>{{ speaker.label }}</strong>
@@ -130,6 +137,12 @@ import {
   type SpeakerLayoutId,
   type SpeakerPlacement,
 } from '../models/speakerLayouts'
+import {
+  playChannelVerificationSignal,
+  playSubwooferTestSignal,
+} from '../services/backend'
+import { isAudioActive, pulseAudioActivity } from '../stores/audioActivity'
+import { config } from '../stores/tuning'
 import type { RoomScan, ScannedSpeaker } from '../stores/roomScan'
 import {
   createMeasurementMarkers,
@@ -216,6 +229,8 @@ const stage = ref<HTMLElement | null>(null)
 const canvas = ref<HTMLCanvasElement | null>(null)
 const renderError = ref(false)
 const inspectionChannel = ref<SpeakerChannelId | null>(null)
+const waveformActive = ref(false)
+let waveformTimer: number | null = null
 const layoutData = computed(() => speakerLayouts[props.layout])
 const scanData = computed(() => props.roomScan ?? null)
 const sceneLayoutData = computed(() => {
@@ -1473,13 +1488,37 @@ function inspectSpeaker(event: PointerEvent) {
   raycaster.setFromCamera(pointer, camera)
   const match = raycaster.intersectObjects(pickTargets, true)[0]
   const channelId = match?.object.userData.channelId as SpeakerChannelId | undefined
-  if (channelId) selectInspection(channelId)
+  if (channelId) selectInspection(channelId, true)
 }
 
-function selectInspection(channelId: SpeakerChannelId) {
+function selectInspection(channelId: SpeakerChannelId, audition = false) {
   if (props.activeChannels.length) return
   inspectionChannel.value = inspectionChannel.value === channelId ? null : channelId
   updateVisualStates()
+  if (audition) auditionSpeaker(channelId)
+}
+
+function auditionSpeaker(channelId: SpeakerChannelId) {
+  const channel = speakerMetadata(channelId).outputChannel
+  if (channel === null) {
+    // 2.1 layout emits the subwoofer through the device crossover instead of
+    // its own output channel; use the dedicated low-frequency test signal.
+    if (channelId !== 'subwoofer') return
+    pulseAudioActivity(1200)
+    void playSubwooferTestSignal(config.outputDeviceId || null).catch(() => {})
+    return
+  }
+  pulseAudioActivity(1000)
+  void playChannelVerificationSignal(channel, config.outputDeviceId || null).catch(() => {})
+}
+
+function waveformBarStyle(index: number): Record<string, string> {
+  return {
+    '--angle': `${(index - 1) * 10}deg`,
+    '--delay': `${(index % 6) * 0.07}s`,
+    '--duration': `${0.8 + (index % 5) * 0.14}s`,
+    '--scale': `${(0.45 + ((index * 7) % 11) / 11).toFixed(2)}`,
+  }
 }
 
 function fallbackPosition(position: [number, number, number]) {
@@ -1573,8 +1612,16 @@ watch(
   { deep: true },
 )
 
-onMounted(initializeScene)
+onMounted(() => {
+  initializeScene()
+  waveformTimer = window.setInterval(() => {
+    const active = isAudioActive()
+    if (waveformActive.value !== active) waveformActive.value = active
+  }, 120)
+})
 onUnmounted(() => {
+  if (waveformTimer !== null) window.clearInterval(waveformTimer)
+  waveformTimer = null
   if (animationFrame) window.cancelAnimationFrame(animationFrame)
   animationFrame = 0
   frameRunning = false
@@ -1627,6 +1674,35 @@ header p { margin: 4px 0 0; color: #63808b; font-size: 11px; line-height: 1.45; 
 .eyebrow { color: #147e9b; font-size: 9px; font-weight: 700; letter-spacing: 0; text-transform: uppercase; }
 .view-hint { padding: 5px 8px; border: 1px solid #c6dbe3; border-radius: 999px; background: rgba(255, 255, 255, .72); color: #416a79; font-size: 9px; white-space: nowrap; }
 .stage { position: relative; height: 310px; background: radial-gradient(circle at 50% 36%, #fff 0, #edf5f8 48%, #dfeaf0 100%); }
+.waveform-ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 92px;
+  height: 92px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 1;
+}
+.waveform-ring i {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 2px;
+  height: 12px;
+  margin: -6px 0 0 -1px;
+  border-radius: 2px;
+  background: linear-gradient(to bottom, #17a4c4, rgba(23, 164, 196, .16));
+  transform: rotate(var(--angle)) translateY(-34px) scaleY(var(--scale));
+  animation: waveform-pulse var(--duration) ease-in-out var(--delay) infinite alternate;
+}
+@keyframes waveform-pulse {
+  from { opacity: .32; scale: 1 .55; }
+  to { opacity: .95; scale: 1 1.6; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .waveform-ring i { animation: none; }
+}
 canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
 canvas:active { cursor: grabbing; }
 .active-callout {
@@ -1671,7 +1747,7 @@ canvas:active { cursor: grabbing; }
 .fallback { position: absolute; inset: 0; }
 .listener-dot, .fallback-speaker { position: absolute; transform: translate(-50%, -50%); }
 .listener-dot { left: 50%; top: 68%; color: #1f748c; font-size: 9px; }
-.fallback-speaker { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid #b7ccd5; border-radius: 8px; background: rgba(255, 255, 255, .92); color: #1c4655; font-size: 9px; font-weight: 800; box-shadow: 0 4px 14px rgba(30, 73, 90, .12); transition: opacity .2s ease, border-color .2s ease, box-shadow .2s ease; }
+.fallback-speaker { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid #b7ccd5; border-radius: 8px; background: rgba(255, 255, 255, .92); color: #1c4655; font-size: 9px; font-weight: 800; cursor: pointer; box-shadow: 0 4px 14px rgba(30, 73, 90, .12); transition: opacity .2s ease, border-color .2s ease, box-shadow .2s ease; }
 .fallback-speaker.inactive { opacity: .36; filter: saturate(.55); }
 .fallback-speaker.inspected:not(.active) { border-color: #4b9cb0; box-shadow: 0 0 0 2px rgba(75, 156, 176, .18), 0 4px 14px rgba(30, 73, 90, .12); }
 .fallback-speaker.active { border-color: #1287a5; background: #1287a5; color: #fff; box-shadow: 0 5px 16px rgba(18, 135, 165, .28); }

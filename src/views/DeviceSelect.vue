@@ -11,7 +11,7 @@
       <div class="selection-overview">
         <div class="device-grid" aria-label="音响类型">
           <button
-            v-for="device in deviceTypes"
+            v-for="device in availableDeviceTypes"
             :key="device.id"
             type="button"
             class="device-card"
@@ -77,7 +77,7 @@
                   {{ outputStatusTitle }}：{{ selectedOutputDevice.channels }} 声道 · {{ formatSampleRate(selectedOutputDevice.sample_rate) }}
                 </strong>
                 <span v-if="platformCapabilities.supports_endpoint_metadata">
-                  {{ selectedOutputDevice.is_hdmi ? 'HDMI / DisplayPort 音频端点' : '本地或 USB 音频端点' }}
+                  {{ selectedOutputDevice.is_hdmi ? 'HDMI / DisplayPort 音频端点' : selectedOutputDevice.is_usb ? 'USB 音频端点' : '3.5 mm / 本地音频端点' }}
                   <template v-if="selectedOutputDevice.speaker_positions.length">
                     · {{ selectedOutputDevice.speaker_positions.join(' / ') }}
                   </template>
@@ -464,6 +464,21 @@ const selectedOutputDevice = computed(
 const selectedOption = computed(
   () => deviceTypes.find((device) => device.id === selectedType.value) ?? null,
 )
+// 3.5 mm / analog stereo outputs only support 2.0 and 2.1 speaker layouts;
+// multichannel layouts require an HDMI or USB output.
+const expandedLayoutsAllowed = computed(() => {
+  const device = selectedOutputDevice.value
+  if (!device) return true
+  return device.is_hdmi || device.is_usb
+})
+const availableDeviceTypes = computed(() => deviceTypes.filter((device) => (
+  expandedLayoutsAllowed.value || (device.id !== '4.0' && device.id !== '5.1')
+)))
+watch(availableDeviceTypes, (available) => {
+  if (selectedType.value && !available.some((device) => device.id === selectedType.value)) {
+    selectedType.value = 'wired'
+  }
+})
 const isDiscreteSurround = computed(
   () => selectedType.value === '4.0' || selectedType.value === '5.1',
 )

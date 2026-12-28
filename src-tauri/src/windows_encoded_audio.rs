@@ -3,7 +3,7 @@ use crate::audio_output::{list_output_devices, output_device_name};
 use crate::system_eq::EqProfile;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SizedSample, I24};
-use dsp_core::StereoUpmixer;
+use dsp_core::{NeuralHfStream, StereoUpmixer};
 use encoded_audio_core::realtime::{
     Iec61937BurstQueueReader, PcmQueueWrite, RealtimePcmQueueWriter,
 };
@@ -210,6 +210,8 @@ struct WindowsEncodedProcessor {
     upmixer: StereoUpmixer,
     pcm_writer: RealtimePcmQueueWriter,
     rendered: Vec<f32>,
+    stereo_input: Vec<f32>,
+    hf_stream: Option<NeuralHfStream>,
     channel_gains: [f32; ENCODED_CHANNELS],
     counters: Arc<CaptureCounters>,
 }
@@ -258,6 +260,18 @@ impl WindowsEncodedProcessor {
             .upmix_config
             .ok_or_else(|| "Windows HDMI 源码需要明确的 2.0 → 5.1 上混参数".to_string())?;
         upmix_config.sample_rate = ENCODED_SAMPLE_RATE;
+        let hf_stream = if upmix_config.hf_restore_enabled {
+            dsp_core::default_model_path().and_then(|path| {
+                NeuralHfStream::new(upmix_config.sample_rate, &path, 2).ok()
+            })
+        } else {
+            None
+        };
+        if hf_stream.is_some() {
+            // The neural stream applies the restoration; keep the harmonic
+            // exciter off inside the stereo upmixer.
+            upmix_config.hf_restore_enabled = false;
+        }
         let mut upmixer = StereoUpmixer::new(upmix_config).map_err(|error| error.to_string())?;
         upmixer.reserve_input_frames(MAXIMUM_CAPTURE_FRAMES + upmix_config.fft_size);
         let preamp_gain = 10.0_f32.powf(profile.preamp_db / 20.0);
@@ -278,6 +292,8 @@ impl WindowsEncodedProcessor {
             rendered: Vec::with_capacity(
                 (MAXIMUM_CAPTURE_FRAMES + upmix_config.fft_size) * ENCODED_CHANNELS,
             ),
+            stereo_input: Vec::with_capacity(MAXIMUM_CAPTURE_FRAMES * 2),
+            hf_stream,
             channel_gains,
             counters,
         })
@@ -299,12 +315,30 @@ impl WindowsEncodedProcessor {
                 .non_silent_callback_count
                 .fetch_add(1, Ordering::Relaxed);
         }
-        self.rendered.clear();
-        if self
-            .upmixer
-            .process_interleaved_into(input, &mut self.rendered)
-            .is_err()
-        {
+        let upmixed = if let Some(stream) = self.hf_stream.as_mut() {
+            let _ = stream.push(input);
+            self.stereo_input.clear();
+            self.stereo_input.extend_from_slice(input);
+            stream.pull_into(&mut self.stereo_input);
+            if stream.has_failed() {
+                let _ = stream.take_error();
+            }
+            self.rendered.clear();
+            let result = self
+                .upmixer
+                .process_interleaved_into(&self.stereo_input, &mut self.rendered)
+                .is_ok();
+            if stream.has_failed() {
+                self.hf_stream = None;
+            }
+            result
+        } else {
+            self.rendered.clear();
+            self.upmixer
+                .process_interleaved_into(input, &mut self.rendered)
+                .is_ok()
+        };
+        if !upmixed {
             self.drop_frames(frames);
             return;
         }

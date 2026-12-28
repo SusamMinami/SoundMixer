@@ -2,6 +2,9 @@ mod distance;
 mod fir;
 mod measurement;
 mod peq;
+mod hf_restore;
+#[cfg(feature = "neural-hf")]
+mod hf_neural;
 mod target;
 mod upmix;
 
@@ -20,6 +23,11 @@ pub use measurement::{
 pub use peq::{
     calculate_preamp, design_parametric_eq, design_parametric_eq_in_band,
     peq_magnitude_response_db, BiquadFilter, FilterType,
+};
+pub use hf_restore::{HfRestoreConfig, HfRestoreDsp, HfRestoreStrength};
+#[cfg(feature = "neural-hf")]
+pub use hf_neural::{
+    default_model_path, set_default_model_path, NeuralHfError, NeuralHfRestore, NeuralHfStream,
 };
 pub use target::{target_curve, TargetCurve};
 pub use upmix::{upmix_stereo, StereoUpmixer, UpmixConfig, UpmixError, UpmixMode};

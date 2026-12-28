@@ -116,6 +116,7 @@ struct EqualizerApoBackend {
     require_device_binding: bool,
     upmix_40_plugin_resource: Option<PathBuf>,
     upmix_51_plugin_resource: Option<PathBuf>,
+    hf_model_resource: Option<PathBuf>,
 }
 
 #[cfg(target_os = "windows")]
@@ -130,7 +131,12 @@ impl EqualizerApoBackend {
                 .map(|directory| directory.join("plugins").join("tuning-expert-upmix-40.dll"))
                 .filter(|path| path.is_file()),
             upmix_51_plugin_resource: resource_dir
+                .as_ref()
                 .map(|directory| directory.join("plugins").join("tuning-expert-upmix-51.dll"))
+                .filter(|path| path.is_file()),
+            hf_model_resource: resource_dir
+                .as_ref()
+                .map(|directory| directory.join("models").join("north-star-hf-44k.onnx"))
                 .filter(|path| path.is_file()),
         }
     }
@@ -287,6 +293,17 @@ impl SystemEqBackend for EqualizerApoBackend {
             let plugin_path = fir_dir.join("tuning-expert-upmix.dll");
             std::fs::copy(source, &plugin_path)
                 .map_err(|error| format!("无法安装 Equalizer APO 上混插件: {error}"))?;
+            // The plugin loads the neural model from its own directory. Missing
+            // model files make the plugin fall back to the harmonic exciter.
+            if let Some(model_source) = self.hf_model_resource.as_ref().filter(|path| path.is_file())
+            {
+                let model_target = fir_dir.join("north-star-hf-44k.onnx");
+                let _ = std::fs::copy(model_source, &model_target);
+                let data_source = PathBuf::from(format!("{}.data", model_source.display()));
+                if data_source.is_file() {
+                    let _ = std::fs::copy(&data_source, fir_dir.join("north-star-hf-44k.onnx.data"));
+                }
+            }
             lines.push(vst_upmix_line(&plugin_path, upmix_config));
         }
         for index in 0..channel_count {
@@ -501,9 +518,10 @@ fn vst_upmix_line(path: &Path, config: UpmixConfig) -> String {
     let surround = ((config.surround_gain_db + 12.0) / 11.0).clamp(0.0, 1.0);
     let ambience = ((config.ambience - 0.2) / 0.8).clamp(0.0, 1.0);
     let lfe = if config.lfe_enabled { 1.0 } else { 0.0 };
+    let hf = if config.hf_restore_enabled { 1.0 } else { 0.0 };
     let path = path.to_string_lossy().replace('"', "");
     format!(
-        "VSTPlugin: Library \"{path}\" Mode {mode:.6} Center {center:.6} Surround {surround:.6} Ambience {ambience:.6} LFE {lfe:.1}"
+        "VSTPlugin: Library \"{path}\" Mode {mode:.6} Center {center:.6} Surround {surround:.6} Ambience {ambience:.6} LFE {lfe:.1} HF {hf:.1}"
     )
 }
 
@@ -578,6 +596,7 @@ mod tests {
             require_device_binding: false,
             upmix_40_plugin_resource: None,
             upmix_51_plugin_resource: None,
+            hf_model_resource: None,
         };
         let fir = MixedPhaseFir {
             taps: vec![1.0],
@@ -644,6 +663,7 @@ mod tests {
             require_device_binding: false,
             upmix_40_plugin_resource: None,
             upmix_51_plugin_resource: Some(plugin_source),
+            hf_model_resource: None,
         };
         let profile = EqProfile {
             name: "5.1 music".to_string(),
@@ -684,6 +704,7 @@ mod tests {
             require_device_binding: false,
             upmix_40_plugin_resource: Some(plugin_source),
             upmix_51_plugin_resource: None,
+            hf_model_resource: None,
         };
         let profile = EqProfile {
             name: "4.0 music".to_string(),

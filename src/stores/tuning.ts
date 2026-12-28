@@ -60,6 +60,7 @@ export interface TuningConfig {
   upmixSurroundGain: number
   upmixAmbience: number
   upmixLfeEnabled: boolean
+  upmixHfRestoreEnabled: boolean
 }
 
 export const config = reactive<TuningConfig>({
@@ -83,6 +84,7 @@ export const config = reactive<TuningConfig>({
   upmixSurroundGain: -6,
   upmixAmbience: 0.62,
   upmixLfeEnabled: false,
+  upmixHfRestoreEnabled: false,
 })
 
 export const phoneConnected = ref(false)
@@ -298,6 +300,7 @@ export function currentUpmixConfig(sampleRate = 48_000): UpmixConfig | null {
     lfe_gain_db: -10,
     lfe_cutoff_hz: 100,
     output_gain_db: modeDefaults.outputGain,
+    hf_restore_enabled: config.upmixHfRestoreEnabled,
   }
 }
 

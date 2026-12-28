@@ -41,27 +41,50 @@
     </button>
   </div>
   <button
-    v-if="route.path !== '/login'"
     type="button"
-    class="global-account"
-    @click="openAccount"
+    class="version-chip"
+    :class="{ available: updateAvailable, failed: updateFailed }"
+    :disabled="updateBusy"
+    :title="updateHint"
+    :aria-label="updateFailed ? updateHint : undefined"
+    @click="handleVersionClick"
   >
-    <span class="account-dot" :class="{ pro: isPro, guest: isGuest }"></span>
-    {{ accountLabel }}
+    <svg
+      v-if="updateFailed"
+      class="version-icon"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path
+        d="M12 3a1 1 0 0 1 .87.5l8.5 14.5A1 1 0 0 1 20.5 19.5h-17A1 1 0 0 1 2.63 18L11.13 3.5A1 1 0 0 1 12 3Z"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.6"
+        stroke-linejoin="round"
+      />
+      <path d="M12 9v4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+      <circle cx="12" cy="16.2" r="1" fill="currentColor" />
+    </svg>
+    <template v-else>
+      <span class="version-tag">v{{ appUpdate.currentVersion || '—' }}</span>
+      <span class="version-state">{{ versionLabel }}</span>
+      <span v-if="updateAvailable" class="version-cta">更新</span>
+    </template>
   </button>
   <UpdateNotice />
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import UpdateNotice from './components/UpdateNotice.vue'
 import {
-  authStatus,
-  isGuest,
-  isPro,
-  isSignedIn,
-} from './stores/account'
+  appUpdate,
+  checkForUpdates,
+  initializeUpdater,
+  installAvailableUpdate,
+} from './services/appUpdater'
 import { placementHints } from './stores/placement'
 import { getRoomScan } from './stores/roomScan'
 import { config } from './stores/tuning'
@@ -96,12 +119,10 @@ const ROUTE_DEPTH: Record<string, number> = {
   '/measure': 9,
   '/curve': 10,
   '/complete': 11,
-  '/login': 20,
-  '/account': 20,
 }
 
 const route = useRoute()
-const inWorkspace = computed(() => !['/login', '/account'].includes(route.path))
+const inWorkspace = computed(() => true)
 const docked = computed(() => inWorkspace.value && DOCKED_ROUTES.has(route.path))
 const overlay = computed(() => inWorkspace.value && OVERLAY_ROUTES.has(route.path))
 const sceneMode = computed(() => {
@@ -139,12 +160,49 @@ watch(
 )
 watch(() => route.fullPath, () => { inspecting.value = false }, { flush: 'sync' })
 const transitionName = computed(() => `route-${transitionDirection.value}`)
-const router = useRouter()
-const accountLabel = computed(() => {
-  if (isPro.value) return `${authStatus.value.display_name || authStatus.value.email} · 专业版`
-  if (isSignedIn.value) return `${authStatus.value.display_name || authStatus.value.email} · 免费版`
-  if (isGuest.value) return '游客模式'
-  return '登录 / 注册'
+
+const updateAvailable = computed(() => appUpdate.status === 'available')
+const updateFailed = computed(() => appUpdate.status === 'error')
+const updateBusy = computed(() => (
+  appUpdate.status === 'checking'
+  || appUpdate.status === 'downloading'
+  || appUpdate.status === 'installing'
+))
+const versionLabel = computed(() => {
+  switch (appUpdate.status) {
+    case 'checking':
+      return '正在检查更新…'
+    case 'available':
+      return appUpdate.availableVersion ? `新版本 v${appUpdate.availableVersion}` : '有新版本'
+    case 'downloading':
+      return appUpdate.totalBytes
+        ? `下载中 ${Math.min(100, Math.round(appUpdate.downloadedBytes / appUpdate.totalBytes * 100))}%`
+        : '下载中…'
+    case 'installing':
+      return '正在安装…'
+    case 'error':
+      return appUpdate.error || '检查更新失败'
+    default:
+      return '检查更新'
+  }
+})
+const updateHint = computed(() => {
+  if (updateFailed.value) return appUpdate.error || '检查更新失败'
+  if (updateAvailable.value) return '下载并安装新版本'
+  return appUpdate.error || '检查是否有新版本'
+})
+
+async function handleVersionClick() {
+  if (appUpdate.status === 'available') {
+    await installAvailableUpdate()
+    return
+  }
+  if (updateBusy.value) return
+  await checkForUpdates(true)
+}
+
+onMounted(() => {
+  void initializeUpdater()
 })
 
 function routeFrameClass(path: string) {
@@ -155,13 +213,6 @@ function routeFrameClass(path: string) {
   return 'is-page'
 }
 
-function openAccount() {
-  if (isSignedIn.value || isGuest.value) {
-    void router.push('/account')
-    return
-  }
-  void router.push({ path: '/login', query: { redirect: route.fullPath } })
-}
 </script>
 
 <style scoped>
@@ -336,11 +387,8 @@ function openAccount() {
   }
 }
 
-.global-account {
-  max-width: 144px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+.version-chip {
+  max-width: min(360px, 46vw);
   position: fixed;
   z-index: 40;
   top: 14px;
@@ -348,28 +396,74 @@ function openAccount() {
   display: flex;
   min-height: 34px;
   align-items: center;
-  gap: 7px;
-  padding: 7px 12px;
+  gap: 8px;
+  padding: 5px 12px;
   border: 1px solid var(--metro-border, #c5d2e0);
-  border-radius: 0;
+  border-radius: 17px;
   background: var(--metro-surface, #fff);
-  box-shadow: none;
+  box-shadow: 0 2px 8px rgba(16, 42, 67, 0.08);
   color: var(--metro-text, #102a43);
   cursor: pointer;
   font-size: 11px;
   font-weight: 600;
 }
-.global-account:hover {
+.version-chip:hover:not(:disabled) {
   border-color: var(--metro-accent, #0a64c8);
   background: #eef5fc;
   color: var(--metro-accent, #0a64c8);
 }
-.account-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #8a9ba1;
+.version-chip:disabled {
+  cursor: default;
+  opacity: 0.85;
 }
-.account-dot.guest { background: #b86a00; }
-.account-dot.pro { background: #0f7a4a; }
+.version-chip.available {
+  border-color: #0a64c8;
+  background: #0a64c8;
+  color: #fff;
+}
+.version-chip.available:hover:not(:disabled) {
+  background: #0957ad;
+  color: #fff;
+}
+.version-chip.failed {
+  width: 34px;
+  padding: 0;
+  justify-content: center;
+  border-color: #c0392b;
+  color: #c0392b;
+}
+.version-chip.failed:hover:not(:disabled) {
+  border-color: #c0392b;
+  background: #fdf0ee;
+  color: #c0392b;
+}
+.version-icon {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.version-tag {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 10px;
+  background: rgba(10, 100, 200, 0.1);
+  color: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.version-chip.available .version-tag {
+  background: rgba(255, 255, 255, 0.2);
+}
+.version-state {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.version-cta {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: #fff;
+  color: #0a64c8;
+  font-weight: 700;
+}
 </style>

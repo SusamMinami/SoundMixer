@@ -4,15 +4,12 @@ import { createRouter, createWebHashHistory } from 'vue-router'
 import App from './App.vue'
 import { installLocalControl } from './services/localControl'
 import { installButtonFeedback } from './services/buttonFeedback'
-import { refreshAuthStatus } from './stores/account'
 import { refreshPlatformCapabilities } from './stores/platform'
 import { restoreMeasurementSession } from './stores/tuning'
 import './style.css'
 
 const routes = [
-  { path: '/login', component: () => import('./views/Login.vue'), meta: { public: true } },
   { path: '/', component: () => import('./views/Welcome.vue') },
-  { path: '/account', component: () => import('./views/Account.vue') },
   { path: '/device', component: () => import('./views/DeviceSelect.vue') },
   { path: '/channels', component: () => import('./views/ChannelVerification.vue') },
   { path: '/connect', component: () => import('./views/ConnectPhone.vue') },
@@ -39,8 +36,7 @@ async function bootstrap() {
     console.error('Unable to read platform capabilities', error)
   }
   try {
-    const auth = await refreshAuthStatus()
-    if (auth.signed_in) await restoreMeasurementSession()
+    await restoreMeasurementSession()
   } catch (error) {
     console.error('Unable to restore measurement session', error)
   }

@@ -1,6 +1,6 @@
 [package]
 name = "tuning-expert"
-version = "0.2.0"
+version = "0.1.0"
 description = "自动房间声学校准软件"
 authors = ["you"]
 edition = "2021"
@@ -16,7 +16,7 @@ serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 async-trait = "0.1"
 cpal = "0.16"
-dsp-core = { path = "../crates/dsp-core" }
+dsp-core = { path = "../crates/dsp-core", features = ["neural-hf"] }
 encoded-audio-core = { package = "encoded-audio", path = "../crates/encoded-audio" }
 hound = "3.5"
 uuid = { version = "1", features = ["v4", "serde"] }

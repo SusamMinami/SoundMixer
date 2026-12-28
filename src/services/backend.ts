@@ -160,6 +160,7 @@ export interface UpmixConfig {
   lfe_gain_db: number
   lfe_cutoff_hz: number
   output_gain_db: number
+  hf_restore_enabled: boolean
 }
 
 export interface MeasurementChannel {
@@ -215,6 +216,7 @@ export interface AudioOutputDevice {
   endpoint_id: string | null
   apo_enabled: boolean | null
   is_hdmi: boolean
+  is_usb: boolean
   speaker_mask: number | null
   speaker_positions: string[]
 }

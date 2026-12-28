@@ -22,6 +22,8 @@ pub struct AudioOutputDevice {
     pub endpoint_id: Option<String>,
     pub apo_enabled: Option<bool>,
     pub is_hdmi: bool,
+    /// True when the Windows endpoint is exposed by a USB audio device.
+    pub is_usb: bool,
     pub speaker_mask: Option<u32>,
     pub speaker_positions: Vec<String>,
 }
@@ -33,6 +35,7 @@ struct WindowsOutputEndpoint {
     cpal_name: String,
     apo_enabled: bool,
     is_hdmi: bool,
+    is_usb: bool,
     speaker_mask: Option<u32>,
 }
 
@@ -76,6 +79,10 @@ pub fn list_output_devices() -> Result<Vec<AudioOutputDevice>, String> {
                 is_hdmi: endpoint.map(|endpoint| endpoint.is_hdmi).unwrap_or(false),
                 #[cfg(not(target_os = "windows"))]
                 is_hdmi: false,
+                #[cfg(target_os = "windows")]
+                is_usb: endpoint.map(|endpoint| endpoint.is_usb).unwrap_or(false),
+                #[cfg(not(target_os = "windows"))]
+                is_usb: false,
                 #[cfg(target_os = "windows")]
                 speaker_mask: endpoint.and_then(|endpoint| endpoint.speaker_mask),
                 #[cfg(not(target_os = "windows"))]
@@ -520,6 +527,8 @@ fn windows_output_endpoints() -> Vec<WindowsOutputEndpoint> {
                 .ok()?;
             let endpoint_name: String = properties.get_value(ENDPOINT_NAME).ok()?;
             let interface_name: String = properties.get_value(INTERFACE_NAME).ok()?;
+            let endpoint_label = format!("{endpoint_name} {interface_name}").to_lowercase();
+            let is_usb = endpoint_label.contains("usb");
             let cpal_name = format!("{endpoint_name} ({interface_name})");
             let apo_enabled = apo_devices
                 .as_ref()
@@ -531,6 +540,7 @@ fn windows_output_endpoints() -> Vec<WindowsOutputEndpoint> {
                 cpal_name,
                 apo_enabled,
                 is_hdmi: form_factor == Some(DIGITAL_AUDIO_DISPLAY_DEVICE),
+                is_usb,
                 speaker_mask: read_speaker_mask(&properties),
             })
         })

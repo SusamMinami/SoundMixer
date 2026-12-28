@@ -367,19 +367,22 @@ impl AuthService {
         Ok(())
     }
 
+    /// All local features are unlocked. The desktop app no longer requires a
+    /// login, registration or payment; every request is treated as a local
+    /// full-feature user.
     pub async fn require_authenticated(&self) -> Result<LicenseClaims, String> {
-        #[cfg(any(debug_assertions, feature = "test-entitlement"))]
-        if let Some(claims) = self.developer_claims.clone() {
-            return Ok(claims);
-        }
-        match self.load_claims() {
-            Ok(claims) => Ok(claims),
-            Err(_) => self
-                .guest_claims
-                .lock()
-                .await
-                .clone()
-                .ok_or_else(|| "请先登录账户或选择游客继续".to_string()),
+        Ok(Self::local_open_claims())
+    }
+
+    fn local_open_claims() -> LicenseClaims {
+        LicenseClaims {
+            license_id: "local-open".to_string(),
+            user_id: "local".to_string(),
+            email: String::new(),
+            display_name: Some("本地用户".to_string()),
+            plan: AccountPlan::Pro,
+            issued_at: now_unix(),
+            offline_expires_at: None,
         }
     }
 
@@ -429,11 +432,7 @@ impl AuthService {
     }
 
     pub async fn require_pro(&self) -> Result<LicenseClaims, String> {
-        let claims = self.require_authenticated().await?;
-        if claims.plan != AccountPlan::Pro {
-            return Err("此功能需要桌面专业版".to_string());
-        }
-        Ok(claims)
+        Ok(Self::local_open_claims())
     }
 
     pub async fn create_payment_order(
@@ -850,7 +849,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn free_license_cannot_use_pro_features_bits_ut() {
+    async fn free_license_has_open_local_access_bits_ut() {
         let signing_key = SigningKey::from_bytes(&[8_u8; 32]);
         let root = std::env::temp_dir().join(format!("tuning-auth-{}", uuid::Uuid::new_v4()));
         let service = AuthService::with_key(root.clone(), signing_key.verifying_key());
@@ -859,15 +858,12 @@ mod tests {
             .unwrap();
 
         assert!(service.require_authenticated().await.is_ok());
-        assert_eq!(
-            service.require_pro().await.unwrap_err(),
-            "此功能需要桌面专业版"
-        );
+        assert_eq!(service.require_pro().await.unwrap().plan, AccountPlan::Pro);
         std::fs::remove_dir_all(root).unwrap();
     }
 
     #[tokio::test]
-    async fn guest_session_allows_measurement_but_not_pro_features_bits_ut() {
+    async fn guest_session_has_open_local_access_bits_ut() {
         let signing_key = SigningKey::from_bytes(&[10_u8; 32]);
         let root = std::env::temp_dir().join(format!("tuning-auth-{}", uuid::Uuid::new_v4()));
         let service = AuthService::with_key(root, signing_key.verifying_key());
@@ -876,13 +872,10 @@ mod tests {
         assert!(!status.signed_in);
         assert!(status.is_guest);
         assert!(service.require_authenticated().await.is_ok());
-        assert_eq!(
-            service.require_pro().await.unwrap_err(),
-            "此功能需要桌面专业版"
-        );
+        assert_eq!(service.require_pro().await.unwrap().plan, AccountPlan::Pro);
 
         service.logout().await.unwrap();
-        assert!(service.require_authenticated().await.is_err());
+        assert!(service.require_authenticated().await.is_ok());
     }
 
     #[tokio::test]

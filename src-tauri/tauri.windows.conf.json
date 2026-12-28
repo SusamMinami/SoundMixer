@@ -1,8 +1,15 @@
 {
   "bundle": {
+    "windows": {
+      "wix": {
+        "language": "zh-CN"
+      }
+    },
     "resources": {
       "../crates/upmix-vst/target/release/tuning_expert_upmix.dll": "plugins/tuning-expert-upmix-51.dll",
-      "../crates/upmix-vst40/target/release/tuning_expert_upmix_40.dll": "plugins/tuning-expert-upmix-40.dll"
+      "../crates/upmix-vst40/target/release/tuning_expert_upmix_40.dll": "plugins/tuning-expert-upmix-40.dll",
+      "../models/north-star-hf-44k.onnx": "models/north-star-hf-44k.onnx",
+      "../models/north-star-hf-44k.onnx.data": "models/north-star-hf-44k.onnx.data"
     }
   }
 }

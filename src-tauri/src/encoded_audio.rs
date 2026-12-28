@@ -1199,10 +1199,30 @@ impl EncodedStreamingController {
                 device_name: Some(session.device_name.clone()),
                 prefill_target_bursts: session.prefill_target_bursts,
                 prefill_actual_bursts: session.prefill_actual_bursts,
-                capture_device: session.capture.as_ref().map(|c| c.output_device_name().to_owned()),
+                capture_device: session.capture.as_ref().map(|c| {
+                    #[cfg(target_os = "macos")]
+                    {
+                        c.output_device_name().to_owned()
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        c.source_device_name().to_owned()
+                    }
+                }),
                 non_silent_callbacks: capture.as_ref().map_or(0, |c| c.non_silent_callback_count),
                 input_peak: capture.as_ref().map_or(0.0, |c| c.input_peak),
-                silence_bypass: capture.as_ref().is_some_and(|c| c.silence_bypass),
+                silence_bypass: {
+                    #[cfg(target_os = "macos")]
+                    {
+                        capture.as_ref().is_some_and(|c| c.silence_bypass)
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        capture
+                            .as_ref()
+                            .is_some_and(|c| c.callback_count > 0 && c.non_silent_callback_count == 0)
+                    }
+                },
                 capture_callbacks: capture.as_ref().map_or(0, |value| value.callback_count),
                 capture_dropped_frames: capture.as_ref().map_or(0, |value| value.dropped_frames),
                 output_callbacks: output.as_ref().map_or(0, |value| value.callbacks),

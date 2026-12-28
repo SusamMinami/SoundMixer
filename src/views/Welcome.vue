@@ -34,7 +34,7 @@
         <span>音响布局</span>
         <select id="speaker-layout" v-model="layoutChoice" :disabled="!selectedOutput || upmixSessionActive" @change="saveLayout">
           <option value="auto">自动 · {{ automaticLayout }}</option>
-          <option v-for="layout in speakerLayouts" :key="layout.id" :value="layout.id">{{ layout.label }}</option>
+          <option v-for="layout in availableLayouts" :key="layout.id" :value="layout.id">{{ layout.label }}</option>
         </select>
       </label>
 
@@ -299,6 +299,21 @@ const upmixExpanded = ref(false)
 const selectedOutput = computed(() => outputs.value.find(
   (output) => output.id === selectedOutputId.value,
 ) ?? null)
+// 3.5 mm / analog stereo outputs only expose 2.0 and 2.1 layout choices.
+// Multichannel layouts are offered only when the output is HDMI or USB.
+const expandedLayoutsAvailable = computed(() => {
+  const output = selectedOutput.value
+  return !!output && (output.is_hdmi || output.is_usb)
+})
+const availableLayouts = computed(() => {
+  const ids: SpeakerLayoutId[] = expandedLayoutsAvailable.value
+    ? ['2.0', '2.1', '4.0', '5.0', '5.1']
+    : ['2.0', '2.1']
+  return ids.map((id) => speakerLayouts[id])
+})
+function isLayoutAllowed(choice: LayoutChoice): choice is SpeakerLayoutId {
+  return choice !== 'auto' && availableLayouts.value.some((layout) => layout.id === choice)
+}
 const profilesForOutput = computed(() => profiles.value.filter(
   (profile) => profile.output_device_id === selectedOutputId.value,
 ))
@@ -319,7 +334,7 @@ const upmixPanel = ref<InstanceType<typeof UpmixControlPanel> | null>(null)
 const layoutChoice = ref<LayoutChoice>('auto')
 const previewLayout = ref<SpeakerLayoutId | null>(null)
 const playingLayout = computed(() => upmixPanel.value?.playingLayout ?? null)
-const automaticLayout = computed<SpeakerLayoutId>(() => {
+const baseAutomaticLayout = computed<SpeakerLayoutId>(() => {
   if (!selectedOutput.value && config.deviceType) return layoutForDeviceType(config.deviceType)
   if (playingLayout.value) return playingLayout.value
   if (previewLayout.value) return previewLayout.value
@@ -332,7 +347,15 @@ const automaticLayout = computed<SpeakerLayoutId>(() => {
   if (channels === 6 || (panel?.transport === 'encoded' && panel.transportReady)) return '5.1'
   return '2.0'
 })
-const displayedLayout = computed(() => layoutChoice.value === 'auto' ? automaticLayout.value : layoutChoice.value)
+const automaticLayout = computed<SpeakerLayoutId>(() => {
+  const layout = baseAutomaticLayout.value
+  return isLayoutAllowed(layout) ? layout : '2.0'
+})
+const displayedLayout = computed<SpeakerLayoutId>(() => (
+  layoutChoice.value === 'auto' || !isLayoutAllowed(layoutChoice.value)
+    ? automaticLayout.value
+    : layoutChoice.value
+))
 const inactiveChannels = computed(() => {
   // Show routing for stereo input, not a live level meter or a claim about the AVR's bass management.
   const layout = displayedLayout.value
@@ -358,9 +381,10 @@ function saveLayout() {
   rememberLayout(selectedOutputId.value, layoutChoice.value)
   previewLayout.value = null
 }
-watch(selectedOutputId, id => {
+watch([selectedOutputId, expandedLayoutsAvailable], ([id]) => {
   workspaceOutput.value = id
-  layoutChoice.value = readLayout(id)
+  const remembered = readLayout(id)
+  layoutChoice.value = isLayoutAllowed(remembered) ? remembered : 'auto'
   previewLayout.value = null
 }, { flush: 'sync' })
 watch(selectedProfileId, () => { previewLayout.value = null })
@@ -505,6 +529,7 @@ function restoreProfileState(profile: SavedProfile, activated: boolean) {
     config.upmixSurroundGain = profile.upmix_config.surround_gain_db
     config.upmixAmbience = profile.upmix_config.ambience
     config.upmixLfeEnabled = profile.upmix_config.lfe_enabled
+    config.upmixHfRestoreEnabled = profile.upmix_config.hf_restore_enabled ?? false
   } else {
     config.upmixEnabled = false
   }

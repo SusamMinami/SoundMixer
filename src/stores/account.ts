@@ -1,57 +1,43 @@
 import { computed, ref } from 'vue'
-import {
-  getAuthStatus,
-  type AuthStatus,
-} from '../services/backend'
+import type { AuthStatus } from '../services/backend'
 
-const defaultStatus: AuthStatus = {
-  signed_in: false,
+// All local features are unlocked. Login, registration and payment are no
+// longer required; the store keeps the existing shape for components that
+// still read account state.
+const openStatus: AuthStatus = {
+  signed_in: true,
   is_guest: false,
-  user_id: null,
+  user_id: 'local',
   email: null,
-  display_name: null,
-  plan: 'free',
-  is_pro: false,
+  display_name: '本地用户',
+  plan: 'pro',
+  is_pro: true,
   offline: false,
   offline_expires_at: null,
   api_configured: false,
-  message: '正在检查账户',
+  message: '全部功能已开放',
 }
 
-export const authStatus = ref<AuthStatus>({ ...defaultStatus })
-export const authLoaded = ref(false)
-let loading: Promise<AuthStatus> | null = null
+export const authStatus = ref<AuthStatus>({ ...openStatus })
+export const authLoaded = ref(true)
 
-export const isSignedIn = computed(() => authStatus.value.signed_in)
-export const isGuest = computed(() => authStatus.value.is_guest)
-export const hasMeasurementAccess = computed(
-  () => authStatus.value.signed_in || authStatus.value.is_guest,
-)
-export const isPro = computed(() => authStatus.value.is_pro)
+export const isSignedIn = computed(() => true)
+export const isGuest = computed(() => false)
+export const hasMeasurementAccess = computed(() => true)
+export const isPro = computed(() => true)
 
-export async function refreshAuthStatus(force = false): Promise<AuthStatus> {
-  if (loading && !force) return loading
-  loading = getAuthStatus()
-    .then((status) => {
-      authStatus.value = status
-      authLoaded.value = true
-      return status
-    })
-    .finally(() => {
-      loading = null
-    })
-  return loading
+export async function refreshAuthStatus(_force = false): Promise<AuthStatus> {
+  authStatus.value = { ...openStatus }
+  authLoaded.value = true
+  return authStatus.value
 }
 
-export function setAuthStatus(status: AuthStatus): void {
-  authStatus.value = status
+export function setAuthStatus(_status: AuthStatus): void {
+  authStatus.value = { ...openStatus }
   authLoaded.value = true
 }
 
 export function clearAuthStatus(): void {
-  authStatus.value = {
-    ...defaultStatus,
-    message: '可登录账户，或连接手机后选择游客继续',
-  }
+  authStatus.value = { ...openStatus }
   authLoaded.value = true
 }

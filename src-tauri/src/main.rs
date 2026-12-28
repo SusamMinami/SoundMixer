@@ -1431,15 +1431,32 @@ async fn delete_saved_profile(
 #[tauri::command]
 async fn preview_upmix(
     state: State<'_, Arc<AppState>>,
-    config: dsp_core::UpmixConfig,
+    mut config: dsp_core::UpmixConfig,
     stereo_samples: Vec<f32>,
 ) -> Result<UpmixPreview, String> {
     state.auth.require_authenticated().await?;
     if stereo_samples.len() > config.sample_rate as usize * 2 * 10 {
         return Err("上混预览最多处理 10 秒立体声".to_string());
     }
+    let mut restored: Option<Vec<f32>> = None;
+    if config.hf_restore_enabled {
+        if let Some(model_path) = dsp_core::default_model_path() {
+            if let Ok(mut restore) = dsp_core::NeuralHfRestore::new(config.sample_rate, &model_path, 2) {
+                let mut enhanced = vec![0.0f32; stereo_samples.len()];
+                if restore
+                    .process_offline(&stereo_samples, &mut enhanced)
+                    .is_ok()
+                {
+                    restored = Some(enhanced);
+                    // The neural model replaces the built-in harmonic exciter.
+                    config.hf_restore_enabled = false;
+                }
+            }
+        }
+    }
+    let upmix_input = restored.as_deref().unwrap_or(&stereo_samples);
     let output =
-        dsp_core::upmix_stereo(&stereo_samples, config).map_err(|error| error.to_string())?;
+        dsp_core::upmix_stereo(upmix_input, config).map_err(|error| error.to_string())?;
     let output_frames = output.len() / 6;
     let mut channel_rms_db = Vec::with_capacity(6);
     for channel in 0..6 {
@@ -1984,6 +2001,36 @@ fn hdmi_pairing_output() -> Option<String> {
         .filter(|name| !name.is_empty())
 }
 
+fn resolve_hf_model_path(resource_dir: Option<&std::path::Path>) -> Option<PathBuf> {
+    const MODEL_FILE: &str = "north-star-hf-44k.onnx";
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(dir) = resource_dir {
+        candidates.push(dir.join("models").join(MODEL_FILE));
+        candidates.push(dir.join(MODEL_FILE));
+        candidates.push(dir.join("resources").join("models").join(MODEL_FILE));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("models").join(MODEL_FILE));
+            candidates.push(dir.join(MODEL_FILE));
+            candidates.push(dir.join("resources").join("models").join(MODEL_FILE));
+            // Development builds: <repo>/src-tauri/target/debug/<exe>
+            candidates.push(
+                dir.join("..")
+                    .join("..")
+                    .join("..")
+                    .join("models")
+                    .join(MODEL_FILE),
+            );
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("models").join(MODEL_FILE));
+        candidates.push(cwd.join("..").join("models").join(MODEL_FILE));
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_process::init())
@@ -1991,6 +2038,9 @@ fn main() {
         .setup(|app| {
             let app_data = app_data_dir(app);
             let resource_dir = app.path().resource_dir().ok();
+            // Register the neural high-frequency model for built-in upmix paths
+            // (preview, Windows encoded output, macOS process tap).
+            dsp_core::set_default_model_path(resolve_hf_model_path(resource_dir.as_deref()));
             std::fs::create_dir_all(&app_data)?;
             let profiles = ProfileStore::new(&app_data);
             let encoded_receiver_test = EncodedReceiverTestController::new(&app_data);

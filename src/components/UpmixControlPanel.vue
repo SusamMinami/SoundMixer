@@ -69,6 +69,14 @@
       </span>
     </label>
 
+    <label v-if="selectedOutput && transport !== 'unavailable'" class="safety-confirmation bass-option">
+      <input v-model="hfRestoreEnabled" type="checkbox" :disabled="busy || isRunning">
+      <span>
+        <strong>启用码率提升（高频修复）</strong>
+              <small>针对码率一般的网络音源，用神经网络预测并补回缺失的高频泛音与空气感，改善细节；不还原原始信息。</small>
+      </span>
+    </label>
+
     <div v-if="transport === 'encoded'" class="encoded-options">
       <label v-if="platformCapabilities.platform === 'windows'" class="capture-source">
         <span>Windows 立体声源</span>
@@ -174,7 +182,6 @@ import { runningLayout } from '../models/playbackLayout'
 import { useLocalControl } from '../services/localControl'
 import type { AuditionCuts } from '../services/backend'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
 import {
   getEncodedAudioCapabilities,
   getEncodedStreamingStatus,
@@ -195,6 +202,7 @@ import {
   type UpmixConfig,
   type UpmixMode,
 } from '../services/backend'
+import { setStreamingAudio } from '../stores/audioActivity'
 import { platformCapabilities } from '../stores/platform'
 
 const props = defineProps<{
@@ -211,13 +219,12 @@ const emit = defineEmits<{
   'active-change': [active: boolean]
   'preview-layout': [layout: '4.0' | '5.1']
 }>()
-const router = useRouter()
-
 const profileId = ref('')
 const mode = ref<UpmixMode>('music')
 const outputMode = ref<AudioOutputMode>('auto')
 const captureDeviceId = ref('')
 const lfeEnabled = ref(false)
+const hfRestoreEnabled = ref(false)
 const captureSource = ref('')
 const sourceOptions = computed(() => props.outputs.filter(o =>
   o.id !== props.selectedOutput?.id && o.channels === 2 && o.sample_rate === 48000))
@@ -561,6 +568,7 @@ function buildUpmixConfig(): UpmixConfig {
       ...saved,
       sample_rate: transport.value === 'encoded' ? 48_000 : output?.sample_rate ?? 48_000,
       lfe_enabled: outputLayout.value === 6 && lfeEnabled.value,
+      hf_restore_enabled: hfRestoreEnabled.value,
     }
   }
   const values = {
@@ -577,6 +585,7 @@ function buildUpmixConfig(): UpmixConfig {
     center_focus: values[2],
     ambience: values[3],
     lfe_enabled: outputLayout.value === 6 && lfeEnabled.value,
+    hf_restore_enabled: hfRestoreEnabled.value,
     lfe_gain_db: -10,
     lfe_cutoff_hz: 100,
     output_gain_db: values[4],
@@ -673,13 +682,8 @@ async function stop() {
   }
 }
 function primaryAction() {
-  if (isRunning.value || isFaulted.value) {
-    void stop()
-  } else if (!props.proEnabled) {
-    void router.push('/account')
-  } else {
-    void start()
-  }
+  if (isRunning.value || isFaulted.value) void stop()
+  else void start()
 }
 
 watch(
@@ -699,6 +703,7 @@ watch(
 watch(selectedControlProfile, (profile) => {
   mode.value = profile?.upmix_config?.mode ?? 'music'
   lfeEnabled.value = profile?.upmix_config?.lfe_enabled ?? false
+  hfRestoreEnabled.value = profile?.upmix_config?.hf_restore_enabled ?? false
   safetyConfirmed.value = false
 }, { immediate: true })
 watch([profileId, () => props.selectedOutput?.id], () => { audition.value = null })
@@ -708,17 +713,19 @@ watch(() => props.selectedOutput?.id, () => {
   eqStatus.value = null
   void refreshRuntime()
 }, { flush: 'sync' })
-watch([outputMode, mode, lfeEnabled, audition, captureSource, captureDeviceId], () => {
+watch([outputMode, mode, lfeEnabled, hfRestoreEnabled, audition, captureSource, captureDeviceId], () => {
   safetyConfirmed.value = false
   localError.value = ''
 })
 watch(() => props.selectedOutput?.id, () => {
   safetyConfirmed.value = false
   lfeEnabled.value = selectedControlProfile.value?.upmix_config?.lfe_enabled ?? false
+  hfRestoreEnabled.value = selectedControlProfile.value?.upmix_config?.hf_restore_enabled ?? false
 })
 watch([transport, () => props.selectedOutput?.id], () => void probeEncodedPath(), { immediate: true })
 watch(phaseLabel, (label) => emit('status-change', label), { immediate: true })
 watch(isRunning, (active) => emit('active-change', active), { immediate: true })
+watch(isRunning, (active) => setStreamingAudio(active), { immediate: true })
 
 onMounted(() => {
   void refreshRuntime()
@@ -726,6 +733,7 @@ onMounted(() => {
 })
 onUnmounted(() => {
   if (pollTimer !== null) window.clearInterval(pollTimer)
+  setStreamingAudio(false)
 })
 
 async function prepareAudition(device: string, preset: string, cuts: AuditionCuts, source = '') {
@@ -747,7 +755,7 @@ async function prepareAudition(device: string, preset: string, cuts: AuditionCut
   audition.value = Object.keys(cuts).length ? cuts : null
   return { device, source: source || device, preset, cuts, requires_confirmation: true, lfe: false, started: false }
 }
-defineExpose({ prepareAudition, playingLayout, targetLayout, transport, transportReady, lfeEnabled })
+defineExpose({ prepareAudition, playingLayout, targetLayout, transport, transportReady, lfeEnabled, hfRestoreEnabled })
 
 useLocalControl({
   panel: () => ({
