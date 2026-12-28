@@ -139,13 +139,13 @@ scripts\tauri-local.ps1 --bundles nsis --no-sign --features test-entitlement
 
 ```text
 src-tauri/target/release/tuning-expert.exe
-src-tauri/target/release/bundle/nsis/调音专家_0.2.0_x64-test-setup.exe
+src-tauri/target/release/bundle/nsis/调音专家_0.1.0_x64-setup.exe
 ```
 
 NSIS SHA-256：
 
 ```text
-A7065FA6D68E0721F942B1C1A4D4D7C975F74B5C9145266037E5C9257EB2C7C1
+9CE335C9BBD95AB963E651D9E907D729B2A7948DF1F4A5791BC17C08A052AC1F
 ```
 
 当前自动验证覆盖 Python DSP、Rust DSP、DD+/AC-3/DTS 编码与 IEC 61937、macOS/Windows Tauri 后端、严格 Clippy、4×4/6×6 VST2 host smoke、Vue 生产构建、Worker dry-run 和手机脚本语法检查。最终精确计数见 [AI Handoff](docs/AI_HANDOFF.md)。
