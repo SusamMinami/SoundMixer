@@ -1,6 +1,7 @@
 [package]
 name = "encoded-audio"
 version = "0.1.0"
+license-file = "../../LICENSE"
 edition = "2021"
 rust-version = "1.80"
 description = "Prototype AC-3/DTS Core encoding and IEC 61937 framing for SoundMixer"

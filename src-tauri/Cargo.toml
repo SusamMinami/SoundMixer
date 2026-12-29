@@ -2,7 +2,8 @@
 name = "tuning-expert"
 version = "0.1.0"
 description = "自动房间声学校准软件"
-authors = ["you"]
+authors = ["SusamMinami"]
+license-file = "LICENSE"
 edition = "2021"
 
 [build-dependencies]
