@@ -12,6 +12,11 @@ interface SceneState {
   placementHints?: PlacementHint[]
   inactiveChannels?: SpeakerChannelId[]
   measurementMarkers?: MeasurementMarker[]
+  verificationMode?: boolean
+  verificationSpeakerId?: SpeakerChannelId | null
+  verifiedSpeakerIds?: SpeakerChannelId[]
+  verificationBusy?: boolean
+  onSpeakerActivate?: (channelId: SpeakerChannelId) => void
 }
 
 // Route components supply presentation state without mutating the tuning session.

@@ -22,6 +22,52 @@
         @pointerdown="beginInspection"
         @pointerup="inspectSpeaker"
       ></canvas>
+
+      <div
+        v-if="embedded && !renderError"
+        class="scene-hotspots"
+        role="group"
+        :aria-label="verificationMode ? '选择音箱试听' : '选择音箱'"
+      >
+        <button
+          v-for="speaker in renderedSpeakers"
+          :key="speaker.id"
+          type="button"
+          class="scene-hotspot"
+          :class="{ verified: verificationMode && isVerificationVerified(speaker.id) }"
+          :style="hotspotPositions[speaker.id] ?? fallbackPosition(speaker.position)"
+          :disabled="!canActivateSpeaker"
+          :aria-label="speakerAccessibleLabel(speaker)"
+          @click="activateSpeaker(speaker.id)"
+        >
+          {{ speaker.shortLabel }}
+        </button>
+      </div>
+
+      <div
+        v-if="verificationMode && !renderError"
+        class="verification-markers"
+        aria-hidden="true"
+      >
+        <div
+          v-if="selectedVerificationSpeaker"
+          class="verification-bubble"
+          :style="bubblePositions[selectedVerificationSpeaker.id] ?? fallbackPosition(selectedVerificationSpeaker.position)"
+        >
+          <span>{{ verificationDisplayName(selectedVerificationSpeaker) }}</span>
+        </div>
+        <span
+          v-for="speaker in verifiedVerificationSpeakers"
+          :key="speaker.id"
+          class="verification-check"
+          :style="checkPositions[speaker.id] ?? fallbackPosition(speaker.position)"
+        >
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="m5.2 10.4 3.1 3.1 6.5-7" />
+          </svg>
+        </span>
+      </div>
+
       <div v-if="waveformActive" class="waveform-ring" aria-hidden="true">
         <i v-for="index in 36" :key="index" :style="waveformBarStyle(index)"></i>
       </div>
@@ -47,29 +93,42 @@
         </small>
       </div>
 
-      <div v-if="renderError" class="fallback" role="img" :aria-label="sceneDescription">
+      <div v-if="renderError" class="fallback" role="group" :aria-label="sceneDescription">
         <span class="listener-dot">主听音位</span>
-        <span
+        <button
           v-for="speaker in renderedSpeakers"
           :key="speaker.id"
+          type="button"
           class="fallback-speaker"
           :class="{
             scan: speaker.scan && inspectionChannel === speaker.id,
             active: effectiveActiveChannels.includes(speaker.id),
             inactive: inactiveChannelSet.has(speaker.id),
             inspected: inspectionChannel === speaker.id,
+            'verification-selected': verificationMode && props.verificationSpeakerId === speaker.id,
+            verified: verificationMode && isVerificationVerified(speaker.id),
           }"
           :style="fallbackPosition(speaker.position)"
-          role="button"
-          tabindex="0"
-          @click="selectInspection(speaker.id, true)"
-          @keydown.enter.prevent="selectInspection(speaker.id, true)"
+          :disabled="!canActivateSpeaker"
+          :aria-label="speakerAccessibleLabel(speaker)"
+          @click="activateSpeaker(speaker.id)"
         >
           {{ speaker.shortLabel }}
+          <span
+            v-if="verificationMode && props.verificationSpeakerId === speaker.id"
+            class="fallback-bubble"
+          >
+            {{ verificationDisplayName(speaker) }}
+          </span>
+          <i v-if="verificationMode && isVerificationVerified(speaker.id)" class="fallback-check" aria-hidden="true">
+            <svg viewBox="0 0 20 20">
+              <path d="m5.2 10.4 3.1 3.1 6.5-7" />
+            </svg>
+          </i>
           <small v-if="speaker.scan && inspectionChannel === speaker.id">
             {{ formatFallbackReadout(speaker.scan) }}
           </small>
-        </span>
+        </button>
       </div>
 
       <button
@@ -94,15 +153,15 @@
         <p v-for="item in selectedHints" :key="item.text">{{ item.text }}</p>
       </aside>
       <div v-else
-        v-show="!embedded || activeSpeakers.length > 0 || inspectedSpeaker"
+        v-show="!verificationMode && (!embedded || activeSpeakers.length > 0 || inspectedSpeaker)"
         class="active-callout"
         aria-live="polite"
       >
         <span>{{ activeTitle }}</span>
         <strong>{{ activeDescription }}</strong>
       </div>
-      <p v-if="auditionError" class="audition-feedback audition-error" role="alert">{{ auditionError }}</p>
-      <p v-else-if="auditionBusy" class="audition-feedback" role="status">正在准备或播放独立声道短音…</p>
+      <p v-if="!verificationMode && auditionError" class="audition-feedback audition-error" role="alert">{{ auditionError }}</p>
+      <p v-else-if="!verificationMode && auditionBusy" class="audition-feedback" role="status">正在准备或播放独立声道短音…</p>
     </div>
 
     <div v-if="!embedded" class="speaker-list">
@@ -162,6 +221,10 @@ const props = withDefaults(defineProps<{
   roomScan?: RoomScan | null
   showTargets?: boolean
   targets?: ScannedSpeaker[]
+  verificationMode?: boolean
+  verificationSpeakerId?: SpeakerChannelId | null
+  verifiedSpeakerIds?: SpeakerChannelId[]
+  verificationBusy?: boolean
 }>(), {
   auditionOutputDeviceId: null,
   activeChannels: () => [],
@@ -174,7 +237,15 @@ const props = withDefaults(defineProps<{
   roomScan: null,
   showTargets: false,
   targets: () => [],
+  verificationMode: false,
+  verificationSpeakerId: null,
+  verifiedSpeakerIds: () => [],
+  verificationBusy: false,
 })
+
+const emit = defineEmits<{
+  (event: 'speaker-activate', channelId: SpeakerChannelId): void
+}>()
 
 interface MaterialOpacityBinding {
   material: THREE.Material
@@ -234,6 +305,9 @@ const inspectionChannel = ref<SpeakerChannelId | null>(null)
 const auditionBusy = ref(false)
 const auditionError = ref('')
 const waveformActive = ref(false)
+const hotspotPositions = ref<Record<string, { left: string, top: string }>>({})
+const bubblePositions = ref<Record<string, { left: string, top: string }>>({})
+const checkPositions = ref<Record<string, { left: string, top: string }>>({})
 let waveformTimer: number | null = null
 const layoutData = computed(() => speakerLayouts[props.layout])
 const scanData = computed(() => props.roomScan ?? null)
@@ -279,6 +353,20 @@ const renderedSpeakers = computed<DisplaySpeaker[]>(() => {
     }]
   })
 })
+const selectedVerificationSpeaker = computed(() => (
+  props.verificationMode
+    ? sceneLayoutData.value.speakers.find(
+        (speaker) => speaker.id === props.verificationSpeakerId,
+      ) ?? null
+    : null
+))
+const verifiedVerificationSpeakers = computed(() => (
+  props.verificationMode
+    ? sceneLayoutData.value.speakers.filter(
+        (speaker) => props.verifiedSpeakerIds.includes(speaker.id),
+      )
+    : []
+))
 const scanReadouts = computed<ScanReadoutItem[]>(() => (
   renderedSpeakers.value.flatMap((speaker) => {
     if (!speaker.scan) return []
@@ -316,6 +404,17 @@ const suggestedSpeakers = computed(() => sceneLayoutData.value.speakers.filter(s
 const selectedHints = computed(() => props.placementHints.filter(h => h.channel === inspectionChannel.value))
 function actionsFor(id: SpeakerChannelId) {
   return new Set(props.placementHints.filter(h => h.channel === id).map(h => h.action))
+}
+function isVerificationVerified(id: SpeakerChannelId) {
+  return props.verificationMode && props.verifiedSpeakerIds.includes(id)
+}
+function verificationDisplayName(speaker: Pick<SpeakerPlacement, 'label'>) {
+  return speaker.label.replace(/音箱$/, '')
+}
+function speakerAccessibleLabel(speaker: DisplaySpeaker) {
+  if (!props.verificationMode) return speaker.label
+  const status = isVerificationVerified(speaker.id) ? '，已确认' : ''
+  return `${verificationDisplayName(speaker)}${status}，按回车或空格试听`
 }
 const pinPositions = ref<Record<string, { left: string, top: string }>>({})
 function projectPins(view: THREE.Camera) {
@@ -359,6 +458,57 @@ function projectReadouts(view: THREE.Camera) {
     },
   }
 }
+function projectVerificationMarkers(view: THREE.Camera) {
+  if (!stage.value) return
+  const projectPoint = (point: THREE.Vector3) => {
+    point.project(view)
+    return {
+      left: `${Math.max(0, Math.min(100, (point.x * 0.5 + 0.5) * 100))}%`,
+      top: `${Math.max(0, Math.min(100, (0.5 - point.y * 0.5) * 100))}%`,
+    }
+  }
+  const hotspots: typeof hotspotPositions.value = {}
+  for (const speaker of renderedSpeakers.value) {
+    const dimensions = dimensionsForSpeaker(speaker.kind)
+    const x = speaker.scan?.x ?? speaker.position[0]
+    const z = speaker.scan?.z ?? speaker.position[2]
+    const centerY = speaker.scan
+      ? speaker.scan.y * 0.52
+      : SPEAKER_BODY_BOTTOM + dimensions.height * 0.52
+    hotspots[speaker.id] = projectPoint(new THREE.Vector3(x, centerY, z))
+  }
+  hotspotPositions.value = hotspots
+
+  if (!props.verificationMode) {
+    if (Object.keys(bubblePositions.value).length) bubblePositions.value = {}
+    if (Object.keys(checkPositions.value).length) checkPositions.value = {}
+    return
+  }
+
+  const topPointFor = (speaker: SpeakerPlacement) => {
+    const scan = scanData.value?.speakers.find(item => item.id === speaker.id)
+    const dimensions = dimensionsForSpeaker(speaker.kind)
+    return new THREE.Vector3(
+      scan?.x ?? speaker.position[0],
+      scan?.y ?? SPEAKER_BODY_BOTTOM + dimensions.height,
+      scan?.z ?? speaker.position[2],
+    )
+  }
+
+  const bubbles: typeof bubblePositions.value = {}
+  if (selectedVerificationSpeaker.value) {
+    bubbles[selectedVerificationSpeaker.value.id] = projectPoint(
+      topPointFor(selectedVerificationSpeaker.value),
+    )
+  }
+  bubblePositions.value = bubbles
+
+  const checks: typeof checkPositions.value = {}
+  for (const speaker of verifiedVerificationSpeakers.value) {
+    checks[speaker.id] = projectPoint(topPointFor(speaker))
+  }
+  checkPositions.value = checks
+}
 watch(suggestedSpeakers, () => requestRender())
 const inactiveChannelSet = computed(() => new Set(props.inactiveChannels))
 const effectiveActiveChannels = computed<SpeakerChannelId[]>(() => (
@@ -367,6 +517,11 @@ const effectiveActiveChannels = computed<SpeakerChannelId[]>(() => (
       channels.indexOf(channel) === index && !inactiveChannelSet.value.has(channel)
     ),
   )
+))
+const canActivateSpeaker = computed(() => (
+  !auditionBusy.value
+  && !props.verificationBusy
+  && props.activeChannels.length === 0
 ))
 const activeSpeakers = computed(() => sceneLayoutData.value.speakers.filter(
   (speaker) => effectiveActiveChannels.value.includes(speaker.id),
@@ -1332,7 +1487,11 @@ function startLayoutTransition() {
 function setVisualState(visual: SpeakerVisual, id: SpeakerChannelId, now: number) {
   const isActive = effectiveActiveChannels.value.includes(id)
   const isInactive = inactiveChannelSet.value.has(id)
-  const isInspected = inspectionChannel.value === id
+  const isInspected = !props.verificationMode && inspectionChannel.value === id
+  const isVerificationSelected = (
+    props.verificationMode
+    && props.verificationSpeakerId === id
+  )
 
   visual.cabinetMaterials.forEach((material) => {
     material.color.setHex(isActive ? 0xfff4e4 : isInactive ? 0xc7ccce : 0xffffff)
@@ -1359,7 +1518,8 @@ function setVisualState(visual: SpeakerVisual, id: SpeakerChannelId, now: number
     material.roughness = isActive ? 0.24 : isInactive ? 0.4 : 0.26
   })
 
-  visual.halo.visible = isActive
+  visual.halo.material.color.setHex(isVerificationSelected && !isActive ? 0x0162fe : 0x0d8aa7)
+  visual.halo.visible = isActive || isVerificationSelected
   visual.beacon.visible = isActive
   visual.inspectRing.visible = isInspected
   const target = isInactive ? 0.32 : 1
@@ -1369,7 +1529,7 @@ function setVisualState(visual: SpeakerVisual, id: SpeakerChannelId, now: number
   } else if (target !== (visual.opacityTransition?.to ?? visual.stateOpacity)) {
     visual.opacityTransition = { from: visual.stateOpacity, to: target, start: now }
   }
-  if (!isActive) {
+  if (!isActive && !isVerificationSelected) {
     visual.halo.scale.setScalar(1)
     visual.beacon.scale.setScalar(1)
   }
@@ -1472,6 +1632,7 @@ function renderFrame(now = window.performance.now()) {
   renderer.render(scene, camera)
   projectPins(camera)
   projectReadouts(camera)
+  projectVerificationMarkers(camera)
   frameRunning = false
 
   if (controlsChanged || pulseActive || transitionActive) requestRender()
@@ -1485,18 +1646,31 @@ function inspectSpeaker(event: PointerEvent) {
   const start = press
   press = null
   if (!start || Math.hypot(start.x - event.clientX, start.y - event.clientY) > 5) return
-  if (!canvas.value || !camera || props.activeChannels.length) return
+  if (!canvas.value || !camera || !canActivateSpeaker.value) return
   const rect = canvas.value.getBoundingClientRect()
   pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
   pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
   raycaster.setFromCamera(pointer, camera)
   const match = raycaster.intersectObjects(pickTargets, true)[0]
   const channelId = match?.object.userData.channelId as SpeakerChannelId | undefined
-  if (channelId) selectInspection(channelId, true)
+  if (channelId) activateSpeaker(channelId)
+}
+
+function activateSpeaker(channelId: SpeakerChannelId) {
+  if (!canActivateSpeaker.value) return
+  if (props.verificationMode) {
+    emit('speaker-activate', channelId)
+    return
+  }
+  selectInspection(channelId, true)
 }
 
 function selectInspection(channelId: SpeakerChannelId, audition = false) {
-  if (props.activeChannels.length || (audition && auditionBusy.value)) return
+  if (!canActivateSpeaker.value) return
+  if (props.verificationMode) {
+    activateSpeaker(channelId)
+    return
+  }
   inspectionChannel.value = inspectionChannel.value === channelId ? null : channelId
   updateVisualStates()
   if (audition) auditionSpeaker(channelId)
@@ -1622,6 +1796,21 @@ watch(
     updateVisualStates()
   },
 )
+watch(() => props.verificationMode, (mode) => {
+  if (mode) {
+    inspectionChannel.value = null
+    auditionError.value = ''
+  }
+  updateVisualStates()
+  requestRender()
+})
+watch(
+  () => `${props.verificationSpeakerId ?? ''}::${props.verifiedSpeakerIds.join(',')}`,
+  () => {
+    updateVisualStates()
+    requestRender()
+  },
+)
 watch(() => props.showAngles, () => {
   if (angleGuides) angleGuides.visible = props.showAngles
   requestRender()
@@ -1709,6 +1898,104 @@ header p { margin: 4px 0 0; color: #63808b; font-size: 11px; line-height: 1.45; 
 .eyebrow { color: #147e9b; font-size: 9px; font-weight: 700; letter-spacing: 0; text-transform: uppercase; }
 .view-hint { padding: 5px 8px; border: 1px solid #c6dbe3; border-radius: 999px; background: rgba(255, 255, 255, .72); color: #416a79; font-size: 9px; white-space: nowrap; }
 .stage { position: relative; height: 310px; background: radial-gradient(circle at 50% 36%, #fff 0, #edf5f8 48%, #dfeaf0 100%); }
+.scene-hotspots {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+.scene-hotspot {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 44px;
+  padding: 0;
+  transform: translate(-50%, -50%);
+  border: 2px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: transparent;
+  font-size: 11px;
+  font-weight: 800;
+  opacity: 0;
+  pointer-events: none;
+  cursor: pointer;
+}
+.scene-hotspot:focus,
+.scene-hotspot:focus-visible {
+  z-index: 10;
+  border-color: #fff;
+  outline: 2px solid #0162fe;
+  outline-offset: 2px;
+  background: rgba(1, 98, 254, .94);
+  box-shadow: 0 5px 16px rgba(1, 98, 254, .28);
+  color: #fff;
+  opacity: 1;
+  pointer-events: auto;
+}
+.scene-hotspot:active:not(:disabled) {
+  transform: translate(-50%, -50%) translateY(1px) scale(.985);
+}
+.scene-hotspot:disabled {
+  visibility: hidden;
+}
+.verification-markers {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  overflow: hidden;
+  pointer-events: none;
+}
+.verification-bubble {
+  position: absolute;
+  min-width: 44px;
+  padding: 8px 24px;
+  transform: translate(-50%, calc(-100% - 17px));
+  border-radius: 12px;
+  background: #0162fe;
+  box-shadow: 0 5px 16px rgba(1, 98, 254, .24);
+  color: #fff;
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1;
+  text-align: center;
+  white-space: nowrap;
+}
+.verification-bubble::after {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  width: 0;
+  height: 0;
+  transform: translateX(-50%);
+  border-top: 16px solid #0162fe;
+  border-right: 14px solid transparent;
+  border-left: 14px solid transparent;
+  content: '';
+}
+.verification-check {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  transform: translate(55%, -35%);
+  border-radius: 50%;
+  background: #2eaa50;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, .92), 0 3px 9px rgba(24, 105, 48, .24);
+  color: #fff;
+}
+.verification-check svg,
+.fallback-check svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 .waveform-ring {
   position: absolute;
   left: 50%;
@@ -1782,10 +2069,63 @@ canvas:active { cursor: grabbing; }
 .fallback { position: absolute; inset: 0; }
 .listener-dot, .fallback-speaker { position: absolute; transform: translate(-50%, -50%); }
 .listener-dot { left: 50%; top: 68%; color: #1f748c; font-size: 9px; }
-.fallback-speaker { display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid #b7ccd5; border-radius: 8px; background: rgba(255, 255, 255, .92); color: #1c4655; font-size: 9px; font-weight: 800; cursor: pointer; box-shadow: 0 4px 14px rgba(30, 73, 90, .12); transition: opacity .2s ease, border-color .2s ease, box-shadow .2s ease; }
+.fallback-speaker { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 1px solid #b7ccd5; border-radius: 8px; background: rgba(255, 255, 255, .92); color: #1c4655; font-size: 9px; font-weight: 800; cursor: pointer; box-shadow: 0 4px 14px rgba(30, 73, 90, .12); transition: opacity .2s ease, border-color .2s ease, box-shadow .2s ease; }
+.fallback-speaker:active:not(:disabled) {
+  transform: translate(-50%, -50%) translateY(1px) scale(.985);
+}
+.fallback-speaker:disabled { cursor: default; }
 .fallback-speaker.inactive { opacity: .36; filter: saturate(.55); }
 .fallback-speaker.inspected:not(.active) { border-color: #4b9cb0; box-shadow: 0 0 0 2px rgba(75, 156, 176, .18), 0 4px 14px rgba(30, 73, 90, .12); }
 .fallback-speaker.active { border-color: #1287a5; background: #1287a5; color: #fff; box-shadow: 0 5px 16px rgba(18, 135, 165, .28); }
+.fallback-speaker.verification-selected {
+  border-color: #0162fe;
+  background: #0162fe;
+  color: #fff;
+  box-shadow: 0 0 0 3px rgba(1, 98, 254, .18), 0 5px 16px rgba(1, 98, 254, .26);
+}
+.fallback-bubble {
+  position: absolute;
+  bottom: calc(100% + 12px);
+  left: 50%;
+  padding: 7px 14px;
+  transform: translateX(-50%);
+  border-radius: 10px;
+  background: #0162fe;
+  box-shadow: 0 5px 16px rgba(1, 98, 254, .24);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.25;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.fallback-bubble::after {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  width: 0;
+  height: 0;
+  transform: translateX(-50%);
+  border-top: 8px solid #0162fe;
+  border-right: 6px solid transparent;
+  border-left: 6px solid transparent;
+  content: '';
+}
+.fallback-check {
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #2eaa50;
+  box-shadow: 0 3px 8px rgba(24, 105, 48, .22);
+  color: #fff;
+  font-style: normal;
+}
 .fallback-speaker.scan {
   display: flex;
   flex-direction: column;
@@ -1950,6 +2290,15 @@ canvas:active { cursor: grabbing; }
   background: #1287a5;
   color: #fff;
   box-shadow: 0 5px 16px rgba(18, 135, 165, .26);
+}
+.speaker-layout.embedded .fallback-speaker.verification-selected {
+  border-color: #0162fe;
+  background: #0162fe;
+  color: #fff;
+  box-shadow: 0 0 0 3px rgba(1, 98, 254, .18), 0 5px 16px rgba(1, 98, 254, .26);
+}
+.speaker-layout.embedded .fallback-speaker.verified:not(.verification-selected) {
+  border-color: #2eaa50;
 }
 @media (max-width: 640px) {
   .stage { height: 250px; }

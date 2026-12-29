@@ -1,115 +1,127 @@
 <template>
   <section class="upmix-console" :class="{ running: isRunning, faulted: isFaulted }">
     <div class="signal-route" aria-label="立体声经过实时上混后输出到环绕声场">
-      <div><span>输入</span><strong>2.0</strong></div>
-      <span class="route-line" :class="{ active: isRunning }" aria-hidden="true"><i></i><i></i><i></i></span>
-      <div class="route-core"><span>上混引擎</span><strong>{{ selectedModeName }}</strong></div>
-      <span class="route-line" :class="{ active: isRunning }" aria-hidden="true"><i></i><i></i><i></i></span>
-      <div>
+      <div class="route-node route-input"><span>输入</span><strong>2.0</strong></div>
+      <span class="route-arrow route-arrow-in" :class="{ active: isRunning }" aria-hidden="true"></span>
+      <label class="route-core">
+        <span>上混引擎</span>
+        <span class="select-wrap route-mode-select">
+          <select
+            v-model="mode"
+            :disabled="busy || isRunning || transport === 'unavailable'"
+            :title="selectedModeDescription"
+            aria-label="上混模式"
+            @change="requestPreview"
+          >
+            <option v-for="option in upmixModes" :key="option.id" :value="option.id">
+              {{ option.name }}
+            </option>
+          </select>
+          <svg class="select-chevron" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        </span>
+      </label>
+      <span class="route-arrow route-arrow-out" :class="{ active: isRunning }" aria-hidden="true"></span>
+      <div class="route-node route-output">
         <span>输出</span>
         <strong>{{ outputLayout === 4 ? '4.0' : '5.1' }}</strong>
       </div>
     </div>
 
-    <div class="configuration-grid">
-      <label>
-        <span>房间校正叠加（可选）</span>
-        <select v-model="profileId" @change="requestPreview" :disabled="busy || isRunning">
-          <option value="">纯上混 · 不叠加校正</option>
-          <option v-for="profile in eligibleProfiles" :key="profile.id" :value="profile.id">
-            {{ profile.name }} · {{ profile.channel_count === 4 ? '4.0' : '5.1' }}
-          </option>
-        </select>
+    <section class="room-section">
+      <label class="field-label">
+        <span>房间校正</span>
+        <span class="select-wrap">
+          <select
+            v-model="profileId"
+            aria-label="房间校正"
+            :disabled="busy || isRunning"
+            @change="requestPreview"
+          >
+            <option value="">不叠加房间校正</option>
+            <option v-for="profile in eligibleProfiles" :key="profile.id" :value="profile.id">
+              {{ profile.name }}
+            </option>
+          </select>
+          <svg class="select-chevron" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        </span>
       </label>
-      <div class="transport-field">
-        <span>输出路径</span>
-        <strong>{{ transportLabel }}</strong>
-        <small>{{ transportDetail }}</small>
-      </div>
-    </div>
+    </section>
 
-    <div class="output-mode-section">
+    <section class="output-mode-section">
       <div class="section-label">
         <span>输出方案</span>
-        <small>{{ outputModeResolutionLabel }}</small>
+        <small :title="outputModeResolutionLabel">{{ outputModeResolutionLabel }}</small>
       </div>
       <div class="output-mode-picker" role="group" aria-label="输出方案">
         <button
           v-for="option in outputModeOptions"
           :key="option.id"
           type="button"
-          :class="{ active: outputMode === option.id, unavailable: !outputModeAvailable(option.id) }"
-          :disabled="busy || isRunning"
+          :class="{
+            active: outputMode === option.id,
+            unavailable: !outputModeAvailable(option.id),
+          }"
+          :disabled="busy || isRunning || !outputModeAvailable(option.id)"
+          :title="`${option.name} · ${option.detail}`"
+          :aria-label="`${option.name}，${option.detail}`"
           :aria-pressed="outputMode === option.id"
-          @click="outputMode = option.id"
+          @click="selectOutputMode(option.id)"
         >
-          <strong>{{ option.name }}</strong><span>{{ option.detail }}</span>
+          {{ option.short }}
         </button>
       </div>
-    </div>
+    </section>
 
-    <fieldset class="preset-picker" :disabled="busy || isRunning || transport === 'unavailable'">
-      <legend>声场预设</legend>
-      <button
-        v-for="preset in presets"
-        :key="preset.id"
-        type="button"
-        :class="{ active: mode === preset.id }"
-        @click="mode = preset.id; requestPreview()"
-      >
-        <strong>{{ preset.name }}</strong><span>{{ preset.short }}</span>
-      </button>
-    </fieldset>
-
-    <label v-if="selectedOutput && outputLayout === 6 && transport !== 'unavailable'" class="safety-confirmation bass-option">
-      <input v-model="lfeEnabled" type="checkbox" :disabled="busy || isRunning">
-      <span>
-        <strong>从立体声提取低频到低音炮（LFE）</strong>
-        <small>主声道仍保留低频。若转码器已管理低音，请保持关闭。</small>
-      </span>
-    </label>
-
-    <label v-if="selectedOutput && transport !== 'unavailable'" class="safety-confirmation bass-option">
-      <input v-model="hfRestoreEnabled" type="checkbox" :disabled="busy || isRunning">
-      <span>
-        <strong>启用码率提升（高频修复）</strong>
-              <small>针对码率一般的网络音源，用神经网络预测并补回缺失的高频泛音与空气感，改善细节；不还原原始信息。</small>
-      </span>
-    </label>
-
-    <div v-if="transport === 'encoded'" class="encoded-options">
-      <label v-if="platformCapabilities.platform === 'windows'" class="capture-source">
-        <span>Windows 立体声源</span>
-        <select v-model="captureDeviceId" :disabled="busy || isRunning">
-          <option value="">请选择独立的 48 kHz 输出端点</option>
-          <option v-for="output in windowsCaptureOptions" :key="output.id" :value="output.id">
-            {{ output.name }} · {{ output.sample_rate / 1000 }} kHz
-          </option>
-        </select>
-        <small>先把 Windows 或播放器的声音路由到此端点；它不能与目标 HDMI 相同，推荐使用虚拟声卡。</small>
-      </label>
-      <template v-else>
-        <label class="console-intro">
-          立体声来源
-          <select v-model="captureSource" :disabled="busy || isRunning">
-            <option value="">与 HDMI 输出相同</option>
-            <option v-for="o in sourceOptions" :key="o.id" :value="o.id">{{ o.name }}</option>
+    <section class="audio-source-section">
+      <label class="audio-source-row">
+        <span>音频来源</span>
+        <span class="select-wrap audio-source-select">
+          <select
+            v-if="platformCapabilities.platform === 'windows' && transport === 'encoded'"
+            v-model="captureDeviceId"
+            aria-label="音频来源"
+            :disabled="busy || isRunning"
+          >
+            <option value="">系统音频</option>
+            <option v-for="output in windowsCaptureOptions" :key="output.id" :value="output.id">
+              {{ output.name }}
+            </option>
           </select>
-        </label>
-        <p v-if="captureSource" class="console-intro">请将播放应用或 Mac 的输出设为「{{ captureSource }}」，停止上混后恢复原输出。</p>
-        <p v-else-if="transportReady && selectedOutput && !selectedOutput.is_default && !isRunning" class="console-intro">
-          请将播放应用或 Mac 的输出设为「{{ selectedOutput.name }}」，上混只处理发往此设备的声音。
-        </p>
-      </template>
-      <p v-if="cutLabels" class="console-intro">
-        临时试听 · {{ cutLabels }}
-        <button type="button" :disabled="busy || isRunning" @click="audition = null">清除</button>
-      </p>
-      <label class="safety-confirmation">
-        <input v-model="safetyConfirmed" type="checkbox" :disabled="busy || isRunning">
-        <span>
-          <strong>我已将功放音量调低</strong>
-          <small>启动会短暂独占 HDMI，停止或连续欠载时自动恢复 PCM。</small>
+          <select
+            v-else
+            v-model="captureSource"
+            aria-label="音频来源"
+            :disabled="busy || isRunning || transport === 'unavailable'"
+          >
+            <option value="">系统音频</option>
+            <option v-for="output in sourceOptions" :key="output.id" :value="output.id">
+              {{ output.name }}
+            </option>
+          </select>
+          <svg class="select-chevron" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        </span>
+      </label>
+    </section>
+
+    <div v-if="selectedOutput && transport !== 'unavailable'" class="quality-options">
+      <label v-if="outputLayout === 6" class="quality-option">
+        <span>低频提取（LFE）</span>
+        <span class="switch-control">
+          <input v-model="lfeEnabled" type="checkbox" :disabled="busy || isRunning">
+          <span class="switch-track" aria-hidden="true"></span>
+        </span>
+      </label>
+      <label class="quality-option">
+        <span>高频修复</span>
+        <span class="switch-control">
+          <input v-model="hfRestoreEnabled" type="checkbox" :disabled="busy || isRunning">
+          <span class="switch-track" aria-hidden="true"></span>
         </span>
       </label>
     </div>
@@ -127,7 +139,7 @@
       <span><small>恢复保护</small><strong>{{ recoveryLabel }}</strong></span>
     </div>
 
-    <div v-else class="readiness-list">
+    <div v-if="showReadinessDiagnostics && encodedStatus?.phase !== 'priming' && !isRunning" class="readiness-list">
       <span class="ready">
         <i aria-hidden="true"></i>
         {{ selectedControlProfile ? '将叠加房间校正与用户 EQ' : '纯上混模式，无房间校正' }}
@@ -144,19 +156,23 @@
       </span>
     </div>
 
-    <p v-if="visibleError" class="console-error" role="alert">{{ visibleError }}</p>
-
-    <div class="console-actions">
-      <button
-        v-if="selectedControlProfile"
-        type="button"
-        class="details-button"
-        :disabled="busy || isRunning"
-        @click="emit('edit-profile', profileId)"
-      >
-        调整详细参数
-      </button>
-      <span v-else class="uncorrected-label">校正可选</span>
+    <div class="bottom-controls">
+      <p v-if="cutLabels" class="audition-note">
+        <span>临时试听 · {{ cutLabels }}</span>
+        <button type="button" :disabled="busy || isRunning" @click="audition = null">清除</button>
+      </p>
+      <p v-if="visibleError" class="console-error" role="alert">{{ visibleError }}</p>
+      <label class="safety-confirmation">
+        <span class="check-control">
+          <input v-model="safetyConfirmed" type="checkbox" :disabled="busy || isRunning">
+          <span class="check-box" aria-hidden="true">
+            <svg viewBox="0 0 16 16">
+              <path d="m3.2 8.2 3.1 3.1 6.5-6.7" />
+            </svg>
+          </span>
+        </span>
+        <span>我已将功放音量调低</span>
+      </label>
       <button
         type="button"
         class="power-button"
@@ -164,16 +180,9 @@
         :disabled="primaryDisabled"
         @click="primaryAction"
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M12 3v9M6.3 6.7a8 8 0 1 0 11.4 0" />
-        </svg>
         {{ primaryLabel }}
       </button>
     </div>
-
-    <p v-if="transport === 'encoded'" class="prototype-note">
-      {{ encodedPrototypeNote }}
-    </p>
   </section>
 </template>
 
@@ -244,17 +253,17 @@ const eqStatus = ref<EqBackendStatus | null>(null)
 let pollTimer: number | null = null
 let probeGeneration = 0
 
-const presets: Array<{ id: UpmixMode; name: string; short: string }> = [
+const upmixModes: Array<{ id: UpmixMode; name: string; short: string }> = [
   { id: 'music', name: '音乐', short: '保持左右声像' },
   { id: 'cinema', name: '电影', short: '稳定对白中置' },
   { id: 'ambient', name: '氛围', short: '增强空间包围' },
 ]
-const outputModeOptions: Array<{ id: AudioOutputMode; name: string; detail: string }> = [
-  { id: 'auto', name: '自动', detail: '按音质优先' },
-  { id: 'lpcm', name: '多声道 LPCM', detail: '无损 · 首选' },
-  { id: 'eac3', name: 'Dolby Digital Plus', detail: '1024 kbps' },
-  { id: 'dts-core', name: 'DTS Core', detail: '1411.2 kbps' },
-  { id: 'ac3', name: 'AC-3', detail: '640 kbps' },
+const outputModeOptions: Array<{ id: AudioOutputMode; name: string; short: string; detail: string }> = [
+  { id: 'auto', name: '自动', short: '自动', detail: '音质优先' },
+  { id: 'lpcm', name: '多声道 LPCM', short: 'LPCM', detail: '无损 · 首选' },
+  { id: 'eac3', name: 'Dolby Digital Plus', short: 'DD+', detail: '1024 kbps' },
+  { id: 'dts-core', name: 'DTS Core', short: 'DTS', detail: '1411.2 kbps' },
+  { id: 'ac3', name: 'AC-3', short: 'AC-3', detail: '640 kbps' },
 ]
 
 const automaticCodecPriority: EncodedAudioCodec[] = ['eac3', 'dts-core', 'ac3']
@@ -347,6 +356,12 @@ const targetLayout = computed(() => outputLayout.value === 4 ? '4.0' : '5.1')
 function requestPreview() {
   emit('preview-layout', targetLayout.value)
 }
+async function selectOutputMode(value: AudioOutputMode) {
+  if (busy.value || isRunning.value || outputMode.value === value || !outputModeAvailable(value)) return
+  outputMode.value = value
+  await nextTick()
+  requestPreview()
+}
 const playingLayout = computed(() => runningLayout(props.selectedOutput, encodedStatus.value, eqStatus.value))
 
 const transport = computed<'pcm' | 'encoded' | 'unavailable'>(() => {
@@ -365,9 +380,10 @@ const isRunning = computed(() => encodedPhaseActive.value || pcmActive.value)
 const isFaulted = computed(() => (
   encodedStatus.value?.phase === 'faulted'
 ))
-const selectedModeName = computed(
-  () => presets.find((preset) => preset.id === mode.value)?.name ?? '音乐',
-)
+const selectedModeDescription = computed(() => {
+  const option = upmixModes.find((item) => item.id === mode.value) ?? upmixModes[0]
+  return `${option.name} · ${option.short}`
+})
 
 const transportReady = computed(() => {
   if (transport.value === 'pcm') {
@@ -388,21 +404,6 @@ const transportReady = computed(() => {
 const codecReady = computed(() => {
   if (transport.value !== 'encoded') return true
   return effectiveCodec.value !== null && codecAvailable(effectiveCodec.value)
-})
-const transportLabel = computed(() => {
-  if (transport.value === 'pcm') {
-    return platformCapabilities.platform === 'windows' ? 'Equalizer APO 多声道' : 'Core Audio 多声道 PCM'
-  }
-  if (transport.value === 'encoded') {
-    return effectiveCodec.value ? `${codecName(effectiveCodec.value)} HDMI 源码` : '正在选择 HDMI 源码'
-  }
-  return '等待兼容输出'
-})
-const transportDetail = computed(() => {
-  const correction = selectedControlProfile.value ? '叠加房间校正' : '纯上混'
-  if (transport.value === 'pcm') return `${correction}，原生多声道内容自动旁路`
-  if (transport.value === 'encoded') return `${correction} → 5.1 编码 → IEC 61937`
-  return '当前输出无法承载 4.0/5.1 上混'
 })
 const transportReadinessLabel = computed(() => {
   if (transport.value === 'pcm') return transportReady.value ? '多声道实时输出已就绪' : '系统音频后端尚未就绪'
@@ -426,19 +427,24 @@ const windowsCaptureReadinessLabel = computed(() => {
   if (!windowsCaptureOptions.value.length) return '未找到独立的 48 kHz 立体声源'
   return '请选择 Windows/播放器实际输出声音的端点'
 })
-const encodedPrototypeNote = computed(() => (
-  platformCapabilities.platform === 'windows'
-    ? 'Windows 使用 WASAPI loopback → FFmpeg → IEC 61937；目标 HDMI 会被独占，商业分发仍需授权编码器。'
-    : '当前源码路径使用本机 FFmpeg 编码器；商业分发仍需替换为获得授权的编码器。'
+const showReadinessDiagnostics = computed(() => (
+  !props.proEnabled
+  || transport.value === 'unavailable'
+  || !transportReady.value
+  || probing.value
+  || (
+    transport.value === 'encoded'
+    && (!codecReady.value || !windowsCaptureReady.value)
+  )
 ))
 const outputModeResolutionLabel = computed(() => {
   if (outputMode.value === 'auto') {
-    if (transport.value === 'pcm') return '自动选择：多声道 LPCM'
-    if (effectiveCodec.value) return `自动回退：${codecName(effectiveCodec.value)}`
-    return probing.value ? '自动检测：LPCM → DD+ → DTS → AC-3' : '未找到可用自动方案'
+    if (transport.value === 'pcm') return '多声道 LPCM'
+    if (effectiveCodec.value) return codecName(effectiveCodec.value)
+    return probing.value ? '正在检测…' : '不可用'
   }
-  if (outputMode.value === 'lpcm') return '手动锁定，不会回退到压缩源码'
-  return `手动锁定 ${codecName(outputMode.value)}，不可用时不会静默切换`
+  if (outputMode.value === 'lpcm') return '多声道 LPCM'
+  return codecName(outputMode.value)
 })
 const requestedModeBlockingReason = computed(() => {
   const output = props.selectedOutput
@@ -472,7 +478,7 @@ function blockingReason(confirmed: boolean) {
   }
   if (!transportReady.value) return probing.value ? '正在检查输出能力' : transportReadinessLabel.value
   if (transport.value === 'encoded' && !windowsCaptureReady.value) return windowsCaptureReadinessLabel.value
-  if (transport.value === 'encoded' && !confirmed) return '请确认功放音量已调低'
+  if (!confirmed) return '请确认功放音量已调低'
   return ''
 }
 const startBlockingReason = computed(() => blockingReason(safetyConfirmed.value))
@@ -782,374 +788,440 @@ useLocalControl({
 
 <style scoped>
 .upmix-console {
-  --ink: #10263e;
-  --ink-soft: #29445f;
-  --muted: #5f748a;
-  --accent: #0067b8;
-  --accent-strong: #005895;
-  --accent-pressed: #004a7d;
-  --accent-soft: #e8f2fb;
-  --line: #d7e2ed;
-  --line-strong: #b7c9da;
+  --ink: #05080d;
+  --ink-soft: #263445;
+  --muted: #58677a;
+  --accent: #075cff;
+  --accent-strong: #004eda;
+  --accent-pressed: #0041bd;
+  --accent-soft: #edf4ff;
+  --line: #d8deea;
+  --line-strong: #c6cedb;
   --danger: #a12b22;
+  box-sizing: border-box;
+  container-type: inline-size;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
   min-width: 0;
+  min-height: min(584px, calc(100vh - 200px));
   padding: 0;
   overflow: visible;
   color: var(--ink);
-  font-family: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
+  line-height: 1.4;
   -webkit-font-smoothing: antialiased;
 }
-.console-heading, .title-group, .console-actions, .priming-progress > div:first-child {
-  display: flex;
-  align-items: center;
-}
-.console-heading { justify-content: space-between; gap: 12px; }
-.title-group { gap: 10px; min-width: 0; }
-.feature-icon {
-  display: grid;
-  flex: none;
-  width: 36px;
-  height: 36px;
-  place-items: center;
-  border-radius: 0;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.feature-icon svg {
-  width: 20px;
-  height: 20px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.8;
-  stroke-linecap: round;
-}
-.upmix-console .eyebrow {
-  color: var(--accent);
-  font-size: 9px;
-  font-weight: 700;
-  line-height: 1.25;
-  letter-spacing: 0;
-}
-.upmix-console h2 {
-  margin: 2px 0 0;
-  color: var(--ink);
-  font-family: "Segoe UI Variable Display", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
-  font-size: 18px;
-  font-weight: 600;
-  line-height: 1.25;
-  letter-spacing: 0;
-}
-.phase-pill {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 7px;
-  border: 1px solid var(--line);
-  border-radius: 0;
-  background: #fff;
-  color: var(--muted);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 1.3;
-  white-space: nowrap;
-}
-.phase-pill i {
-  display: block;
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 0;
-  background: currentColor;
-}
-.phase-pill.ready {
-  border-color: #c3d8eb;
-  background: #f1f7fc;
-  color: var(--accent-strong);
-}
-.phase-pill.active {
-  border-color: #a9cce9;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.phase-pill.active i { animation: status-pulse 1.8s ease-in-out infinite; }
-.phase-pill.danger {
-  border-color: #e7c1bd;
-  background: #fdf3f1;
-  color: var(--danger);
-}
-.console-intro {
-  margin: 8px 0 0;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.6;
-}
+.upmix-console *,
+.upmix-console *::before,
+.upmix-console *::after { box-sizing: border-box; }
+
 .signal-route {
+  position: relative;
   display: grid;
-  grid-template-columns: 40px minmax(24px, 1fr) 88px minmax(24px, 1fr) 40px;
-  align-items: center;
-  gap: 6px;
-  margin-top: 10px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 0;
-  background: #eff5fa;
+  flex: none;
+  grid-template-columns: minmax(44px, 56px) minmax(0, 1fr) minmax(84px, 92px) minmax(0, 1fr) minmax(44px, 56px);
+  align-items: start;
+  width: min(300px, 100%);
+  height: 64px;
+  padding: 0 0 14px;
+  border-bottom: 1px solid var(--line);
   text-align: center;
 }
-.signal-route div span, .signal-route div strong { display: block; }
-.signal-route div span {
-  color: var(--muted);
-  font-size: 9px;
-  font-weight: 500;
-  line-height: 1.25;
+.route-node { grid-row: 1; min-width: 0; text-align: center; }
+.route-input { grid-column: 1; }
+.route-core {
+  display: flex;
+  grid-column: 3;
+  grid-row: 1;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+  margin: 0;
+  text-align: center;
 }
-.signal-route div strong {
-  margin-top: 2px;
+.route-output { grid-column: 5; }
+.route-node span,
+.route-core > span:first-child {
+  display: block;
+  color: #465366;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  text-align: center;
+}
+.route-node strong {
+  display: block;
+  margin-top: 5px;
   color: var(--ink);
-  font-size: 12.5px;
-  font-weight: 600;
-  line-height: 1.25;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
   white-space: nowrap;
 }
-.signal-route .route-core {
-  min-width: 0;
-  padding: 6px 4px;
-  border: 1px solid #cbdbe9;
-  border-radius: 0;
-  background: #fff;
-}
-.signal-route .route-core strong { color: var(--accent); }
-.route-line {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: space-around;
-  height: 1px;
-}
-.route-line::before {
+.route-arrow {
   position: absolute;
-  inset: 0;
-  height: 1px;
-  background: #b9cadb;
-  content: "";
-}
-.route-line i {
-  position: relative;
+  top: 33px;
   z-index: 1;
   display: block;
-  width: 4px;
-  height: 4px;
-  border-radius: 0;
-  background: #9db1c4;
+  width: 7.6%;
+  height: 1px;
+  background: #858b96;
+  pointer-events: none;
+  transform: translateY(-50%);
 }
-.route-line.active i {
+.route-arrow-in { left: 20.9%; }
+.route-arrow-out { right: 20.1%; }
+.route-arrow.active {
   background: var(--accent);
-  animation: signal-travel 1.2s ease-in-out infinite;
+  animation: route-flow-pulse 1.25s ease-in-out infinite;
 }
-.route-line.active i:nth-child(2) { animation-delay: .15s; }
-.route-line.active i:nth-child(3) { animation-delay: .3s; }
-.configuration-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(120px, .85fr);
-  gap: 10px;
-  margin-top: 10px;
-}
-.configuration-grid label { min-width: 0; }
-.configuration-grid label > span, .transport-field > span {
+
+.select-wrap {
+  position: relative;
   display: block;
-  margin-bottom: 5px;
-  color: var(--ink-soft);
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1.3;
-}
-.upmix-console select {
   width: 100%;
   min-width: 0;
-  min-height: 34px;
-  padding: 5px 8px;
+}
+.route-mode-select { height: 28px; margin-top: 4px; }
+.upmix-console .select-wrap select {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  min-height: 28px;
+  margin: 0;
+  padding: 0 30px 0 11px;
   border: 1px solid var(--line-strong);
-  border-radius: 0;
-  background-color: #fff;
+  border-radius: 6px;
+  outline: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(31, 42, 62, .08);
   color: var(--ink);
   font-family: inherit;
-  font-size: 11px;
+  font-size: 14px;
   font-weight: 500;
-  line-height: 1.4;
-  transition: border-color .16s ease, background-color .16s ease;
+  line-height: 26px;
+  text-align: left;
+  text-overflow: ellipsis;
+  transition: border-color .16s ease, background-color .16s ease, box-shadow .16s ease;
 }
-.upmix-console select:hover:not(:disabled) {
-  border-color: #8fa9c1;
-  background-color: #fbfdff;
-}
-.upmix-console select:focus-visible {
+.upmix-console .select-wrap select:hover:not(:disabled) { border-color: #a7b3c4; }
+.upmix-console .select-wrap select:focus-visible {
   border-color: var(--accent);
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  box-shadow: 0 0 0 2px rgba(7, 92, 255, .2);
+  outline: 0;
 }
-.upmix-console select:disabled {
-  background-color: #eef3f8;
-  color: #6b7f93;
+.upmix-console .select-wrap select:disabled {
+  background: #f3f6fa;
+  box-shadow: none;
+  color: #718096;
   cursor: not-allowed;
   opacity: 1;
 }
-.transport-field {
-  min-width: 0;
-  padding: 0 2px;
+.select-chevron {
+  position: absolute;
+  top: 50%;
+  right: 9px;
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: #111827;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2;
+  pointer-events: none;
+  transform: translateY(-50%);
 }
-.transport-field strong, .transport-field small { display: block; }
-.transport-field strong {
-  overflow: hidden;
+.select-wrap:has(select:disabled) .select-chevron { opacity: .42; }
+.upmix-console .route-mode-select select {
+  padding: 0 22px;
   color: var(--ink);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.5;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 13px;
+  line-height: 26px;
+  text-align: center;
+  text-align-last: center;
 }
-.transport-field small {
-  margin-top: 3px;
-  color: var(--muted);
-  font-size: 9.5px;
-  line-height: 1.4;
+.upmix-console .route-mode-select select option { text-align: center; }
+.route-mode-select .select-chevron {
+  right: 8px;
+  width: 11px;
+  height: 11px;
+  stroke-width: 2.2;
 }
-.preset-picker {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-  min-width: 0;
-  margin: 10px 0 0;
-  padding: 0;
-  border: 0;
+
+.room-section,
+.output-mode-section,
+.audio-source-section { flex: none; min-width: 0; }
+.room-section {
+  padding: 13px 0 18px;
+  border-bottom: 1px solid var(--line);
 }
-.preset-picker legend {
-  grid-column: 1 / -1;
-  width: 100%;
-  margin-bottom: 6px;
-  padding: 0;
-  color: var(--ink-soft);
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1.3;
-}
-.preset-picker button, .output-mode-picker button {
-  min-width: 0;
-  padding: 8px 9px;
-  border: 1px solid var(--line);
-  border-radius: 0;
-  background: #fff;
-  color: var(--ink-soft);
-  font-family: inherit;
-  text-align: left;
-  transition: border-color .18s ease, background-color .18s ease, color .18s ease;
-}
-.preset-picker button:hover:not(:disabled), .output-mode-picker button:hover:not(:disabled) {
-  border-color: #8fb1d0;
-  background: #f4f9fd;
-  color: var(--ink);
-}
-.preset-picker button.active, .output-mode-picker button.active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent-strong);
-  box-shadow: inset 0 -2px 0 var(--accent);
-}
-.preset-picker strong, .preset-picker span, .output-mode-picker strong, .output-mode-picker span { display: block; }
-.preset-picker strong, .output-mode-picker strong {
-  font-size: 11.5px;
-  font-weight: 600;
-  line-height: 1.35;
-}
-.preset-picker span, .output-mode-picker span {
-  margin-top: 2px;
-  color: var(--muted);
-  font-size: 9.5px;
-  line-height: 1.35;
-}
-.preset-picker button.active span, .output-mode-picker button.active span { color: #2f5f8c; }
-.preset-picker:disabled { opacity: .55; }
-.preset-picker:disabled button { cursor: not-allowed; }
-.output-mode-picker button:disabled { cursor: not-allowed; opacity: .55; }
-.encoded-options {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-}
-.encoded-options label.console-intro { display: block; }
-.encoded-options > .console-intro:first-child { margin-top: 0; }
-.encoded-options .console-intro select {
+.field-label {
   display: block;
-  margin-top: 5px;
+  min-width: 0;
+  margin: 0;
+  color: var(--ink);
 }
-.encoded-options .console-intro button {
-  padding: 0 0 0 6px;
-  border: 0;
-  background: transparent;
-  color: var(--accent);
-  font-family: inherit;
-  font-size: 10.5px;
-  font-weight: 600;
+.field-label > span:first-child {
+  display: block;
+  margin-bottom: 10px;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
 }
-.encoded-options .console-intro button:hover:not(:disabled) { color: var(--accent-strong); }
-.encoded-options .console-intro button:disabled { cursor: not-allowed; opacity: .45; }
-.output-mode-picker {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 6px;
-  margin-top: 8px;
+
+.output-mode-section {
+  padding: 12px 0 20px;
+  border-bottom: 1px solid var(--line);
 }
-.output-mode-picker button.unavailable:not(.active) { opacity: .48; }
-.output-mode-section { margin-top: 10px; }
 .section-label {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 10px;
-  margin-bottom: 6px;
+  min-width: 0;
+  margin-bottom: 12px;
+  line-height: 18px;
 }
-.section-label span { color: var(--ink-soft); font-size: 10.5px; font-weight: 600; line-height: 1.3; }
-.section-label small { overflow: hidden; color: var(--muted); font-size: 9.5px; text-overflow: ellipsis; white-space: nowrap; }
-.capture-source { display: grid; gap: 4px; margin-top: 8px; color: var(--ink-soft); }
-.capture-source > span { font-size: 10px; font-weight: 600; }
-.capture-source small { color: var(--muted); font-size: 9.5px; line-height: 1.45; }
-.safety-confirmation {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin-top: 8px;
-  padding: 8px 10px;
-  border-radius: 0;
-  background: #fff8ec;
-  color: #6b4d1e;
-}
-.bass-option {
-  border-left: 2px solid #9fb9d2;
-  background: #eff5fa;
-  color: var(--ink-soft);
-}
-.safety-confirmation input {
+.section-label > span {
   flex: none;
-  margin: 2px 0 0;
-  accent-color: var(--accent);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
 }
-.safety-confirmation span, .safety-confirmation strong, .safety-confirmation small { display: block; }
-.safety-confirmation span { min-width: 0; }
-.safety-confirmation strong {
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1.4;
+.section-label small {
+  min-width: 0;
+  overflow: hidden;
+  color: #2e3543;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 18px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.safety-confirmation small {
+.output-mode-picker {
+  display: grid;
+  grid-template-columns: 96fr 95fr 96fr 96fr 89fr;
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(31, 42, 62, .08);
+}
+.output-mode-picker button {
+  position: relative;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
+  padding: 0 4px;
+  overflow: hidden;
+  border: 1px solid #c5ccd8;
+  border-radius: 0;
+  background: #fff;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 26px;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color .15s ease, border-color .15s ease, color .15s ease, opacity .15s ease;
+}
+.output-mode-picker button + button { margin-left: -1px; }
+.output-mode-picker button:hover:not(:disabled) { background: #f4f8ff; }
+.output-mode-picker button.active {
+  z-index: 1;
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+.output-mode-picker button.active:hover:not(:disabled) { background: var(--accent-strong); }
+.output-mode-picker button:focus-visible {
+  z-index: 2;
+  outline: 2px solid rgba(7, 92, 255, .38);
+  outline-offset: -3px;
+}
+.output-mode-picker button.unavailable:not(.active) {
+  background: #f7f8fb;
+  color: #8a95a6;
+}
+.output-mode-picker button:disabled {
+  cursor: not-allowed;
+}
+.output-mode-picker button:disabled:not(.active) { opacity: .55; }
+
+.audio-source-section { padding: 12px 0 13px; }
+.audio-source-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+}
+.audio-source-row > span:first-child { flex: none; }
+.audio-source-select {
+  flex: 0 1 220px;
+  width: 220px;
+  max-width: calc(100% - 90px);
+}
+
+.quality-options { flex: none; min-width: 0; }
+.quality-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  height: 45px;
+  margin: 0;
+  padding: 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  cursor: pointer;
+  user-select: none;
+}
+.quality-option > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.switch-control {
+  position: relative;
+  display: block;
+  flex: none;
+  width: 40px;
+  height: 22px;
+}
+.switch-control input {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  cursor: pointer;
+  opacity: 0;
+}
+.switch-control input:disabled { cursor: not-allowed; }
+.switch-track {
+  position: absolute;
+  inset: 0;
+  display: block;
+  border-radius: 999px;
+  background: #c8cace;
+  transition: background-color .16s ease, opacity .16s ease;
+}
+.switch-track::after {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(21, 31, 48, .22);
+  content: "";
+  transition: transform .16s ease;
+}
+.switch-control input:checked + .switch-track { background: var(--accent); }
+.switch-control input:checked + .switch-track::after { transform: translateX(18px); }
+.switch-control input:focus-visible + .switch-track {
+  outline: 2px solid rgba(7, 92, 255, .32);
+  outline-offset: 2px;
+}
+.switch-control input:disabled + .switch-track { opacity: .48; }
+.quality-option:has(input:disabled) { cursor: not-allowed; }
+
+.priming-progress {
+  flex: none;
+  margin-top: 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #f4f8fd;
+}
+.priming-progress > div:first-child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--ink-soft);
+  font-size: 12px;
+  font-weight: 500;
+}
+.priming-progress strong { color: var(--ink); font-weight: 600; }
+.upmix-console .progress-track {
+  height: 4px;
+  margin-top: 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #d7e3f3;
+}
+.upmix-console .progress-track i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width .2s ease;
+}
+.live-diagnostics {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  margin-top: 10px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--line);
+}
+.live-diagnostics span {
+  min-width: 0;
+  padding: 8px 10px;
+  background: #f7faff;
+}
+.live-diagnostics small,
+.live-diagnostics strong { display: block; }
+.live-diagnostics small {
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.3;
+}
+.live-diagnostics strong {
   margin-top: 2px;
-  color: inherit;
-  font-size: 9.5px;
-  line-height: 1.45;
-  opacity: .86;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.bass-option small { color: var(--muted); opacity: 1; }
 .readiness-list {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   gap: 5px 12px;
   margin-top: 10px;
@@ -1159,7 +1231,7 @@ useLocalControl({
   align-items: center;
   gap: 6px;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.45;
 }
 .readiness-list i {
@@ -1167,159 +1239,178 @@ useLocalControl({
   flex: none;
   width: 5px;
   height: 5px;
-  border-radius: 0;
   background: #a8b8c8;
 }
 .readiness-list span.ready { color: var(--ink-soft); }
 .readiness-list span.ready i { background: var(--accent); }
-.priming-progress {
-  margin-top: 10px;
-  padding: 9px 10px;
-  border: 1px solid var(--line);
-  border-radius: 0;
-  background: #eff5fa;
+
+.bottom-controls {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  margin-top: auto;
+  padding-bottom: 15px;
 }
-.priming-progress > div:first-child {
+.audition-note {
+  display: flex;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 8px;
+  margin: 0 0 10px;
   color: var(--ink-soft);
-  font-size: 10px;
-  font-weight: 500;
-}
-.priming-progress strong { color: var(--ink); font-weight: 600; }
-.progress-track {
-  height: 4px;
-  margin-top: 7px;
-  overflow: hidden;
-  border-radius: 0;
-  background: #d5e2ee;
-}
-.progress-track i {
-  display: block;
-  height: 100%;
-  border-radius: 0;
-  background: var(--accent);
-  transition: width .2s ease;
-}
-.live-diagnostics {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1px;
-  margin-top: 10px;
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 0;
-  background: var(--line);
-}
-.live-diagnostics span {
-  min-width: 0;
-  padding: 8px 10px;
-  background: #f8fbfe;
-}
-.live-diagnostics small, .live-diagnostics strong { display: block; }
-.live-diagnostics small {
-  color: var(--muted);
-  font-size: 9.5px;
-  line-height: 1.3;
-}
-.live-diagnostics strong {
-  margin-top: 2px;
-  color: var(--ink);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.35;
-}
-.console-error {
-  margin: 10px 0 0;
-  padding: 8px 10px;
-  border-left: 3px solid #c0392b;
-  border-radius: 0;
-  background: #fdf2f0;
-  color: var(--danger);
-  font-size: 10.5px;
+  font-size: 12px;
   line-height: 1.5;
 }
-.console-actions {
-  position: sticky;
-  bottom: 0;
-  z-index: 1;
-  background: #f8fbfe;
-  padding-block: 8px;
-  border-top: 1px solid #c5d2e0;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 12px;
-}
-.details-button {
-  padding: 6px 2px;
+.audition-note span { min-width: 0; overflow-wrap: anywhere; }
+.audition-note button {
+  flex: none;
+  padding: 0 2px;
   border: 0;
-  border-radius: 0;
   background: transparent;
   color: var(--accent);
   font-family: inherit;
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-.details-button:hover:not(:disabled) {
-  color: var(--accent-strong);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.details-button:disabled { cursor: not-allowed; opacity: .45; }
-.uncorrected-label { color: var(--muted); font-size: 10.5px; line-height: 1.4; }
-.power-button {
-  display: inline-flex;
-  min-width: 132px;
-  min-height: 38px;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  padding: 8px 14px;
-  border: 0;
-  border-radius: 0;
-  background: var(--accent);
-  color: #fff;
-  font-family: inherit;
   font-size: 12px;
   font-weight: 600;
+}
+.audition-note button:hover:not(:disabled) { color: var(--accent-strong); }
+.audition-note button:disabled { cursor: not-allowed; opacity: .45; }
+.console-error {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-left: 3px solid #c0392b;
+  border-radius: 4px;
+  background: #fdf2f0;
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.safety-confirmation {
+  display: flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  padding-left: 2px;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
+  cursor: pointer;
+  user-select: none;
+}
+.check-control {
+  position: relative;
+  display: block;
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.check-control input {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  cursor: pointer;
+  opacity: 0;
+}
+.check-box {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid #aeb4bf;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, .65);
+  transition: border-color .15s ease, background-color .15s ease;
+}
+.check-box svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  opacity: 0;
+  stroke: #fff;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2.1;
+  transform: scale(.7);
+  transition: opacity .15s ease, transform .15s ease;
+}
+.check-control input:checked + .check-box {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.check-control input:checked + .check-box svg { opacity: 1; transform: scale(1); }
+.check-control input:focus-visible + .check-box {
+  outline: 2px solid rgba(7, 92, 255, .32);
+  outline-offset: 2px;
+}
+.check-control input:disabled + .check-box { opacity: .5; }
+.safety-confirmation:has(input:disabled) { cursor: not-allowed; }
+.safety-confirmation:has(input:disabled) > span:last-child { opacity: .58; }
+.power-button {
+  display: flex;
+  width: 100%;
+  height: 36px;
+  align-items: center;
+  justify-content: center;
+  margin-top: 11px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--accent);
+  box-shadow: 0 1px 2px rgba(17, 62, 145, .16);
+  color: #fff;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 500;
   line-height: 1.2;
-  transition: background-color .16s ease;
+  transition: background-color .16s ease, opacity .16s ease;
 }
 .power-button:hover:not(:disabled) { background: var(--accent-strong); }
 .power-button:active:not(:disabled) { background: var(--accent-pressed); }
-.power-button.stop { background: var(--ink-soft); }
-.power-button.stop:hover:not(:disabled) { background: var(--ink); }
-.power-button:disabled { cursor: not-allowed; opacity: .46; }
-.power-button svg {
-  flex: none;
-  width: 15px;
-  height: 15px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.8;
-  stroke-linecap: round;
+.power-button:focus-visible {
+  outline: 2px solid rgba(7, 92, 255, .4);
+  outline-offset: 2px;
 }
-.prototype-note {
-  margin: 8px 0 0;
-  color: #71859a;
-  font-size: 9.5px;
-  line-height: 1.45;
+.power-button:disabled {
+  background: #cbdcfd;
+  box-shadow: none;
+  color: #6275a1;
+  cursor: not-allowed;
 }
-@keyframes status-pulse {
-  50% { opacity: .35; transform: scale(.78); }
+.power-button.stop { background: #1e456f; }
+.power-button.stop:hover:not(:disabled) { background: #173959; }
+.power-button.stop:disabled {
+  background: #1e456f;
+  box-shadow: none;
+  color: #fff;
+  opacity: .58;
 }
-@keyframes signal-travel {
-  0%, 100% { opacity: .35; transform: scale(.8); }
-  50% { opacity: 1; transform: scale(1.2); }
+
+@keyframes route-flow-pulse {
+  50% { opacity: .42; }
 }
-@media (max-width: 640px) {
-  .configuration-grid { grid-template-columns: 1fr; }
-  .output-mode-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .section-label { align-items: flex-start; flex-direction: column; gap: 2px; }
+@container (max-width: 280px) {
+  .output-mode-picker button { padding-inline: 2px; font-size: 13px; }
+}
+@container (max-width: 220px) {
+  .route-arrow { display: none; }
+  .upmix-console .route-mode-select select { padding-inline: 18px; }
+  .section-label { gap: 6px; }
+  .audio-source-row { gap: 6px; }
+  .audio-source-select { max-width: calc(100% - 82px); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .upmix-console, .preset-picker button, .output-mode-picker button, .power-button, .progress-track i, .console-intro button { transition: none; }
-  .phase-pill.active i, .route-line.active i { animation: none; }
+  .upmix-console .select-wrap select,
+  .switch-track,
+  .switch-track::after,
+  .check-box,
+  .check-box svg,
+  .output-mode-picker button,
+  .power-button,
+  .progress-track i { transition: none; }
+  .route-arrow.active { animation: none; }
 }
 </style>

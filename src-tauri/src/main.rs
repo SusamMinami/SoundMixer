@@ -1758,6 +1758,34 @@ async fn list_saved_profiles(
     state.profiles.list()
 }
 
+fn resolve_profile_save_data(
+    request: &SaveProfileRequest,
+    current_correction: Option<CalibrationResult>,
+    session_channel_names: Option<Vec<String>>,
+    existing_profile: Option<&SavedProfile>,
+) -> Result<(CalibrationResult, Vec<String>), String> {
+    let correction = request
+        .correction
+        .clone()
+        .or(current_correction)
+        .ok_or_else(|| "请先生成校正结果".to_string())?;
+    let channel_count = correction.channel_results.len();
+    let valid_channel_names =
+        |names: &[String]| !names.is_empty() && names.len() == channel_count;
+    let channel_names = request
+        .channel_names
+        .clone()
+        .filter(|names| valid_channel_names(names))
+        .or_else(|| {
+            existing_profile
+                .map(|profile| profile.channel_names.clone())
+                .filter(|names| valid_channel_names(names))
+        })
+        .or_else(|| session_channel_names.filter(|names| valid_channel_names(names)))
+        .unwrap_or_else(|| default_channel_names(channel_count));
+    Ok((correction, channel_names))
+}
+
 #[tauri::command]
 async fn save_current_profile(
     app: AppHandle,
@@ -1765,13 +1793,12 @@ async fn save_current_profile(
     request: SaveProfileRequest,
 ) -> Result<SavedProfile, String> {
     state.auth.require_pro().await?;
-    let correction = state
-        .correction
-        .lock()
-        .await
-        .clone()
-        .ok_or_else(|| "请先生成校正结果".to_string())?;
-    let channel_names = state
+    let existing_profile = request
+        .profile_id
+        .as_deref()
+        .and_then(|profile_id| state.profiles.load(profile_id).ok());
+    let current_correction = state.correction.lock().await.clone();
+    let session_channel_names = state
         .calibration
         .lock()
         .await
@@ -1782,11 +1809,19 @@ async fn save_current_profile(
                 .iter()
                 .map(|channel| channel.apo_channel.clone())
                 .collect()
-        })
-        .unwrap_or_else(|| default_channel_names(correction.channel_results.len()));
+        });
+    let (correction, channel_names) = resolve_profile_save_data(
+        &request,
+        current_correction,
+        session_channel_names,
+        existing_profile.as_ref(),
+    )?;
     let mark_active = request.mark_active;
     let user_eq = request.user_eq.clone();
-    let profile = state.profiles.save(request, correction, channel_names)?;
+    let profile = state
+        .profiles
+        .save(request, correction.clone(), channel_names)?;
+    *state.correction.lock().await = Some(correction);
     *state.user_eq.lock().await = user_eq;
     if mark_active {
         state.profiles.set_active(&profile.id)?;
@@ -2701,5 +2736,116 @@ mod application_tests {
         assert_eq!(profile.delay_channels_ms, vec![0.0; 6]);
         assert_eq!(profile.preamp_db, 0.0);
         assert!(profile.upmix_config.is_some());
+    }
+
+    fn profile_save_request(name: &str) -> SaveProfileRequest {
+        SaveProfileRequest {
+            name: name.to_string(),
+            output_device_id: "{endpoint}".to_string(),
+            output_device_name: "客厅 HDMI".to_string(),
+            device_type: "5.1".to_string(),
+            upmix_config: None,
+            user_eq: Vec::new(),
+            mark_active: false,
+            profile_id: None,
+            create_only: false,
+            correction: None,
+            channel_names: None,
+        }
+    }
+
+    fn saved_profile_for_resolution(channel_names: Vec<String>) -> SavedProfile {
+        SavedProfile {
+            schema_version: 1,
+            id: "saved-profile".to_string(),
+            name: "晚间影院".to_string(),
+            created_at: 1,
+            updated_at: 1,
+            output_device_id: "{endpoint}".to_string(),
+            output_device_name: "客厅 HDMI".to_string(),
+            device_type: "5.1".to_string(),
+            listening_mode: ListeningMode::FixedPosition,
+            upmix_config: None,
+            user_eq: Vec::new(),
+            channel_names,
+            correction: test_correction(),
+        }
+    }
+
+    #[test]
+    fn profile_save_uses_request_correction_over_global_cache_ut() {
+        let mut explicit = test_correction();
+        explicit.session_id = "edited-object".to_string();
+        explicit.preamp_db = -7.5;
+        let mut stale_global = test_correction();
+        stale_global.session_id = "stale-global".to_string();
+        stale_global.preamp_db = -1.0;
+
+        let mut request = profile_save_request("晚间影院·温暖");
+        request.correction = Some(explicit);
+        request.channel_names = Some(vec!["left".to_string(), "right".to_string()]);
+        let existing = saved_profile_for_resolution(vec!["old-left".to_string(), "old-right".to_string()]);
+
+        let (correction, channel_names) = resolve_profile_save_data(
+            &request,
+            Some(stale_global),
+            Some(vec!["session-left".to_string(), "session-right".to_string()]),
+            Some(&existing),
+        )
+        .unwrap();
+
+        assert_eq!(correction.session_id, "edited-object");
+        assert_eq!(correction.preamp_db, -7.5);
+        assert_eq!(channel_names, vec!["left", "right"]);
+    }
+
+    #[test]
+    fn profile_update_preserves_existing_channel_names_ut() {
+        let mut edited = test_correction();
+        edited.session_id = "edited-snapshot".to_string();
+        let existing = saved_profile_for_resolution(vec![
+            "studio-left".to_string(),
+            "studio-right".to_string(),
+        ]);
+        let mut request = profile_save_request("晚间影院");
+        request.profile_id = Some(existing.id.clone());
+        request.correction = Some(edited);
+        request.channel_names = Some(vec!["wrong-count".to_string()]);
+
+        let (correction, channel_names) = resolve_profile_save_data(
+            &request,
+            Some(test_correction()),
+            Some(vec!["session-left".to_string(), "session-right".to_string()]),
+            Some(&existing),
+        )
+        .unwrap();
+
+        assert_eq!(correction.session_id, "edited-snapshot");
+        assert_eq!(channel_names, vec!["studio-left", "studio-right"]);
+    }
+
+    #[test]
+    fn profile_save_resolves_session_and_default_channel_names_ut() {
+        let mut request = profile_save_request("新方案");
+        request.create_only = true;
+        request.correction = Some(test_correction());
+
+        let (_, session_names) = resolve_profile_save_data(
+            &request,
+            None,
+            Some(vec!["dirac-left".to_string(), "dirac-right".to_string()]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(session_names, vec!["dirac-left", "dirac-right"]);
+
+        let (_, default_names) =
+            resolve_profile_save_data(&request, None, Some(vec!["only-one".to_string()]), None)
+                .unwrap();
+        assert_eq!(default_names, vec!["L", "R"]);
+
+        request.correction = None;
+        let error = resolve_profile_save_data(&request, None, None, None).unwrap_err();
+        assert!(error.contains("请先生成校正结果"));
     }
 }

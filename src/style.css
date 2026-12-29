@@ -521,3 +521,335 @@ html[data-platform] .account-card {
     filter: brightness(.92);
   }
 }
+
+/* Desktop custom select listbox. Native <select> elements remain in place and
+   keep their existing trigger styling, v-model and change event behaviour. */
+select.sm-select-enhanced[data-sm-select-open="true"]:not(:disabled) {
+  outline: 2px solid rgba(10, 100, 200, .72);
+  outline-offset: 2px;
+}
+
+.sm-select-popup {
+  position: fixed;
+  z-index: 2147483000;
+  box-sizing: border-box;
+  display: block;
+  max-width: calc(100vw - 16px);
+  margin: 0;
+  padding: 5px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid #afc3da;
+  border-radius: 11px;
+  background: linear-gradient(180deg, #ffffff 0%, #f8fbff 100%);
+  box-shadow:
+    0 12px 28px rgba(16, 42, 72, .15),
+    0 3px 8px rgba(16, 42, 72, .07),
+    inset 0 1px 0 rgba(255, 255, 255, .92);
+  color: #1d334d;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-align: left;
+  scrollbar-width: thin;
+  scrollbar-color: #b8c9db transparent;
+  animation: sm-select-popup-in 90ms cubic-bezier(.2, .75, .25, 1);
+}
+
+.sm-select-popup.is-measuring {
+  visibility: hidden;
+}
+
+.sm-select-popup::-webkit-scrollbar {
+  width: 8px;
+}
+
+.sm-select-popup::-webkit-scrollbar-track {
+  margin: 3px 0;
+  background: transparent;
+}
+
+.sm-select-popup::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: #b7c8da;
+  background-clip: padding-box;
+}
+
+.sm-select-popup::-webkit-scrollbar-thumb:hover {
+  background: #8ba7c5;
+  background-clip: padding-box;
+}
+
+.sm-select-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  gap: 9px;
+  margin: 1px 0;
+  padding: 7px 10px 7px 13px;
+  border-radius: 7px;
+  background: transparent;
+  color: #203751;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background-color 70ms ease, color 70ms ease, box-shadow 70ms ease;
+}
+
+.sm-select-option-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sm-select-check {
+  position: relative;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  opacity: 0;
+  transform: scale(.86);
+  transition: opacity 70ms ease, transform 70ms ease;
+}
+
+.sm-select-check::after {
+  position: absolute;
+  top: 1px;
+  left: 4px;
+  width: 5px;
+  height: 9px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  content: "";
+  transform: rotate(42deg);
+}
+
+.sm-select-option.is-selected {
+  background: linear-gradient(90deg, #e8f2ff 0%, #f3f8ff 100%);
+  box-shadow: inset 3px 0 0 #0a64c8;
+  color: #0757bd;
+  font-weight: 650;
+}
+
+.sm-select-option.is-selected .sm-select-check {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.sm-select-option.is-active:not(.is-disabled) {
+  background: #e2efff;
+  box-shadow:
+    inset 3px 0 0 #0a64c8,
+    inset 0 0 0 1px rgba(10, 100, 200, .16);
+  color: #064da8;
+}
+
+.sm-select-option.is-selected.is-active:not(.is-disabled) {
+  background: linear-gradient(90deg, #dcecff 0%, #eef6ff 100%);
+}
+
+.sm-select-option.is-disabled {
+  background: transparent;
+  color: #94a5b8;
+  cursor: not-allowed;
+}
+
+.sm-select-option.is-selected.is-disabled {
+  background: #f1f5fa;
+  box-shadow: inset 3px 0 0 #a5b8cd;
+  color: #7d91a8;
+}
+
+.sm-select-option.is-disabled .sm-select-check {
+  opacity: .4;
+}
+
+.sm-select-group {
+  padding: 6px 10px 3px;
+  color: #75889e;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: .03em;
+  user-select: none;
+}
+
+@keyframes sm-select-popup-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Thin scrollbars shared by desktop panes and floating lists. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #b9c8d9 transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  min-height: 34px;
+  border: 1.5px solid transparent;
+  border-radius: 999px;
+  background: #c1cfdf;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: #92abc6;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-thumb:active {
+  background: #6b8fb5;
+  background-clip: content-box;
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Desktop range sliders share the blue/white control language. */
+input[type="range"] {
+  --sm-range-progress: 50%;
+  width: 100%;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+input[type="range"]:focus-visible {
+  outline: none;
+}
+
+input[type="range"]:disabled {
+  cursor: not-allowed;
+  opacity: .58;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    #0a64c8 0%,
+    #0a64c8 var(--sm-range-progress),
+    #d3dfec var(--sm-range-progress),
+    #d3dfec 100%
+  );
+  box-shadow: inset 0 1px 1px rgba(16, 42, 67, .08);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  width: 16px;
+  height: 16px;
+  margin-top: -5.5px;
+  border: 2px solid #0a64c8;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(16, 42, 67, .22);
+  appearance: none;
+  -webkit-appearance: none;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+input[type="range"]:hover:not(:disabled)::-webkit-slider-thumb {
+  border-color: #0757ae;
+  box-shadow:
+    0 0 0 3px rgba(10, 100, 200, .11),
+    0 1px 3px rgba(16, 42, 67, .22);
+}
+
+input[type="range"]:focus-visible::-webkit-slider-thumb,
+input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
+  border-color: #0757ae;
+  box-shadow:
+    0 0 0 4px rgba(10, 100, 200, .2),
+    0 1px 3px rgba(16, 42, 67, .22);
+}
+
+input[type="range"]:disabled::-webkit-slider-thumb {
+  border-color: #91a6bd;
+  background: #f3f6fa;
+  box-shadow: none;
+}
+
+input[type="range"]::-moz-range-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: #d3dfec;
+  box-shadow: inset 0 1px 1px rgba(16, 42, 67, .08);
+}
+
+input[type="range"]::-moz-range-progress {
+  height: 5px;
+  border-radius: 999px;
+  background: #0a64c8;
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 2px solid #0a64c8;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(16, 42, 67, .22);
+}
+
+input[type="range"]:hover:not(:disabled)::-moz-range-thumb {
+  border-color: #0757ae;
+  box-shadow:
+    0 0 0 3px rgba(10, 100, 200, .11),
+    0 1px 3px rgba(16, 42, 67, .22);
+}
+
+input[type="range"]:focus-visible::-moz-range-thumb {
+  border-color: #0757ae;
+  box-shadow:
+    0 0 0 4px rgba(10, 100, 200, .2),
+    0 1px 3px rgba(16, 42, 67, .22);
+}
+
+input[type="range"]:disabled::-moz-range-thumb {
+  border-color: #91a6bd;
+  background: #f3f6fa;
+  box-shadow: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sm-select-popup {
+    animation: none;
+  }
+
+  .sm-select-option,
+  .sm-select-check,
+  input[type="range"]::-webkit-slider-thumb {
+    transition: none;
+  }
+}

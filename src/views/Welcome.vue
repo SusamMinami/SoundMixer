@@ -1,125 +1,93 @@
 <template>
-  <div class="dashboard">
+  <div class="dashboard" :class="{ 'upmix-open': upmixExpanded }">
     <header class="top-layer">
-      <section class="panel-surface output-panel" aria-label="输出设备">
-        <div class="output-head">
-          <label class="panel-label" for="welcome-output">输出设备</label>
-          <span v-if="selectedOutput" class="output-meta">
-            PCM {{ selectedOutput.channels }} 声道 · {{ formatSampleRate(selectedOutput.sample_rate) }}
-          </span>
-          <button
-            v-else-if="!dashboardBusy"
-            type="button"
-            class="text-button"
-            @click="refreshDashboard"
+      <section class="panel-surface output-panel top-field" aria-label="输出设备" :title="outputDetailTitle">
+        <svg class="field-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <rect x="3.5" y="4.5" width="17" height="12" rx="1.4" />
+          <path d="M8 20h8M12 16.5V20" />
+        </svg>
+        <label class="sr-only" for="welcome-output">输出设备</label>
+        <div class="inline-select">
+          <select
+            id="welcome-output"
+            v-model="selectedOutputId"
+            :disabled="dashboardBusy || upmixSessionActive || !outputs.length"
+            :title="outputDetailTitle"
           >
-            重新选择
-          </button>
+            <option v-if="!outputs.length" value="">
+              {{ dashboardBusy ? '正在读取输出设备…' : '没有检测到输出设备' }}
+            </option>
+            <option v-for="output in outputs" :key="output.id" :value="output.id">
+              {{ output.name }}
+            </option>
+          </select>
+          <span class="select-arrow" aria-hidden="true"></span>
         </div>
-        <select
-          id="welcome-output"
-          v-model="selectedOutputId"
-          :disabled="dashboardBusy || upmixSessionActive || !outputs.length"
+        <button
+          v-if="!selectedOutput && !dashboardBusy"
+          type="button"
+          class="text-button"
+          @click="refreshDashboard"
         >
-          <option v-if="!outputs.length" value="">
-            {{ dashboardBusy ? '正在读取输出设备…' : '没有检测到输出设备' }}
-          </option>
-          <option v-for="output in outputs" :key="output.id" :value="output.id">
-            {{ output.name }}{{ output.is_default ? ' · 默认' : '' }}
-          </option>
-        </select>
+          重新选择
+        </button>
       </section>
 
-      <label class="decoder-field" title="按实际接线选择电视或解码器后方的音箱。此设置不改变系统 PCM 输出格式。">
-        <span>音响布局</span>
-        <select id="speaker-layout" v-model="layoutChoice" :disabled="!selectedOutput || upmixSessionActive" @change="saveLayout">
-          <option value="auto">自动 · {{ automaticLayout }}</option>
-          <option v-for="layout in availableLayouts" :key="layout.id" :value="layout.id">{{ layout.label }}</option>
-        </select>
-      </label>
+      <div class="decoder-field top-field" :title="layoutTitle">
+        <label class="sr-only" for="speaker-layout">音响布局</label>
+        <div class="inline-select">
+          <select
+            id="speaker-layout"
+            v-model="layoutChoice"
+            :disabled="!selectedOutput || upmixSessionActive"
+            :title="layoutTitle"
+            @change="saveLayout"
+          >
+            <option value="auto">自动 · {{ automaticLayout }}</option>
+            <option v-for="layout in availableLayouts" :key="layout.id" :value="layout.id">{{ layout.label }}</option>
+          </select>
+          <span class="select-arrow" aria-hidden="true"></span>
+        </div>
+      </div>
 
-      <section class="panel-surface status-panel" aria-label="当前状态">
-        <div class="status-main">
-          <div class="status-name">
-            <span class="panel-label">当前方案</span>
-            <strong :title="activeProfileForOutput?.name || '未启用方案'">
-              {{ activeProfileForOutput?.name || '未启用方案' }}
-            </strong>
-          </div>
-          <span class="state-pill" :class="correctionStateTone">
-            <i aria-hidden="true"></i>{{ correctionStateLabel }}
-          </span>
-        </div>
-        <div class="status-sub">
-          <span
-            v-if="isPreviewing"
-            class="preview-label"
-            :title="selectedProfile?.name"
-          >
-            正在预览 · {{ selectedProfile?.name }}
-          </span>
-          <span
-            v-else-if="!dashboardBusy && !activeProfileForOutput && !selectedProfile"
-            class="sample-label"
-          >
-            {{ selectedOutput ? '尚无校正方案' : '示例布局' }}
-          </span>
-          <span v-else-if="selectedProfile" class="status-meta">
-            {{ selectedProfile.channel_count }} 声道 ·
-            {{ selectedProfile.listening_mode === 'whole-room' ? '全屋覆盖' : '固定听音位' }}
-          </span>
-          <span v-else class="status-meta">选择输出后查看方案</span>
-          <button
-            type="button"
-            class="mini-btn"
-            :disabled="
-              dashboardBusy
-              || upmixSessionActive
-              || !isPro
-              || !eqStatus?.configured
-              || !platformCapabilities.supports_system_eq_toggle
-            "
-            @click="toggleCorrection"
-          >
-            {{ correctionEnabled ? '暂时旁路' : '重新开启' }}
-          </button>
-        </div>
+      <section class="panel-surface status-panel top-field" aria-label="当前状态" :title="correctionDetailTitle">
+        <span class="state-pill" :class="correctionStateTone">
+          <i aria-hidden="true"></i><span>{{ correctionStateLabel }}</span>
+        </span>
+        <button
+          type="button"
+          class="mini-btn"
+          :disabled="correctionToggleDisabled"
+          :title="toggleCorrectionTitle"
+          :aria-label="correctionEnabled ? '暂时旁路系统校正' : '重新开启系统校正'"
+          @click="toggleCorrection"
+        >
+          {{ correctionEnabled ? '旁路' : '重新开启' }}
+        </button>
       </section>
 
       <button
         type="button"
         class="panel-surface upmix-trigger"
-        :class="{ active: upmixSessionActive }"
+        :class="{ active: upmixExpanded, running: upmixSessionActive }"
         :aria-expanded="upmixExpanded"
         aria-controls="welcome-upmix-drawer"
+        :title="upmixTitle"
         @click="toggleUpmix"
       >
-        <span class="upmix-dot" aria-hidden="true"></span>
-        <span class="upmix-copy">
-          <small>上混</small>
-          <strong>{{ upmixStatus }}</strong>
-        </span>
+        <span class="upmix-label">上混</span>
         <span class="chevron" :class="{ open: upmixExpanded }" aria-hidden="true"></span>
       </button>
     </header>
 
     <aside
-      v-show="upmixExpanded"
       id="welcome-upmix-drawer"
       class="panel-surface upmix-drawer"
+      :class="{ open: upmixExpanded }"
+      :aria-hidden="upmixExpanded ? undefined : 'true'"
+      :inert="!upmixExpanded"
       aria-label="立体声上混"
     >
-      <div class="drawer-head">
-        <strong>立体声上混</strong>
-        <button
-          type="button"
-          class="close-button"
-          aria-label="收起上混面板"
-          @click="upmixExpanded = false"
-        >
-          ×
-        </button>
-      </div>
       <div class="drawer-scroll">
         <UpmixControlPanel
           ref="upmixPanel"
@@ -138,8 +106,10 @@
     </aside>
 
     <footer class="bottom-layer">
-      <div v-if="selectedOutput" class="scene-caption" role="status">{{ sceneCaption }}</div>
-      <div v-if="dashboardError" class="panel-surface error-banner" role="alert">
+      <div v-if="selectedOutput && !dashboardError" class="scene-caption" role="status" :title="sceneCaption">
+        {{ sceneCaption }}
+      </div>
+      <div v-if="dashboardError" class="panel-surface error-banner" role="alert" :title="dashboardError">
         <span>{{ dashboardError }}</span>
         <button v-if="retryAction" type="button" class="text-button" @click="retryLastAction">
           重试
@@ -149,79 +119,68 @@
       <div class="dock-grid">
         <section class="panel-surface profile-dock" aria-label="房间校正方案">
           <div class="profile-row">
+            <span class="dock-label">当前方案</span>
             <label class="sr-only" for="welcome-profile">房间校正方案</label>
-            <select
-              id="welcome-profile"
-              v-model="selectedProfileId"
-              :disabled="dashboardBusy || upmixSessionActive || !profilesForOutput.length"
-            >
-              <option v-if="!profilesForOutput.length" value="">
-                {{ dashboardBusy ? '正在读取方案…' : '此输出还没有方案' }}
-              </option>
-              <option v-else-if="!activeProfileForOutput" value="">
-                示例 · 2.0（未校准）
-              </option>
-              <option
-                v-for="profile in profilesForOutput"
-                :key="profile.id"
-                :value="profile.id"
+            <div class="inline-select profile-select">
+              <select
+                id="welcome-profile"
+                v-model="selectedProfileId"
+                :disabled="profileSelectDisabled"
+                :title="profileSelectTitle"
+                @change="applySelectedProfile"
               >
-                {{ profile.name }}{{ profile.active ? ' · 当前生效' : '' }}
-              </option>
-            </select>
-            <button
-              v-if="selectedProfile"
-              type="button"
-              class="btn btn-secondary"
-              :disabled="dashboardBusy || !!profileBusy || upmixSessionActive"
-              @click="openProfile(selectedProfile.id)"
-            >调整方案</button>
-            <button
-              v-if="isPreviewing || (selectedProfile && !correctionEnabled)"
-              type="button"
-              class="btn btn-primary"
-              :disabled="!selectedProfileId || !!profileBusy || !isPro || upmixSessionActive"
-              @click="activateProfile(selectedProfileId)"
-            >
-              {{ profileBusy ? '正在应用…' : '应用方案' }}
-            </button>
-            <button
-              v-if="isPreviewing"
-              type="button"
-              class="btn btn-secondary"
-              :disabled="dashboardBusy || !!profileBusy || upmixSessionActive"
-              @click="cancelPreview"
-            >
-              取消预览
-            </button>
+                <option v-if="!profilesForOutput.length" value="">
+                  {{ dashboardBusy ? '正在读取方案…' : '此输出还没有方案' }}
+                </option>
+                <option v-else-if="!activeProfileForOutput" value="">
+                  示例 · 2.0（未校准）
+                </option>
+                <option
+                  v-for="profile in profilesForOutput"
+                  :key="profile.id"
+                  :value="profile.id"
+                >
+                  {{ profile.name }}
+                </option>
+              </select>
+              <span class="select-arrow" aria-hidden="true"></span>
+            </div>
+            <span v-if="selectedProfile" class="listening-mode">
+              {{ selectedProfile.listening_mode === 'whole-room' ? '全屋覆盖' : '固定听音位' }}
+            </span>
           </div>
         </section>
 
         <section class="panel-surface action-dock" aria-label="测量操作">
-          <div v-if="hasResumableMeasurement" class="resume-row">
-            <div class="resume-copy">
-              <span class="panel-label">未完成测量</span>
-              <span>
-                已恢复 {{ recoveredRecordCount }} 条记录
-                <template v-if="failedMeasurements.length">
-                  · {{ failedMeasurements.length }} 条待重测
-                </template>
-                <template v-if="measurementRecoveryUpdatedAt">
-                  · {{ formatDate(measurementRecoveryUpdatedAt) }}
-                </template>
-              </span>
-            </div>
-            <button type="button" class="btn btn-secondary compact-btn" :disabled="dashboardBusy || !!profileBusy || upmixSessionActive" @click="resumeMeasurement">
+          <div class="measure-actions">
+            <button
+              v-if="hasResumableMeasurement"
+              type="button"
+              class="btn btn-secondary resume-btn"
+              :disabled="dashboardBusy || !!profileBusy || upmixSessionActive"
+              :title="resumeMeasurementTitle"
+              :aria-label="resumeMeasurementTitle"
+              @click="resumeMeasurement"
+            >
               继续测量
             </button>
-          </div>
-
-          <div class="measure-actions">
+            <button
+              v-if="selectedProfile"
+              type="button"
+              class="btn btn-secondary adjust-profile-btn"
+              :disabled="dashboardBusy || !!profileBusy || upmixSessionActive"
+              @click="openProfile(selectedProfile.id)"
+            >
+              调整方案
+            </button>
             <button type="button" class="btn btn-primary" :disabled="dashboardBusy || !!profileBusy || upmixSessionActive" @click="startMeasurement">
-              新建测量
+              <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              <span>新建测量</span>
             </button>
             <button
-              v-if="platformCapabilities.platform === 'macos' && selectedOutput"
+              v-if="platformCapabilities.platform === 'macos' && selectedOutput?.is_hdmi && layoutChoice === '5.0'"
               type="button"
               class="btn btn-secondary"
               :disabled="upmixSessionActive || dashboardBusy"
@@ -323,10 +282,6 @@ const selectedProfile = computed(() => profilesForOutput.value.find(
 const activeProfileForOutput = computed(() => profilesForOutput.value.find(
   (profile) => profile.active,
 ) ?? null)
-const isPreviewing = computed(() => (
-  !!selectedProfile.value
-  && selectedProfile.value.id !== activeProfileForOutput.value?.id
-))
 const sceneProfile = computed(
   () => selectedProfile.value ?? activeProfileForOutput.value,
 )
@@ -400,6 +355,7 @@ const recoveredRecordCount = computed(
   () => Object.keys(measurementRecordResults.value).length,
 )
 const correctionStateLabel = computed(() => {
+  if (profileBusy.value) return '正在应用方案'
   if (dashboardBusy.value && !eqStatus.value) return '正在读取状态'
   if (!selectedOutputId.value) return '等待输出'
   if (!eqStatus.value?.installed) return '系统校正不可用'
@@ -407,6 +363,7 @@ const correctionStateLabel = computed(() => {
   return correctionEnabled.value ? '校正已开启' : '已旁路'
 })
 const correctionStateTone = computed(() => {
+  if (profileBusy.value) return 'waiting'
   if ((dashboardBusy.value && !eqStatus.value) || !selectedOutputId.value) return 'waiting'
   if (!eqStatus.value?.installed) return 'unavailable'
   if (!eqStatus.value.configured) return 'waiting'
@@ -419,6 +376,79 @@ const upmixStatus = computed(() => {
   return selectedProfile.value.upmix_config
     ? formatUpmixMode(selectedProfile.value.upmix_config.mode)
     : '可配置'
+})
+const outputDetailTitle = computed(() => {
+  const output = selectedOutput.value
+  if (!output) return dashboardBusy.value ? '正在读取输出设备' : '没有检测到输出设备'
+  const connection = output.is_hdmi ? 'HDMI' : output.is_usb ? 'USB' : '模拟 / 内置'
+  return [
+    `${output.name}${output.is_default ? '（系统默认）' : ''}`,
+    `PCM ${output.channels} 声道 · ${formatSampleRate(output.sample_rate)}`,
+    `连接：${connection}`,
+  ].join('\n')
+})
+const layoutTitle = computed(() => {
+  const selected = layoutChoice.value === 'auto'
+    ? `自动 · ${automaticLayout.value}`
+    : displayedLayout.value
+  return `音响布局：${selected}\n按实际接线选择电视或解码器后方的音箱，不改变系统 PCM 输出格式。`
+})
+const profileSelectTitle = computed(() => {
+  const name = selectedProfile.value?.name ?? '未选择方案'
+  if (!isPro.value) return `${name} · 切换方案需要专业版权限`
+  if (!platformCapabilities.supports_system_eq_apply) {
+    return `${name} · ${platformCapabilities.display_name} 暂不支持应用房间校正`
+  }
+  if (profileBusy.value) return `正在应用「${name}」…`
+  if (dashboardBusy.value) return '正在读取方案，请稍候'
+  if (upmixSessionActive.value) return '请先停止上混，再切换房间校正方案'
+  const status = activeProfileForOutput.value?.id === selectedProfileId.value
+    ? '当前生效'
+    : '选择后将立即应用'
+  return `${name} · ${status}`
+})
+const profileSelectDisabled = computed(() => (
+  dashboardBusy.value
+  || !!profileBusy.value
+  || !isPro.value
+  || upmixSessionActive.value
+  || !platformCapabilities.supports_system_eq_apply
+  || !profilesForOutput.value.length
+))
+const correctionToggleDisabled = computed(() => (
+  dashboardBusy.value
+  || upmixSessionActive.value
+  || !isPro.value
+  || !eqStatus.value?.configured
+  || !platformCapabilities.supports_system_eq_toggle
+))
+const correctionDetailTitle = computed(() => {
+  if (profileBusy.value) {
+    return `正在应用「${selectedProfile.value?.name ?? ''}」，完成后生效`
+  }
+  const profile = activeProfileForOutput.value
+  if (!profile) return '尚无校正方案'
+  const mode = profile.listening_mode === 'whole-room' ? '全屋覆盖' : '固定听音位'
+  return `${profile.name} · ${profile.channel_count} 声道 · ${mode}\n${correctionStateLabel.value}`
+})
+const toggleCorrectionTitle = computed(() => {
+  if (!isPro.value) return '旁路系统校正需要专业版权限'
+  if (!platformCapabilities.supports_system_eq_toggle) return `${platformCapabilities.display_name} 暂不支持系统校正开关`
+  if (upmixSessionActive.value) return '请先停止上混，再切换系统校正'
+  if (dashboardBusy.value) return '正在处理，请稍候'
+  if (!eqStatus.value?.configured) return '请先应用一个房间校正方案'
+  return correctionEnabled.value ? '暂时旁路系统校正，不删除当前方案' : '重新开启当前方案的房间校正'
+})
+const upmixTitle = computed(() => (
+  `上混：${upmixStatus.value} · 点击${upmixExpanded.value ? '收起' : '展开'}设置`
+))
+const resumeMeasurementTitle = computed(() => {
+  const parts = [`继续未完成测量：已恢复 ${recoveredRecordCount.value} 条记录`]
+  if (failedMeasurements.value.length) parts.push(`${failedMeasurements.value.length} 条待重测`)
+  if (measurementRecoveryUpdatedAt.value) {
+    parts.push(formatDate(measurementRecoveryUpdatedAt.value))
+  }
+  return parts.join(' · ')
 })
 
 useSpeakerScene(() => ({
@@ -438,13 +468,15 @@ function toggleUpmix() {
   upmixExpanded.value = !upmixExpanded.value
 }
 
-function cancelPreview() {
-  selectedProfileId.value = activeProfileForOutput.value?.id ?? ''
+function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
 }
 
-function setDashboardError(error: unknown, retry?: () => void) {
-  dashboardError.value = error instanceof Error ? error.message : String(error)
-  retryAction.value = retry ?? (() => { void refreshDashboard() })
+function setDashboardError(error: unknown, retry?: (() => void) | null) {
+  dashboardError.value = errorMessage(error)
+  retryAction.value = retry === undefined
+    ? () => { void refreshDashboard() }
+    : retry
 }
 
 function retryLastAction() {
@@ -454,7 +486,15 @@ function retryLastAction() {
 }
 
 async function handleUpmixChanged() {
-  await refreshEqStatus()
+  try {
+    await refreshEqStatus()
+    if (dashboardError.value) {
+      dashboardError.value = ''
+      retryAction.value = null
+    }
+  } catch (error) {
+    setDashboardError(error, () => { void retryEqStatus() })
+  }
 }
 
 async function refreshDashboard() {
@@ -512,6 +552,16 @@ async function refreshEqStatus() {
   correctionEnabled.value = eqStatus.value.enabled
 }
 
+async function retryEqStatus() {
+  try {
+    await refreshEqStatus()
+    dashboardError.value = ''
+    retryAction.value = null
+  } catch (error) {
+    setDashboardError(error, () => { void retryEqStatus() })
+  }
+}
+
 function restoreProfileState(profile: SavedProfile, activated: boolean) {
   calibrationResult.value = profile.correction
   distanceCompensation.value = profile.correction.distance_compensation ?? null
@@ -542,6 +592,14 @@ function restoreProfileState(profile: SavedProfile, activated: boolean) {
   }
 }
 
+function markProfileActive(profile: SavedProfile | SavedProfileSummary) {
+  profiles.value = profiles.value.map((candidate) => (
+    candidate.output_device_id === profile.output_device_id
+      ? { ...candidate, active: candidate.id === profile.id }
+      : candidate
+  ))
+}
+
 async function openProfile(id: string) {
   profileBusy.value = id
   dashboardError.value = ''
@@ -557,35 +615,161 @@ async function openProfile(id: string) {
 }
 
 async function activateProfile(id: string) {
-  if (!id || !platformCapabilities.supports_system_eq_apply) return
+  const restoreConfirmedSelection = () => {
+    selectedProfileId.value = activeProfileForOutput.value?.id ?? ''
+  }
+  // 用户主动确认下拉选择后才进入这里；初始化与设备切换只负责回显当前方案。
+  if (!id || profileBusy.value || dashboardBusy.value || upmixSessionActive.value) {
+    restoreConfirmedSelection()
+    return
+  }
+  if (!isPro.value) {
+    restoreConfirmedSelection()
+    setDashboardError(new Error('应用方案需要专业版权限'), null)
+    return
+  }
+  if (!platformCapabilities.supports_system_eq_apply) {
+    restoreConfirmedSelection()
+    setDashboardError(new Error(`${platformCapabilities.display_name} 暂不支持应用房间校正`), null)
+    return
+  }
+  const target = profiles.value.find((profile) => (
+    profile.id === id && profile.output_device_id === selectedOutputId.value
+  ))
+  if (!target) {
+    restoreConfirmedSelection()
+    setDashboardError(new Error('找不到要应用的房间校正方案'), null)
+    return
+  }
+
+  const previousActive = activeProfileForOutput.value
+    ? { ...activeProfileForOutput.value }
+    : null
+  const previousEnabled = correctionEnabled.value
+  const previousEqStatus = eqStatus.value ? { ...eqStatus.value } : null
+  let backendChanged = false
+
   profileBusy.value = id
   dashboardError.value = ''
   retryAction.value = null
   try {
     await applySavedProfile(id)
+    backendChanged = true
     const profile = await loadSavedProfile(id)
     restoreProfileState(profile, true)
     selectedOutputId.value = profile.output_device_id
     selectedProfileId.value = profile.id
+    markProfileActive(profile)
     correctionEnabled.value = true
-    await refreshDashboard()
+    if (eqStatus.value) {
+      eqStatus.value = { ...eqStatus.value, configured: true, enabled: true }
+    }
+    try {
+      await refreshEqStatus()
+    } catch (refreshError) {
+      // The backend has confirmed the new profile. Keep that truth visible and
+      // only retry the read, never the apply command.
+      setDashboardError(
+        new Error(`已应用「${profile.name}」，但状态刷新失败：${errorMessage(refreshError)}`),
+        () => { void retryEqStatus() },
+      )
+    }
   } catch (error) {
-    setDashboardError(error, () => { void activateProfile(id) })
+    let rollbackError: unknown = null
+    if (backendChanged && previousActive) {
+      try {
+        // Restore both the backend activation and the local tuning snapshot.
+        await applySavedProfile(previousActive.id)
+        const restored = await loadSavedProfile(previousActive.id)
+        if (!previousEnabled) await setCorrectionEnabled(false)
+        restoreProfileState(restored, true)
+        markProfileActive(restored)
+        selectedProfileId.value = restored.id
+        selectedOutputId.value = restored.output_device_id
+        eqStatus.value = previousEqStatus
+          ? await getEqStatus(restored.output_device_id)
+          : null
+        correctionEnabled.value = eqStatus.value ? eqStatus.value.enabled : previousEnabled
+      } catch (restoreError) {
+        rollbackError = restoreError
+        selectedProfileId.value = previousActive.id
+        eqStatus.value = previousEqStatus
+        correctionEnabled.value = previousEnabled
+      }
+    } else {
+      // A rejected apply leaves the confirmed profile in place. Drop the
+      // unconfirmed selection so the dock never looks successfully applied.
+      selectedProfileId.value = previousActive?.id ?? ''
+      try {
+        await refreshEqStatus()
+      } catch {
+        eqStatus.value = previousEqStatus
+        correctionEnabled.value = previousEnabled
+      }
+    }
+    const reason = errorMessage(error)
+    const message = rollbackError
+      ? `应用失败：${reason}；恢复上一方案也失败：${errorMessage(rollbackError)}`
+      : backendChanged && previousActive
+        ? `应用失败，已恢复「${previousActive.name}」：${reason}`
+        : reason
+    setDashboardError(new Error(message), () => {
+      selectedProfileId.value = id
+      void activateProfile(id)
+    })
   } finally {
     profileBusy.value = ''
   }
 }
 
+async function applySelectedProfile() {
+  const requestedId = selectedProfileId.value
+  // 让原生下拉先提交本次用户选择，再执行同步的权限/能力校验回退，
+  // 这样 Vue 能观察到选择变化并把被拒绝的选项还原到界面。
+  await nextTick()
+  await activateProfile(requestedId)
+}
+
 async function toggleCorrection() {
+  if (dashboardBusy.value || upmixSessionActive.value) return
+  if (!isPro.value) {
+    setDashboardError(new Error('旁路系统校正需要专业版权限'), null)
+    return
+  }
+  if (!platformCapabilities.supports_system_eq_toggle) {
+    setDashboardError(new Error(`${platformCapabilities.display_name} 暂不支持系统校正开关`), null)
+    return
+  }
+  if (!eqStatus.value?.configured) return
+
+  const previous = correctionEnabled.value
+  const next = !previous
   dashboardBusy.value = true
   dashboardError.value = ''
   retryAction.value = null
   try {
-    const next = !correctionEnabled.value
     await setCorrectionEnabled(next)
     correctionEnabled.value = next
-    await refreshEqStatus()
+    if (eqStatus.value) eqStatus.value = { ...eqStatus.value, enabled: next }
+    try {
+      await refreshEqStatus()
+    } catch (refreshError) {
+      // The toggle was confirmed. Retrying here only refreshes status and
+      // cannot accidentally switch correction back to its previous state.
+      setDashboardError(
+        new Error(`已${next ? '重新开启' : '旁路'}校正，但状态刷新失败：${errorMessage(refreshError)}`),
+        () => { void retryEqStatus() },
+      )
+    }
   } catch (error) {
+    correctionEnabled.value = previous
+    if (eqStatus.value) eqStatus.value = { ...eqStatus.value, enabled: previous }
+    try {
+      await refreshEqStatus()
+    } catch {
+      correctionEnabled.value = previous
+      if (eqStatus.value) eqStatus.value = { ...eqStatus.value, enabled: previous }
+    }
     setDashboardError(error, () => { void toggleCorrection() })
   } finally {
     dashboardBusy.value = false
@@ -597,7 +781,7 @@ watch(selectedOutputId, async () => {
   try {
     await refreshEqStatus()
   } catch (error) {
-    setDashboardError(error, () => { void refreshEqStatus() })
+    setDashboardError(error, () => { void retryEqStatus() })
   }
 })
 
@@ -614,6 +798,8 @@ const openHdmiSweep = () => router.push({
 })
 async function resumeMeasurement() {
   dashboardBusy.value = true
+  dashboardError.value = ''
+  retryAction.value = null
   try {
     // Opening a saved profile can change the active device and listening mode.
     if (!await restoreMeasurementSession()) throw new Error('未找到可继续的测量记录')
@@ -664,13 +850,21 @@ useLocalControl({
   --accent-strong: #005895;
   --accent-pressed: #004a7d;
   --accent-soft: #e8f2fb;
-  --surface: rgba(247, 250, 253, .94);
-  --surface-solid: #f8fbfe;
-  --line: #d7e2ed;
+  --surface: rgba(247, 249, 254, .94);
+  --line: rgba(199, 214, 232, .78);
   --line-strong: #b7c9da;
   --danger: #a12b22;
   --warning: #8a4b08;
+  --success: #159957;
+  --bar-height: 54px;
+  --bar-top: 0px;
+  --bar-bottom: 0px;
+  --bar-font: clamp(13px, 1.46vw, 20px);
+  --dock-label-font: clamp(13px, 1.75vw, 24px);
+  --dock-button-font: clamp(13px, 1.58vw, 22px);
+  --bar-pad: clamp(12px, 1.15vw, 16px);
   position: relative;
+  display: flow-root;
   width: 100%;
   height: 100%;
   color: var(--ink);
@@ -680,308 +874,267 @@ useLocalControl({
   pointer-events: none;
 }
 .panel-surface { pointer-events: auto; min-width: 0; }
+.dashboard button:disabled { cursor: not-allowed; opacity: .44; }
 
 .top-layer {
-  display: grid;
-  grid-template-columns: minmax(164px, 1.15fr) minmax(112px, .68fr) minmax(190px, 1.08fr) minmax(120px, .72fr);
+  display: flex;
   align-items: stretch;
-  margin: 14px 178px 0 18px;
-  padding: 0;
+  width: 100%;
+  height: var(--bar-height);
+  margin: var(--bar-top) 0 0;
+  padding: 0 var(--home-tools-space, 258px) 0 var(--bar-pad);
   overflow: hidden;
-  border: 1px solid var(--line);
+  border: 0;
+  border-bottom: 1px solid rgba(190, 205, 224, .72);
   border-radius: 0;
   background: var(--surface);
+  box-shadow: none;
   color: var(--ink);
 }
-.top-layer > * { min-width: 0; }
-.top-layer > * + * { border-left: 1px solid var(--line); }
-.output-panel, .status-panel, .top-layer > .decoder-field {
-  padding: 10px 13px;
-}
+.top-layer > * { min-width: 0; min-height: 0; }
+.top-field { height: 100%; }
 .output-panel {
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  padding-left: 15px;
+  flex: 0 1 238px;
+  align-items: center;
+  gap: clamp(8px, 1.45vw, 20px);
+  min-width: 0;
+  padding: 0;
+  box-sizing: border-box;
 }
-.status-panel {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
+.field-icon {
+  flex: none;
+  width: clamp(18px, 1.65vw, 22px);
+  height: clamp(18px, 1.65vw, 22px);
+  fill: none;
+  stroke: #45617d;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .decoder-field {
   display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 5px;
+  flex: 0 1 238px;
+  align-items: center;
   min-width: 0;
+  padding: 0;
+  box-sizing: border-box;
   color: var(--ink-soft);
   pointer-events: auto;
 }
-.decoder-field > span {
-  display: block;
-  color: var(--ink-soft);
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1.3;
-}
-.decoder-field select {
-  padding: 5px 6px;
-  font-size: 11px;
-}
-
-.output-head, .status-main, .status-sub, .resume-row,
-.profile-row, .measure-actions, .error-banner, .drawer-head {
+.decoder-field .inline-select { margin: 0 clamp(8px, .9vw, 12px); }
+.inline-select {
+  position: relative;
   display: flex;
-  align-items: center;
-}
-.output-head, .resume-row, .error-banner, .drawer-head {
-  justify-content: space-between;
-  gap: 8px;
-}
-.output-head { gap: 6px; }
-.status-main {
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-.status-sub {
-  justify-content: space-between;
-  gap: 6px;
-  min-width: 0;
-  margin-top: 5px;
-  color: var(--muted);
-  font-size: 10.5px;
-  line-height: 1.5;
-}
-.panel-label, .output-meta, .status-sub, .resume-copy { color: var(--muted); font-size: 11px; }
-.panel-label, .state-pill, .mini-btn, .btn, .text-button, .close-button { white-space: nowrap; }
-.output-meta, .status-name, .status-name strong, .status-sub span, .upmix-copy strong {
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.output-head .panel-label, .status-name .panel-label {
-  color: var(--ink-soft);
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1.3;
-}
-.output-head .panel-label { flex: none; }
-.output-meta {
   flex: 1 1 auto;
-  color: var(--muted);
-  font-size: 10px;
-  line-height: 1.3;
-  text-align: right;
-}
-
-.dashboard select {
-  width: 100%;
+  align-items: center;
   min-width: 0;
-  min-height: 34px;
-  padding: 5px 8px;
-  border: 1px solid var(--line-strong);
+}
+.inline-select select {
+  width: 100%;
+  height: 38px;
+  min-height: 38px;
+  margin: 0;
+  padding: 0 22px 0 0;
+  overflow: hidden;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
   border-radius: 0;
-  background-color: #fff;
+  outline: 0;
+  background: transparent;
+  box-shadow: none;
   color: var(--ink);
   font-family: inherit;
-  font-size: 11.5px;
-  font-weight: 500;
-  line-height: 1.4;
-  transition: border-color .16s ease, background-color .16s ease, box-shadow .16s ease;
+  font-size: var(--bar-font);
+  font-weight: 600;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color .15s ease;
 }
-.dashboard select:hover:not(:disabled) {
-  border-color: #8fa9c1;
-  background-color: #fbfdff;
-}
-.dashboard select:focus-visible {
-  border-color: var(--accent);
+.decoder-field select { color: var(--ink-soft); font-weight: 500; }
+.inline-select select:hover:not(:disabled) { color: var(--accent); }
+.inline-select select:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
-.dashboard select:disabled {
-  background-color: #eef3f8;
-  color: #6b7f93;
+.inline-select select:disabled {
+  color: #74889c;
   cursor: not-allowed;
-  opacity: 1;
+  opacity: .72;
 }
-.output-panel select { margin-top: 5px; }
+.select-arrow {
+  position: absolute;
+  top: 50%;
+  right: 5px;
+  flex: none;
+  width: clamp(6px, .52vw, 7px);
+  height: clamp(6px, .52vw, 7px);
+  border: solid #46627e;
+  border-width: 0 1.6px 1.6px 0;
+  pointer-events: none;
+  transform: translateY(-64%) rotate(45deg);
+}
+.inline-select:has(select:disabled) .select-arrow { opacity: .45; }
 
-.status-name {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
-}
-.status-name strong {
-  display: block;
-  max-width: 100%;
+/*
+ * 全局 html[data-platform] .workspace select 会填充实色。首页三个内联
+ * 下拉只保留文字与自绘箭头，因此用父级作用域提高优先级，且不波及
+ * UpmixControlPanel 等子组件内的下拉。
+ */
+.dashboard .top-layer .inline-select select,
+.dashboard .bottom-layer .inline-select select {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
   color: var(--ink);
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.3;
+}
+.dashboard .top-layer .decoder-field .inline-select select {
+  color: var(--ink-soft);
+}
+
+.status-panel {
+  display: flex;
+  flex: 0 1 286px;
+  align-items: center;
+  gap: clamp(12px, 2.7vw, 38px);
+  min-width: 190px;
+  padding: 0 clamp(8px, .9vw, 12px);
 }
 .state-pill {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 6px;
-  margin-top: 1px;
+  gap: clamp(5px, .5vw, 7px);
   color: var(--muted);
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1.4;
+  font-size: var(--bar-font);
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
 }
 .state-pill i {
   display: block;
   flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 0;
+  width: clamp(6px, .52vw, 7px);
+  height: clamp(6px, .52vw, 7px);
+  border-radius: 50%;
   background: currentColor;
 }
-.state-pill.waiting { color: var(--muted); }
 .state-pill.active { color: var(--accent); }
+.state-pill.active i {
+  background: var(--success);
+  box-shadow: 0 0 0 2px rgba(21, 153, 87, .12);
+}
 .state-pill.bypassed { color: var(--ink-soft); }
 .state-pill.unavailable { color: var(--warning); }
-.status-sub span {
-  display: block;
-  flex: 1 1 auto;
-}
-.preview-label { color: var(--accent); font-weight: 600; }
-
-.mini-btn, .text-button, .close-button {
+.mini-btn,
+.text-button {
   border: 0;
   border-radius: 0;
   background: transparent;
   color: var(--accent);
   font-family: inherit;
   font-weight: 600;
+  white-space: nowrap;
 }
 .mini-btn {
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: center;
-  height: 24px;
-  padding: 0 5px;
-  font-size: 10.5px;
+  height: clamp(28px, 2.5vw, 34px);
+  padding: 0 clamp(5px, .55vw, 8px);
+  font-size: var(--bar-font);
+  font-weight: 500;
   line-height: 1;
   transition: background-color .15s ease, color .15s ease;
 }
-.text-button {
-  padding: 3px 6px;
-  font-size: 11.5px;
+.mini-btn:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent-strong); }
+.output-panel > .text-button {
+  flex: none;
+  padding: 3px 5px;
+  font-size: clamp(12px, .95vw, 14px);
   line-height: 1.4;
   transition: background-color .15s ease, color .15s ease;
 }
-.mini-btn:hover:not(:disabled), .text-button:hover:not(:disabled) {
-  background: var(--accent-soft);
-  color: var(--accent-strong);
-}
-.close-button {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  color: var(--muted);
-  font-size: 18px;
-  line-height: 1;
-  transition: background-color .15s ease, color .15s ease;
-}
-.close-button:hover { background: var(--accent-soft); color: var(--ink); }
-.dashboard button:disabled { cursor: not-allowed; opacity: .46; }
+.text-button:hover:not(:disabled) { color: var(--accent-strong); }
 
 .top-layer > .upmix-trigger {
   display: flex;
+  flex: 0 0 104px;
   align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding: 10px 10px 10px 13px;
-  border-top: 0;
-  border-right: 0;
-  border-bottom: 0;
-  border-left: 1px solid var(--line);
+  justify-content: flex-start;
+  gap: clamp(7px, .65vw, 9px);
+  height: 100%;
+  padding: 0 10px 0 clamp(10px, 1vw, 14px);
+  border: 0;
   border-radius: 0;
   background: transparent;
   color: var(--ink);
   font-family: inherit;
+  font-size: var(--bar-font);
+  font-weight: 500;
+  line-height: 1.2;
   text-align: left;
+  white-space: nowrap;
   transition: background-color .16s ease, color .16s ease;
 }
-.top-layer > .upmix-trigger:hover { background: #edf4fa; }
+.top-layer > .upmix-trigger:hover { background: #edf5fd; color: var(--accent); }
 .top-layer > .upmix-trigger.active {
   background: var(--accent-soft);
   color: var(--accent);
-  box-shadow: inset 0 -3px 0 var(--accent);
+  box-shadow: inset 0 -2px 0 var(--accent);
 }
-.upmix-dot {
-  display: block;
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 0;
-  background: #9fb1c4;
-  transition: background-color .16s ease;
-}
-.upmix-trigger.active .upmix-dot { background: var(--accent); }
-.upmix-copy {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: 12px;
-  line-height: 1.25;
-}
-.upmix-copy small {
-  display: block;
-  color: var(--muted);
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 1.25;
-}
-.upmix-copy strong {
-  display: block;
-  margin-top: 2px;
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.3;
-}
-.upmix-trigger.active .upmix-copy small,
-.upmix-trigger.active .upmix-copy strong { color: var(--accent); }
+.upmix-label { display: block; }
 .chevron {
+  display: block;
   flex: none;
   width: 7px;
   height: 7px;
   border: solid currentColor;
-  border-width: 0 1.5px 1.5px 0;
-  transform: rotate(45deg);
-  transition: transform .18s ease;
+  border-width: 0 1.6px 1.6px 0;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform .2s ease;
 }
-.chevron.open { transform: rotate(225deg); }
+.chevron.open { transform: translateY(2px) rotate(225deg); }
 
-.upmix-drawer, .dock-grid, .error-banner {
-  border: 1px solid var(--line);
-  border-radius: 0;
-  background: var(--surface);
-}
 .upmix-drawer {
   position: absolute;
-  top: 106px;
-  right: 18px;
+  top: var(--bar-height);
+  right: 0;
+  bottom: var(--bar-height);
   z-index: 10;
   width: var(--drawer-width);
-  max-height: calc(100% - 220px);
+  max-height: none;
   padding: 0;
   overflow-x: hidden;
   overflow-y: auto;
-  background: rgba(248, 251, 254, .97);
+  overscroll-behavior: contain;
+  border: 0;
+  border-left: 1px solid rgba(199, 214, 232, .9);
+  border-radius: 0;
+  background: #fbfcff;
+  box-shadow: -12px 0 28px rgba(53, 84, 120, .08);
   scrollbar-width: thin;
-  scrollbar-color: var(--line-strong) transparent;
+  scrollbar-color: #c3d2e2 transparent;
+  pointer-events: none;
+  visibility: hidden;
+  transform: translate3d(calc(100% + 12px), 0, 0);
+  transition:
+    transform var(--home-motion-duration, 360ms) var(--home-motion-ease, cubic-bezier(.22, .61, .36, 1)),
+    visibility 0s linear var(--home-motion-duration, 360ms);
+  will-change: transform;
+}
+.upmix-drawer.open {
+  visibility: visible;
+  pointer-events: auto;
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform var(--home-motion-duration, 360ms) var(--home-motion-ease, cubic-bezier(.22, .61, .36, 1)),
+    visibility 0s linear 0s;
 }
 .upmix-drawer::-webkit-scrollbar { width: 8px; }
 .upmix-drawer::-webkit-scrollbar-thumb {
@@ -990,92 +1143,143 @@ useLocalControl({
   background: #c6d4e1;
   background-clip: padding-box;
 }
-.drawer-head {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  padding: 10px 12px 10px 16px;
-  border-bottom: 1px solid var(--line);
-  background: #f1f6fb;
+.drawer-scroll {
+  min-width: 0;
+  padding: clamp(15px, 1.35vw, 18px) clamp(16px, 1.9vw, 26px) 16px;
 }
-.drawer-head strong {
-  color: var(--ink);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-.drawer-scroll { padding: 14px 16px 16px; }
 
 .bottom-layer {
   position: absolute;
-  bottom: 18px;
-  left: 50%;
-  width: min(940px, 96%);
-  transform: translateX(-50%);
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: var(--bar-height);
+  width: 100%;
+  min-width: 0;
+  transform: none;
 }
 .scene-caption {
+  position: absolute;
+  bottom: calc(100% + 64px);
+  left: 50%;
+  z-index: 4;
   display: block;
   width: fit-content;
-  max-width: min(760px, 100%);
-  margin: 0 auto 8px;
-  padding: 3px 12px;
+  max-width: calc(100% - 32px);
+  margin: 0;
+  padding: 1px 10px;
   overflow: hidden;
   border-radius: 0;
-  background: rgba(247, 250, 253, .82);
-  color: var(--ink-soft);
-  font-size: 12px;
+  background: rgba(247, 250, 255, .62);
+  color: #315579;
+  font-size: clamp(16px, 1.46vw, 20px);
   font-weight: 500;
-  line-height: 1.55;
+  line-height: 1.5;
   text-align: center;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.dashboard > .scene-caption {
-  position: absolute;
-  bottom: 84px;
-  left: 50%;
-  z-index: 4;
-  width: auto;
-  max-width: min(760px, calc(100% - 48px));
-  margin: 0;
   transform: translateX(-50%);
+  transition:
+    left var(--home-motion-duration, 360ms) var(--home-motion-ease, cubic-bezier(.22, .61, .36, 1)),
+    bottom var(--home-motion-duration, 360ms) var(--home-motion-ease, cubic-bezier(.22, .61, .36, 1));
+}
+.dashboard.upmix-open .scene-caption {
+  /* 展开后收拢到音箱下沿与底栏之间，左侧场景缩放时仍不压住箱体。 */
+  bottom: calc(100% + 128px);
+  left: calc(50% - var(--drawer-width) / 2);
 }
 .dock-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 10px 12px;
+  justify-content: space-between;
+  gap: clamp(8px, 1vw, 16px);
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  padding: 0 var(--bar-pad);
+  overflow: hidden;
+  border: 0;
+  border-top: 1px solid rgba(190, 205, 224, .72);
+  border-radius: 0;
+  background: var(--surface);
+  box-shadow: none;
   pointer-events: auto;
 }
-.profile-dock, .action-dock {
+.profile-dock,
+.action-dock {
   min-width: 0;
   border: 0;
   background: transparent;
 }
-.profile-row {
-  justify-content: flex-start;
-  gap: 8px;
+.profile-dock { flex: 1 1 auto; }
+.action-dock {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
 }
-.profile-row select {
-  flex: 1 1 160px;
+.profile-row,
+.measure-actions {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.profile-row {
+  height: 100%;
+  justify-content: flex-start;
+  gap: clamp(4px, .58vw, 8px);
+}
+.dock-label,
+.listening-mode {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--dock-label-font);
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.profile-select {
+  flex: 0 1 auto;
   width: auto;
-  min-width: 100px;
+  max-width: min(180px, 22vw);
+}
+.profile-select select {
+  width: auto;
+  max-width: 100%;
+  color: var(--ink);
+  font-size: var(--dock-label-font);
+  font-weight: 600;
+}
+.measure-actions {
+  justify-content: flex-end;
+  gap: clamp(5px, .65vw, 10px);
 }
 .btn {
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: center;
-  min-height: 36px;
-  padding: 0 14px;
+  gap: clamp(4px, .45vw, 6px);
+  height: clamp(34px, 3.55vw, 48px);
+  min-height: 0;
+  padding: 0 clamp(9px, .95vw, 15px);
   border: 1px solid transparent;
-  border-radius: 0;
+  border-radius: 6px;
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--dock-button-font);
   font-weight: 600;
   line-height: 1.2;
+  white-space: nowrap;
   transition: background-color .16s ease, border-color .16s ease, color .16s ease;
+}
+.btn-icon {
+  flex: none;
+  width: clamp(14px, 1.25vw, 18px);
+  height: clamp(14px, 1.25vw, 18px);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
 }
 .bottom-layer .btn-primary {
   border-color: var(--accent);
@@ -1087,70 +1291,43 @@ useLocalControl({
   background: var(--accent-strong);
 }
 .bottom-layer .btn-primary:active:not(:disabled) { background: var(--accent-pressed); }
+.bottom-layer .btn { border-radius: 6px; }
 .bottom-layer .btn-secondary {
-  border-color: var(--line-strong);
-  background: #fff;
-  color: var(--ink);
+  border-color: rgba(0, 103, 184, .52);
+  background: rgba(235, 245, 255, .78);
+  color: var(--accent);
 }
 .bottom-layer .btn-secondary:hover:not(:disabled) {
-  border-color: #8fb1d0;
-  background: #f1f7fc;
+  border-color: var(--accent);
+  background: var(--accent-soft);
   color: var(--accent-strong);
 }
-.bottom-layer .btn:disabled {
-  cursor: not-allowed;
-  opacity: .44;
-}
-.compact-btn {
-  min-height: 30px;
-  padding: 0 12px;
-  font-size: 11.5px;
-}
-.action-dock {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  justify-self: end;
-  gap: 8px;
-}
-.resume-row {
-  gap: 10px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--line);
-}
-.resume-copy { min-width: 0; }
-.resume-copy .panel-label {
-  display: block;
-  margin-bottom: 1px;
-  color: var(--ink-soft);
-  font-size: 10.5px;
-  font-weight: 600;
-}
-.resume-copy span:not(.panel-label) {
-  display: block;
-  max-width: 220px;
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 10.5px;
-  line-height: 1.4;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.resume-row .compact-btn { align-self: center; }
-.measure-actions {
-  justify-content: flex-end;
-  gap: 8px;
-}
+
 .error-banner {
+  position: absolute;
+  bottom: calc(100% + 64px);
+  left: 50%;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 12px;
-  margin-bottom: 8px;
-  padding: 9px 12px;
-  border-color: #ecc7c3;
-  border-left: 3px solid #c0392b;
-  background: rgba(253, 246, 245, .96);
+  width: min(680px, 100%);
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid #ecc7c3;
+  border-left: 3px solid #b83b32;
+  border-radius: 0;
+  background: rgba(253, 246, 245, .97);
   color: var(--danger);
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: clamp(12px, 1vw, 14px);
+  line-height: 1.45;
+  transform: translateX(-50%);
+}
+.dashboard.upmix-open .error-banner {
+  bottom: calc(100% + 128px);
+  left: calc(50% - var(--drawer-width) / 2);
+  width: min(640px, calc(100% - var(--drawer-width) - 24px));
 }
 .error-banner > span {
   flex: 1 1 auto;
@@ -1159,23 +1336,31 @@ useLocalControl({
 }
 .error-banner .text-button {
   flex: none;
+  padding: 4px 7px;
   color: var(--danger);
+  font-size: clamp(12px, .95vw, 14px);
+  line-height: 1.4;
 }
-.error-banner .text-button:hover:not(:disabled) {
-  background: #f8e3e0;
-  color: var(--danger);
+.error-banner .text-button:hover:not(:disabled) { background: #f8e3e0; color: var(--danger); }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
-.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
-@media (max-width: 860px) {
-  .top-layer { margin-left: 14px; margin-right: 174px; }
-  .output-panel, .status-panel, .top-layer > .decoder-field { padding-inline: 11px; }
-  .output-panel { padding-left: 13px; }
-  .top-layer > .upmix-trigger { padding-left: 11px; }
+@media (max-width: 960px) {
+  .dashboard {
+    --dock-label-font: 13px;
+    --dock-button-font: 13px;
+  }
+  .profile-select { max-width: min(164px, 21vw); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .dashboard *, .dashboard *::before, .dashboard *::after {
-    transition: none !important;
-  }
+  .dashboard *,
+  .dashboard *::before,
+  .dashboard *::after { transition: none !important; }
 }
 </style>

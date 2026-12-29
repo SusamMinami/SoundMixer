@@ -553,6 +553,10 @@ export interface SaveProfileRequest {
   upmix_config: UpmixConfig | null
   user_eq: GraphicEqBand[]
   mark_active: boolean
+  profile_id?: string | null
+  create_only?: boolean
+  correction?: CalibrationResult | null
+  channel_names?: string[] | null
 }
 
 export interface UpmixPreview {

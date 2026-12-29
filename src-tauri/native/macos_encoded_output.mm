@@ -771,6 +771,18 @@ bool cleanup_encoded_stream(
 
 }  // namespace
 
+extern "C" bool sm_output_is_hdmi(const char *name) {
+    AudioObjectID device = kAudioObjectUnknown;
+    std::string error;
+    if (!resolve_output_device(name, device, error)) return false;
+
+    auto address = property_address(kAudioDevicePropertyTransportType);
+    UInt32 transport = 0;
+    UInt32 size = sizeof(transport);
+    return AudioObjectGetPropertyData(device, &address, 0, nullptr, &size, &transport) == noErr
+        && transport == kAudioDeviceTransportTypeHDMI;
+}
+
 extern "C" void *sm_encoded_audio_start_stream(
     const char *device_name,
     const SMEncodedFormatInfo *target_format,

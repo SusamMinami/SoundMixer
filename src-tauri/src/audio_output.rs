@@ -40,6 +40,15 @@ struct WindowsOutputEndpoint {
     speaker_mask: Option<u32>,
 }
 
+#[cfg(target_os = "macos")]
+fn macos_output_is_hdmi(name: &str) -> bool {
+    unsafe extern "C" {
+        fn sm_output_is_hdmi(name: *const std::ffi::c_char) -> bool;
+    }
+    // Core Audio resolves the name synchronously and does not retain it.
+    std::ffi::CString::new(name).is_ok_and(|name| unsafe { sm_output_is_hdmi(name.as_ptr()) })
+}
+
 pub fn list_output_devices() -> Result<Vec<AudioOutputDevice>, String> {
     let host = cpal::default_host();
     let default_name = host
@@ -65,6 +74,8 @@ pub fn list_output_devices() -> Result<Vec<AudioOutputDevice>, String> {
                 #[cfg(not(target_os = "windows"))]
                 id: name.clone(),
                 is_default: default_name.as_deref() == Some(name.as_str()),
+                #[cfg(target_os = "macos")]
+                is_hdmi: macos_output_is_hdmi(&name),
                 name,
                 sample_rate: config.sample_rate().0,
                 channels: config.channels(),
@@ -78,7 +89,7 @@ pub fn list_output_devices() -> Result<Vec<AudioOutputDevice>, String> {
                 apo_enabled: None,
                 #[cfg(target_os = "windows")]
                 is_hdmi: endpoint.map(|endpoint| endpoint.is_hdmi).unwrap_or(false),
-                #[cfg(not(target_os = "windows"))]
+                #[cfg(not(any(target_os = "windows", target_os = "macos")))]
                 is_hdmi: false,
                 #[cfg(target_os = "windows")]
                 is_usb: endpoint.map(|endpoint| endpoint.is_usb).unwrap_or(false),

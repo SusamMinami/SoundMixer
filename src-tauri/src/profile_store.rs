@@ -24,6 +24,14 @@ pub struct SaveProfileRequest {
     #[serde(default)]
     pub user_eq: Vec<GraphicEqBand>,
     pub mark_active: bool,
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub create_only: bool,
+    #[serde(default)]
+    pub correction: Option<CalibrationResult>,
+    #[serde(default)]
+    pub channel_names: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -118,12 +126,35 @@ impl ProfileStore {
         if request.output_device_id.trim().is_empty() {
             return Err("方案必须绑定输出设备".to_string());
         }
+        if request.create_only && request.profile_id.is_some() {
+            return Err("另存为新方案时不能指定原方案".to_string());
+        }
+        if let Some(profile_id) = request.profile_id.as_deref() {
+            validate_id(profile_id)?;
+        }
         std::fs::create_dir_all(&self.directory)
             .map_err(|error| format!("无法创建方案目录: {error}"))?;
         let profiles = self.read_all()?;
-        let existing = profiles
+        let same_name = profiles
             .iter()
             .find(|profile| profile.name.eq_ignore_ascii_case(&name));
+        let existing = if request.create_only {
+            if same_name.is_some() {
+                return Err(format!("已存在同名方案“{name}”，请更换名称"));
+            }
+            None
+        } else if let Some(profile_id) = request.profile_id.as_deref() {
+            let target = profiles
+                .iter()
+                .find(|profile| profile.id == profile_id)
+                .ok_or_else(|| "原方案不存在，可能已被删除".to_string())?;
+            if same_name.is_some_and(|profile| profile.id != target.id) {
+                return Err(format!("已存在同名方案“{name}”，请更换名称"));
+            }
+            Some(target)
+        } else {
+            same_name
+        };
         if existing.is_none() && profiles.len() >= MAX_PROFILES {
             return Err(format!("最多保存 {MAX_PROFILES} 个方案"));
         }
@@ -302,6 +333,10 @@ mod tests {
                 gain_db: 1.5,
             }],
             mark_active: true,
+            profile_id: None,
+            create_only: false,
+            correction: None,
+            channel_names: None,
         };
         let saved = store
             .save(
@@ -332,5 +367,233 @@ mod tests {
         store.delete(&saved.id).unwrap();
         assert!(store.list().unwrap().is_empty());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn request(name: &str) -> SaveProfileRequest {
+        SaveProfileRequest {
+            name: name.to_string(),
+            output_device_id: "{endpoint}".to_string(),
+            output_device_name: "HDMI".to_string(),
+            device_type: "5.1".to_string(),
+            upmix_config: None,
+            user_eq: vec![GraphicEqBand {
+                frequency_hz: 1_000.0,
+                gain_db: 1.5,
+            }],
+            mark_active: false,
+            profile_id: None,
+            create_only: false,
+            correction: None,
+            channel_names: None,
+        }
+    }
+
+    fn temp_store() -> (PathBuf, ProfileStore) {
+        let root = std::env::temp_dir().join(format!("profile-store-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = ProfileStore::new(&root);
+        (root, store)
+    }
+
+    #[test]
+    fn profile_id_updates_exact_profile_and_create_only_never_overwrites_ut() {
+        let (root, store) = temp_store();
+        let original = store
+            .save(
+                request("客厅"),
+                correction(ListeningMode::FixedPosition),
+                vec!["1".to_string()],
+            )
+            .unwrap();
+        let other = store
+            .save(
+                request("书房"),
+                correction(ListeningMode::FixedPosition),
+                vec!["1".to_string()],
+            )
+            .unwrap();
+
+        let mut update = request("客厅");
+        update.profile_id = Some(original.id.clone());
+        update.output_device_name = "更新后的 HDMI".to_string();
+        update.user_eq[0].gain_db = -2.5;
+        let updated = store
+            .save(
+                update,
+                correction(ListeningMode::FixedPosition),
+                vec!["1".to_string()],
+            )
+            .unwrap();
+        assert_eq!(updated.id, original.id);
+        assert_eq!(updated.created_at, original.created_at);
+        assert_eq!(updated.output_device_name, "更新后的 HDMI");
+        assert_eq!(store.load(&original.id).unwrap().user_eq[0].gain_db, -2.5);
+
+        let original_bytes = std::fs::read(store.path_for(&original.id)).unwrap();
+        let other_bytes = std::fs::read(store.path_for(&other.id)).unwrap();
+        let mut duplicate = request("客厅");
+        duplicate.create_only = true;
+        let error = store
+            .save(
+                duplicate,
+                correction(ListeningMode::FixedPosition),
+                vec!["1".to_string()],
+            )
+            .unwrap_err();
+        assert!(error.contains("同名方案"));
+
+        let mut rename = request("客厅影院");
+        rename.create_only = true;
+        let saved_as = store
+            .save(
+                rename,
+                correction(ListeningMode::FixedPosition),
+                vec!["1".to_string()],
+            )
+            .unwrap();
+        assert_ne!(saved_as.id, original.id);
+        assert_eq!(store.list().unwrap().len(), 3);
+        assert_eq!(std::fs::read(store.path_for(&original.id)).unwrap(), original_bytes);
+        assert_eq!(std::fs::read(store.path_for(&other.id)).unwrap(), other_bytes);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn update_rejects_conflicting_name_missing_target_and_invalid_modes_ut() {
+        let (root, store) = temp_store();
+        let living = store
+            .save(
+                request("LIVING"),
+                correction(ListeningMode::FixedPosition),
+                vec!["1".to_string()],
+            )
+            .unwrap();
+        let study = store
+            .save(
+                request("Study"),
+                correction(ListeningMode::FixedPosition),
+                vec!["1".to_string()],
+            )
+            .unwrap();
+        let study_bytes = std::fs::read(store.path_for(&study.id)).unwrap();
+
+        let cases = [
+            {
+                let mut value = request("study");
+                value.profile_id = Some(living.id.clone());
+                value
+            },
+            {
+                let mut value = request("New");
+                value.profile_id = Some(Uuid::new_v4().to_string());
+                value
+            },
+            {
+                let mut value = request("New 2");
+                value.profile_id = Some(living.id.clone());
+                value.create_only = true;
+                value
+            },
+            {
+                let mut value = request("New 3");
+                value.profile_id = Some("not-a-uuid".to_string());
+                value
+            },
+        ];
+        for value in cases {
+            assert!(store
+                .save(
+                    value,
+                    correction(ListeningMode::FixedPosition),
+                    vec!["1".to_string()],
+                )
+                .is_err());
+        }
+        assert_eq!(store.load(&living.id).unwrap().name, "LIVING");
+        assert_eq!(std::fs::read(store.path_for(&study.id)).unwrap(), study_bytes);
+        assert_eq!(store.list().unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn failed_atomic_write_keeps_existing_profile_intact_ut() {
+        let (root, store) = temp_store();
+        let saved = store
+            .save(
+                request("客厅"),
+                correction(ListeningMode::FixedPosition),
+                vec!["1".to_string()],
+            )
+            .unwrap();
+        let original_bytes = std::fs::read(store.path_for(&saved.id)).unwrap();
+        std::fs::create_dir(store.path_for(&saved.id).with_extension("json.tmp")).unwrap();
+
+        let mut update = request("客厅");
+        update.profile_id = Some(saved.id.clone());
+        update.user_eq[0].gain_db = 5.0;
+        let error = store
+            .save(
+                update,
+                correction(ListeningMode::FixedPosition),
+                vec!["1".to_string()],
+            )
+            .unwrap_err();
+        assert!(error.contains("无法写入临时方案文件"));
+        assert_eq!(std::fs::read(store.path_for(&saved.id)).unwrap(), original_bytes);
+        assert_eq!(store.load(&saved.id).unwrap().user_eq[0].gain_db, 1.5);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn invalid_names_are_rejected_without_writing_profiles_ut() {
+        let (root, store) = temp_store();
+        for name in ["", "   ", &"频".repeat(49), "客厅\n影院"] {
+            assert!(store
+                .save(
+                    request(name),
+                    correction(ListeningMode::FixedPosition),
+                    vec!["1".to_string()],
+                )
+                .is_err());
+        }
+        assert!(store.list().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn legacy_request_without_id_fields_deserializes_and_updates_by_name_ut() {
+        let value = serde_json::json!({
+            "name": "旧版方案",
+            "output_device_id": "{endpoint}",
+            "output_device_name": "HDMI",
+            "device_type": "5.1",
+            "upmix_config": null,
+            "user_eq": [],
+            "mark_active": false
+        });
+        let legacy: SaveProfileRequest = serde_json::from_value(value).unwrap();
+        assert!(legacy.profile_id.is_none());
+        assert!(!legacy.create_only);
+
+        let (root, store) = temp_store();
+        let first = store
+            .save(
+                legacy.clone(),
+                correction(ListeningMode::FixedPosition),
+                vec!["1".to_string()],
+            )
+            .unwrap();
+        let second = store
+            .save(
+                legacy,
+                correction(ListeningMode::FixedPosition),
+                vec!["1".to_string()],
+            )
+            .unwrap();
+        assert_eq!(second.id, first.id);
+        assert_eq!(store.list().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

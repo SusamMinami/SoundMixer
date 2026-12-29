@@ -4,6 +4,8 @@ import { createRouter, createWebHashHistory } from 'vue-router'
 import App from './App.vue'
 import { installLocalControl } from './services/localControl'
 import { installButtonFeedback } from './services/buttonFeedback'
+import { installCustomSelects } from './services/customSelect'
+import { installRangeProgress } from './services/rangeProgress'
 import { refreshPlatformCapabilities } from './stores/platform'
 import { restoreMeasurementSession } from './stores/tuning'
 import './style.css'
@@ -46,6 +48,8 @@ async function bootstrap() {
   }
   createApp(App).use(router).mount('#app')
   installButtonFeedback()
+  installCustomSelects()
+  installRangeProgress()
   if (isTauri()) await installLocalControl(router).catch(console.error)
 }
 

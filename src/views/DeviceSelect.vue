@@ -1,117 +1,250 @@
 <template>
   <WizardLayout
-    title="选择你的音响类型"
+    title="新建测量"
+    variant="device-first"
     :current-step="1"
     :total-steps="wizardTotalSteps(selectedType, config.listeningMode)"
     :can-proceed="canProceed"
     @next="next"
     @back="back"
   >
-    <div class="device-select">
-      <div class="selection-overview">
-        <div class="device-grid" aria-label="音响类型">
-          <button
-            v-for="device in availableDeviceTypes"
-            :key="device.id"
-            type="button"
-            class="device-card"
-            :class="{ active: selectedType === device.id, unavailable: !device.measurable }"
-            :title="[device.desc, device.unavailableReason].filter(Boolean).join(' · ')"
-            :disabled="runningReceiverTest || armingReceiverTest !== null"
-            @click="selectDevice(device)"
-          >
-            <div class="device-name">{{ device.name }}</div>
-            <div class="device-desc">{{ device.desc }}</div>
-            <small v-if="!device.measurable || device.id === '4.0' || device.id === '5.1'">
-              {{ device.unavailableReason }}
-            </small>
-          </button>
-        </div>
+    <template #footer-leading>
+      <div class="footer-output-state" :class="footerOutputState.tone" role="status">
+        <svg
+          v-if="footerOutputState.tone === 'ready'"
+          viewBox="0 0 20 20"
+          aria-hidden="true"
+        >
+          <circle cx="10" cy="10" r="8.5" />
+          <path d="m6.2 10.1 2.5 2.5 5.1-5.3" />
+        </svg>
+        <svg
+          v-else-if="footerOutputState.tone !== 'waiting'"
+          viewBox="0 0 20 20"
+          aria-hidden="true"
+        >
+          <circle cx="10" cy="10" r="8.5" />
+          <path d="M10 5.8v5.1M10 14.2h.01" />
+        </svg>
+        <span>{{ footerOutputState.text }}</span>
+      </div>
+    </template>
 
+    <template #scene-caption>
+      <template v-if="selectedOption">
+        {{ selectedOption.name }} · {{ listeningModeLabel }}
+      </template>
+    </template>
+
+    <div class="device-select">
+      <h1 class="device-heading">音响与听音位</h1>
+
+      <template v-if="selectedType !== 'bluetooth-phone'">
+        <section class="device-field-row">
+          <label class="field-label" for="outputDevice">输出设备</label>
+          <div class="field-body">
+            <select
+              id="outputDevice"
+              v-model="config.outputDeviceId"
+              :disabled="runningReceiverTest || armingReceiverTest !== null"
+            >
+              <option v-for="device in outputDevices" :key="device.id" :value="device.id">
+                {{ device.name }}{{ device.is_default ? '（系统默认）' : '' }}
+              </option>
+            </select>
+            <div
+              v-if="selectedOutputDevice"
+              class="output-format-status"
+              :class="{ warning: !outputLayoutReady }"
+              :title="outputLayoutMessage"
+            >
+              PCM {{ selectedOutputDevice.channels }} 声道 ·
+              {{ formatSampleRate(selectedOutputDevice.sample_rate) }}
+            </div>
+            <p v-if="deviceError" class="error" role="alert">{{ deviceError }}</p>
+          </div>
+        </section>
+      </template>
+
+      <p v-else class="error inline-error" role="alert">
+        手机直连蓝牙音响还缺少手机端扫频播放与时钟同步，当前不会进入测量。
+      </p>
+
+      <div
+        v-if="blockingOutputMessage"
+        class="blocking-notice"
+        role="alert"
+      >
+        <strong>当前输出无法完成逐声道测量</strong>
+        <span>{{ blockingOutputMessage }}</span>
       </div>
 
-      <div v-if="selectedType" class="capabilities">
-        <div class="listening-mode">
-          <div>
-            <span class="section-label">听音用途</span>
-          </div>
-          <div class="mode-options">
+      <div
+        v-if="encodedPlaybackCandidate && !outputLayoutReady"
+        class="encoded-playback-route"
+      >
+        <div>
+          <strong>此 HDMI 可继续用于源码上混测试</strong>
+          <span>
+            返回首页选择同一 HDMI，即可在低音量确认后测试 AC-3/DTS 实时上混；
+            当前限制只影响逐声道测量。
+          </span>
+        </div>
+        <button type="button" @click="returnToUpmix">返回首页测试上混</button>
+      </div>
+
+      <section class="device-field-row device-type-row">
+        <label class="field-label" for="deviceType">音响类型</label>
+        <div class="field-body">
+          <select
+            id="deviceType"
+            v-model="selectedType"
+            :disabled="runningReceiverTest || armingReceiverTest !== null"
+          >
+            <option
+              v-for="device in availableDeviceTypes"
+              :key="device.id"
+              :value="device.id"
+            >
+              {{ device.name }}{{ !device.measurable ? ' · 暂不可用' : '' }}
+            </option>
+          </select>
+        </div>
+      </section>
+
+      <p v-if="selectedType === 'bluetooth-phone'" class="error inline-error" role="alert">
+        当前音响类型暂不支持桌面扫频，请改用电脑蓝牙或有线输出。
+      </p>
+
+      <section v-if="selectedType" class="listening-section">
+        <div class="mode-row">
+          <span id="listeningModeLabel" class="field-label">听音用途</span>
+          <div class="mode-options" role="group" aria-labelledby="listeningModeLabel">
             <button
               type="button"
               :class="{ active: config.listeningMode === 'fixed-position' }"
+              :aria-pressed="config.listeningMode === 'fixed-position'"
               @click="config.listeningMode = 'fixed-position'"
             >
-              <strong>固定听音位</strong>
-              <span>沙发、桌面或影院甜点位；七点三维测量，支持相位校正。</span>
+              固定听音位
             </button>
             <button
               type="button"
               :class="{ active: config.listeningMode === 'whole-room' }"
+              :aria-pressed="config.listeningMode === 'whole-room'"
               @click="config.listeningMode = 'whole-room'"
             >
-              <strong>全屋背景音乐</strong>
-              <span>在常用区域走动；粉红噪声空间平均，仅生成 PEQ。</span>
+              全屋背景音乐
             </button>
           </div>
         </div>
+        <p class="mode-description">{{ listeningModeDescription }}</p>
+      </section>
 
-        <div class="settings-grid">
-          <div class="output-settings">
-            <div v-if="selectedType !== 'bluetooth-phone'" class="output-device">
-              <label for="outputDevice">{{ outputDeviceLabel }}</label>
-              <select id="outputDevice" v-model="config.outputDeviceId"
-                :disabled="runningReceiverTest || armingReceiverTest !== null">
-                <option v-for="device in outputDevices" :key="device.id" :value="device.id">
-                  {{ device.name }}{{ device.is_default ? '（系统默认）' : '' }} · {{ formatSampleRate(device.sample_rate) }}
-                </option>
-              </select>
-              <div
-                v-if="selectedOutputDevice"
-                class="device-status"
-                :class="{
-                  ready: platformCapabilities.supports_device_selector
-                    && selectedOutputDevice.apo_enabled === true,
-                  warning: platformCapabilities.supports_device_selector
-                    && selectedOutputDevice.apo_enabled === false,
-                }"
-              >
-                <strong>
-                  {{ outputStatusTitle }}：{{ selectedOutputDevice.channels }} 声道 · {{ formatSampleRate(selectedOutputDevice.sample_rate) }}
-                </strong>
-                <span v-if="platformCapabilities.supports_endpoint_metadata">
-                  {{ selectedOutputDevice.is_hdmi ? 'HDMI / DisplayPort 音频端点' : selectedOutputDevice.is_usb ? 'USB 音频端点' : '3.5 mm / 本地音频端点' }}
-                  <template v-if="selectedOutputDevice.speaker_positions.length">
-                    · {{ selectedOutputDevice.speaker_positions.join(' / ') }}
-                  </template>
-                </span>
-                <template v-if="platformCapabilities.supports_device_selector">
-                  <span v-if="selectedOutputDevice.apo_enabled === true">
-                    Equalizer APO 已为此设备启用
-                  </span>
-                  <span v-else-if="selectedOutputDevice.apo_enabled === false">
-                    测量可用；应用前需在 Equalizer APO Device Selector 中启用此设备
-                  </span>
-                  <span v-else>
-                    暂时无法确认此设备的 Equalizer APO 状态
-                  </span>
-                  <button
-                    v-if="selectedOutputDevice.apo_enabled === false"
-                    type="button"
-                    :disabled="openingSelector"
-                    @click="openDeviceSelector"
-                  >
-                    {{ openingSelector ? '正在打开…' : '打开 Device Selector' }}
-                  </button>
+      <section class="preference-list" aria-label="音响附加功能">
+        <div class="preference-item">
+          <label for="hasKnobs">高低音旋钮</label>
+          <input
+            id="hasKnobs"
+            v-model="config.hasKnobs"
+            class="switch-input"
+            type="checkbox"
+            role="switch"
+          />
+        </div>
+
+        <div class="preference-item">
+          <label for="hasApp">官方调音 App</label>
+          <input
+            id="hasApp"
+            v-model="config.hasOfficialApp"
+            class="switch-input"
+            type="checkbox"
+            role="switch"
+          />
+        </div>
+
+        <div v-if="config.hasOfficialApp" class="eq-bands">
+          <label for="eqBands">App EQ 段数</label>
+          <select id="eqBands" v-model.number="config.eqBands">
+            <option :value="3">3 段（高/中/低）</option>
+            <option :value="5">5 段</option>
+            <option :value="7">7 段</option>
+            <option :value="10">10 段</option>
+            <option :value="31">自定义/更多</option>
+          </select>
+        </div>
+      </section>
+
+      <section class="advanced-settings">
+        <button
+          id="advancedAudioToggle"
+          type="button"
+          class="advanced-toggle"
+          :aria-expanded="advancedOpen"
+          aria-controls="advancedAudioPanel"
+          @click="toggleAdvancedSettings"
+        >
+          <span>高级音频设置</span>
+          <svg
+            viewBox="0 0 20 20"
+            aria-hidden="true"
+            :class="{ open: advancedOpen }"
+          >
+            <path d="m5.5 7.5 4.5 4.5 4.5-4.5" />
+          </svg>
+        </button>
+
+        <div
+          v-show="advancedOpen"
+          id="advancedAudioPanel"
+          class="advanced-panel"
+          aria-labelledby="advancedAudioToggle"
+        >
+          <section v-if="selectedOutputDevice" class="advanced-group">
+            <h2>输出与兼容性</h2>
+            <div
+              class="device-status"
+              :class="{
+                ready: platformCapabilities.supports_device_selector
+                  && selectedOutputDevice.apo_enabled === true,
+                warning: platformCapabilities.supports_device_selector
+                  && selectedOutputDevice.apo_enabled === false,
+              }"
+            >
+              <strong>
+                {{ outputStatusTitle }}：{{ selectedOutputDevice.channels }} 声道 ·
+                {{ formatSampleRate(selectedOutputDevice.sample_rate) }}
+              </strong>
+              <span v-if="platformCapabilities.supports_endpoint_metadata">
+                {{ selectedOutputDevice.is_hdmi ? 'HDMI / DisplayPort 音频端点' : selectedOutputDevice.is_usb ? 'USB 音频端点' : '3.5 mm / 本地音频端点' }}
+                <template v-if="selectedOutputDevice.speaker_positions.length">
+                  · {{ selectedOutputDevice.speaker_positions.join(' / ') }}
                 </template>
-                <span v-else>
-                  当前后端：{{ platformCapabilities.audio_backend }}；本页仅确认测量输出格式。
+              </span>
+              <template v-if="platformCapabilities.supports_device_selector">
+                <span v-if="selectedOutputDevice.apo_enabled === true">
+                  Equalizer APO 已为此设备启用
                 </span>
-              </div>
-              <p v-if="deviceError" class="error">{{ deviceError }}</p>
+                <span v-else-if="selectedOutputDevice.apo_enabled === false">
+                  测量可用；应用前需在 Equalizer APO Device Selector 中启用此设备
+                </span>
+                <span v-else>
+                  暂时无法确认此设备的 Equalizer APO 状态
+                </span>
+                <button
+                  v-if="selectedOutputDevice.apo_enabled === false"
+                  type="button"
+                  :disabled="openingSelector"
+                  @click="openDeviceSelector"
+                >
+                  {{ openingSelector ? '正在打开…' : '打开 Device Selector' }}
+                </button>
+              </template>
+              <span v-else>
+                当前后端：{{ platformCapabilities.audio_backend }}；本页仅确认测量输出格式。
+              </span>
             </div>
-            <p v-else class="error">
-              手机直连蓝牙音响还缺少手机端扫频播放与时钟同步，当前不会进入测量。
-            </p>
             <p
               v-if="isDiscreteSurround"
               class="model-note"
@@ -119,236 +252,207 @@
             >
               {{ outputLayoutMessage }}
             </p>
-            <p
-              v-if="encodedPlaybackCandidate"
-              class="hdmi-note"
-            >
+            <p v-if="encodedPlaybackCandidate" class="hdmi-note">
               日常上混走 AC-3/DTS 源码；逐声道测量要求系统提供 4/6 声道 PCM。
             </p>
-            <div
-              v-if="encodedPlaybackCandidate && !outputLayoutReady"
-              class="encoded-playback-route"
-            >
-              <div>
-                <strong>此 HDMI 可继续用于源码上混测试</strong>
-                <span>
-                  返回首页选择同一 HDMI，即可在低音量确认后测试 AC-3/DTS 实时上混；
-                  当前限制只影响逐声道测量。
-                </span>
-              </div>
-              <button type="button" @click="returnToUpmix">返回首页测试上混</button>
-            </div>
-            <section v-if="showEncodedDiagnostics" class="encoded-diagnostics">
-              <div class="encoded-heading">
-                <div>
-                  <strong>AC-3 / DTS 源码能力</strong>
-                  <span>请先停止实时上混，再进行独立编码的六声道功放测试。该测试不会经过立体声上混。</span>
-                </div>
-                <button
-                  type="button"
-                  :disabled="checkingEncodedAudio"
-                  @click="checkEncodedAudio"
-                >
-                  {{ checkingEncodedAudio ? '正在检查…' : '重新检查源码能力' }}
-                </button>
-              </div>
-
-              <p v-if="encodedDiagnosticError" class="error">
-                {{ encodedDiagnosticError }}
-              </p>
-
-              <template v-if="encodedCapabilities && encoderAvailability">
-                <p class="encoded-message">{{ encodedCapabilities.message }}</p>
-                <div class="encoded-status-grid">
-                  <div :class="{ pass: encodedCapabilities.supports_ac3_transport }">
-                    <span>{{ platformCapabilities.platform === 'windows' ? 'WASAPI IEC 61937 AC-3 独占传输' : 'Core Audio AC-3 传输' }}</span>
-                    <strong>
-                      {{ encodedCapabilities.supports_ac3_transport ? '已枚举到' : '未枚举到' }}
-                    </strong>
-                  </div>
-                  <div :class="{ pass: encodedCapabilities.supports_dts_transport }">
-                    <span>DTS Core 传输</span>
-                    <strong>
-                      {{ encodedCapabilities.supports_dts_transport ? '可尝试 · 依赖功放' : '无候选格式' }}
-                    </strong>
-                  </div>
-                  <div :class="{ pass: encoderAvailability.ffmpeg_available }">
-                    <span>本机 FFmpeg 原型</span>
-                    <strong>
-                      {{ encoderAvailability.ffmpeg_available ? '可运行' : '不可用' }}
-                    </strong>
-                  </div>
-                </div>
-
-                <div v-if="diagnosticFormats.length" class="physical-formats">
-                  <span class="diagnostic-label">相关物理格式</span>
-                  <div
-                    v-for="(format, index) in diagnosticFormats"
-                    :key="`${format.stream_id}-${format.format_id_hex}-${format.sample_rate_min}-${format.sample_rate_max}-${index}`"
-                    class="physical-format-row"
-                  >
-                    <code>{{ format.format_id.trim() || format.format_id_hex }}</code>
-                    <span>{{ formatSampleRateRange(format.sample_rate_min, format.sample_rate_max) }}</span>
-                    <span>{{ format.channels_per_frame || '动态' }} 声道</span>
-                    <span v-if="format.is_current">当前格式</span>
-                  </div>
-                </div>
-
-                <p class="encoded-message">{{ encoderAvailability.message }}</p>
-                <div class="encoder-list">
-                  <div
-                    v-for="codec in encoderAvailability.codecs"
-                    :key="codec.codec"
-                    class="encoder-row"
-                  >
-                    <div>
-                      <strong>{{ codec.codec_name }}</strong>
-                      <span>
-                        {{ codec.encoder }} · {{ codec.nominal_bitrate_kbps.toFixed(1) }} kbps
-                        <template v-if="codec.experimental"> · 实验性</template>
-                      </span>
-                    </div>
-                    <div class="encoder-actions">
-                      <button
-                        type="button"
-                        :disabled="!codec.available || runningEncodedSelfTest !== null || runningReceiverTest"
-                        @click="runCodecSelfTest(codec.codec)"
-                      >
-                        {{ runningEncodedSelfTest === codec.codec ? '自检中…' : '运行内存自检' }}
-                      </button>
-                      <button
-                        type="button"
-                        class="receiver-test-button"
-                        :disabled="!encodedSelfTests[codec.codec]
-                          || !supportsReceiverCodec(codec.codec)
-                          || armingReceiverTest !== null
-                          || runningReceiverTest"
-                        @click="prepareReceiverTest(codec.codec)"
-                      >
-                        {{ armingReceiverTest === codec.codec ? '准备中…' : '准备功放锁定测试' }}
-                      </button>
-                      <button
-                        v-if="platformCapabilities.platform === 'macos' && codec.codec === 'ac3' && selectedType === '5.1'"
-                        type="button"
-                        :disabled="!encodedSelfTests.ac3 || !encodedCapabilities.supports_ac3_transport
-                          || armingReceiverTest !== null || runningReceiverTest"
-                        @click="router.push({ path: '/connect', query: { hdmi: config.outputDeviceId } })"
-                      >
-                        5.0 手机扫频
-                      </button>
-                    </div>
-                    <span
-                      v-if="encodedSelfTests[codec.codec]"
-                      class="self-test-result"
-                    >
-                      通过 · {{ encodedSelfTests[codec.codec]!.encoded_frames }} 帧 ·
-                      {{ encodedSelfTests[codec.codec]!.average_bitrate_kbps.toFixed(1) }} kbps ·
-                      IEC 61937 type 0x{{ encodedSelfTests[codec.codec]!.iec61937_data_type.toString(16) }}
-                    </span>
-                    <span
-                      v-else-if="encodedSelfTestErrors[codec.codec]"
-                      class="self-test-error"
-                    >
-                      {{ encodedSelfTestErrors[codec.codec] }}
-                    </span>
-                  </div>
-                </div>
-                <div v-if="armedReceiverTest" class="receiver-safety-panel">
-                  <strong>{{ armedReceiverTest.codec_name }} 逐声道码流测试已准备</strong>
-                  <p>{{ armedReceiverTest.warning }}</p>
-                  <label>
-                    <input v-model="receiverSafetyConfirmed" type="checkbox" />
-                    我已把功放音量调至最低，并准备按顺序听辨各声道
-                  </label>
-                  <button
-                    type="button"
-                    :disabled="!receiverSafetyConfirmed || runningReceiverTest"
-                    @click="playReceiverTest"
-                  >
-                    {{ runningReceiverTest ? '正在独占 HDMI…' : `发送约 ${armedReceiverTest.duration_ms / 1000} 秒测试信号` }}
-                  </button>
-                </div>
-                <div v-if="receiverTestReport && !receiverObservation" class="receiver-result-panel">
-                  <strong>
-                    {{ receiverTestReport.codec_name }} 已发送，{{ platformCapabilities.platform === 'windows' ? 'HDMI 独占模式已释放' : 'PCM 格式与 hog mode 已恢复' }}
-                  </strong>
-                  <span>
-                    {{ receiverTestReport.burst_count }} 个数据包 ·
-                    {{ receiverTestReport.callbacks }} 次回调 ·
-                    {{ receiverTestReport.actual_duration_ms }} ms
-                  </span>
-                  <p>是否依次听到左前、右前、中置、低音炮、左环绕、右环绕？</p>
-                  <div>
-                    <button
-                      type="button"
-                      :disabled="recordingReceiverObservation"
-                      @click="saveReceiverObservation(true)"
-                    >
-                      声道顺序正确
-                    </button>
-                    <button
-                      type="button"
-                      class="receiver-failed-button"
-                      :disabled="recordingReceiverObservation"
-                      @click="saveReceiverObservation(false)"
-                    >
-                      未解码或顺序异常
-                    </button>
-                  </div>
-                </div>
-                <p
-                  v-if="receiverObservation"
-                  class="receiver-observation"
-                  :class="{ pass: receiverObservation.receiver_locked }"
-                >
-                  已记录：{{ receiverObservation.codec === 'ac3' ? 'AC-3' : receiverObservation.codec === 'eac3' ? 'Dolby Digital Plus' : 'DTS Core' }}
-                  {{ receiverObservation.receiver_locked ? '所测声道解码正确' : '未正确解码' }}
-                </p>
-                <p class="encoded-safety">
-                  源码能力不影响本页“下一步”，逐声道测量仍需 PCM。
-                  日常上混请返回首页启动；停止或连续欠载时自动恢复 PCM。
-                </p>
-              </template>
-            </section>
             <p v-if="selectedType === '2.1'" class="model-note">
               模拟 2.1 仍为两声道输出；音量测试后将增加三次低音炮整合测量，
               并给出分频、相位与音量建议。
             </p>
-          </div>
+          </section>
 
-          <div class="feature-settings">
-            <h3>音响附加功能</h3>
-            <div class="checkbox-item">
-              <input
-                id="hasKnobs"
-                v-model="config.hasKnobs"
-                type="checkbox"
-              />
-              <label for="hasKnobs">本体带高低音旋钮</label>
+          <section v-if="showEncodedDiagnostics" class="encoded-diagnostics">
+            <div class="encoded-heading">
+              <div>
+                <strong>AC-3 / DTS 源码能力</strong>
+                <span>
+                  请先停止实时上混，再进行独立编码的六声道功放测试。
+                  该测试不会经过立体声上混。
+                </span>
+              </div>
+              <button
+                type="button"
+                :disabled="checkingEncodedAudio"
+                @click="checkEncodedAudio"
+              >
+                {{ checkingEncodedAudio ? '正在检查…' : '重新检查源码能力' }}
+              </button>
             </div>
 
-            <div class="checkbox-item">
-              <input
-                id="hasApp"
-                v-model="config.hasOfficialApp"
-                type="checkbox"
-              />
-              <label for="hasApp">有官方调音 App</label>
-            </div>
+            <p v-if="encodedDiagnosticError" class="error" role="alert">
+              {{ encodedDiagnosticError }}
+            </p>
 
-            <div v-if="config.hasOfficialApp" class="eq-bands">
-              <label for="eqBands">App EQ 段数</label>
-              <select id="eqBands" v-model.number="config.eqBands">
-                <option :value="3">3 段（高/中/低）</option>
-                <option :value="5">5 段</option>
-                <option :value="7">7 段</option>
-                <option :value="10">10 段</option>
-                <option :value="31">自定义/更多</option>
-              </select>
-            </div>
-          </div>
+            <template v-if="encodedCapabilities && encoderAvailability">
+              <p class="encoded-message">{{ encodedCapabilities.message }}</p>
+              <div class="encoded-status-grid">
+                <div :class="{ pass: encodedCapabilities.supports_ac3_transport }">
+                  <span>
+                    {{ platformCapabilities.platform === 'windows'
+                      ? 'WASAPI IEC 61937 AC-3 独占传输'
+                      : 'Core Audio AC-3 传输' }}
+                  </span>
+                  <strong>
+                    {{ encodedCapabilities.supports_ac3_transport ? '已枚举到' : '未枚举到' }}
+                  </strong>
+                </div>
+                <div :class="{ pass: encodedCapabilities.supports_dts_transport }">
+                  <span>DTS Core 传输</span>
+                  <strong>
+                    {{ encodedCapabilities.supports_dts_transport ? '可尝试 · 依赖功放' : '无候选格式' }}
+                  </strong>
+                </div>
+                <div :class="{ pass: encoderAvailability.ffmpeg_available }">
+                  <span>本机 FFmpeg 原型</span>
+                  <strong>
+                    {{ encoderAvailability.ffmpeg_available ? '可运行' : '不可用' }}
+                  </strong>
+                </div>
+              </div>
+
+              <div v-if="diagnosticFormats.length" class="physical-formats">
+                <span class="diagnostic-label">相关物理格式</span>
+                <div
+                  v-for="(format, index) in diagnosticFormats"
+                  :key="`${format.stream_id}-${format.format_id_hex}-${format.sample_rate_min}-${format.sample_rate_max}-${index}`"
+                  class="physical-format-row"
+                >
+                  <code>{{ format.format_id.trim() || format.format_id_hex }}</code>
+                  <span>{{ formatSampleRateRange(format.sample_rate_min, format.sample_rate_max) }}</span>
+                  <span>{{ format.channels_per_frame || '动态' }} 声道</span>
+                  <span v-if="format.is_current">当前格式</span>
+                </div>
+              </div>
+
+              <p class="encoded-message">{{ encoderAvailability.message }}</p>
+              <div class="encoder-list">
+                <div
+                  v-for="codec in encoderAvailability.codecs"
+                  :key="codec.codec"
+                  class="encoder-row"
+                >
+                  <div>
+                    <strong>{{ codec.codec_name }}</strong>
+                    <span>
+                      {{ codec.encoder }} · {{ codec.nominal_bitrate_kbps.toFixed(1) }} kbps
+                      <template v-if="codec.experimental"> · 实验性</template>
+                    </span>
+                  </div>
+                  <div class="encoder-actions">
+                    <button
+                      type="button"
+                      :disabled="!codec.available || runningEncodedSelfTest !== null || runningReceiverTest"
+                      @click="runCodecSelfTest(codec.codec)"
+                    >
+                      {{ runningEncodedSelfTest === codec.codec ? '自检中…' : '运行内存自检' }}
+                    </button>
+                    <button
+                      type="button"
+                      class="receiver-test-button"
+                      :disabled="!encodedSelfTests[codec.codec]
+                        || !supportsReceiverCodec(codec.codec)
+                        || armingReceiverTest !== null
+                        || runningReceiverTest"
+                      @click="prepareReceiverTest(codec.codec)"
+                    >
+                      {{ armingReceiverTest === codec.codec ? '准备中…' : '准备功放锁定测试' }}
+                    </button>
+                    <button
+                      v-if="platformCapabilities.platform === 'macos' && codec.codec === 'ac3' && selectedType === '5.1'"
+                      type="button"
+                      :disabled="!encodedSelfTests.ac3 || !encodedCapabilities.supports_ac3_transport
+                        || armingReceiverTest !== null || runningReceiverTest"
+                      @click="router.push({ path: '/connect', query: { hdmi: config.outputDeviceId } })"
+                    >
+                      5.0 手机扫频
+                    </button>
+                  </div>
+                  <span
+                    v-if="encodedSelfTests[codec.codec]"
+                    class="self-test-result"
+                  >
+                    通过 · {{ encodedSelfTests[codec.codec]!.encoded_frames }} 帧 ·
+                    {{ encodedSelfTests[codec.codec]!.average_bitrate_kbps.toFixed(1) }} kbps ·
+                    IEC 61937 type 0x{{ encodedSelfTests[codec.codec]!.iec61937_data_type.toString(16) }}
+                  </span>
+                  <span
+                    v-else-if="encodedSelfTestErrors[codec.codec]"
+                    class="self-test-error"
+                  >
+                    {{ encodedSelfTestErrors[codec.codec] }}
+                  </span>
+                </div>
+              </div>
+              <div v-if="armedReceiverTest" class="receiver-safety-panel" role="alert">
+                <strong>{{ armedReceiverTest.codec_name }} 逐声道码流测试已准备</strong>
+                <p>{{ armedReceiverTest.warning }}</p>
+                <label>
+                  <input v-model="receiverSafetyConfirmed" type="checkbox" />
+                  我已把功放音量调至最低，并准备按顺序听辨各声道
+                </label>
+                <button
+                  type="button"
+                  :disabled="!receiverSafetyConfirmed || runningReceiverTest"
+                  @click="playReceiverTest"
+                >
+                  {{ runningReceiverTest ? '正在独占 HDMI…' : `发送约 ${armedReceiverTest.duration_ms / 1000} 秒测试信号` }}
+                </button>
+              </div>
+              <div
+                v-if="receiverTestReport && !receiverObservation"
+                class="receiver-result-panel"
+                role="status"
+              >
+                <strong>
+                  {{ receiverTestReport.codec_name }} 已发送，
+                  {{ platformCapabilities.platform === 'windows'
+                    ? 'HDMI 独占模式已释放'
+                    : 'PCM 格式与 hog mode 已恢复' }}
+                </strong>
+                <span>
+                  {{ receiverTestReport.burst_count }} 个数据包 ·
+                  {{ receiverTestReport.callbacks }} 次回调 ·
+                  {{ receiverTestReport.actual_duration_ms }} ms
+                </span>
+                <p>是否依次听到左前、右前、中置、低音炮、左环绕、右环绕？</p>
+                <div>
+                  <button
+                    type="button"
+                    :disabled="recordingReceiverObservation"
+                    @click="saveReceiverObservation(true)"
+                  >
+                    声道顺序正确
+                  </button>
+                  <button
+                    type="button"
+                    class="receiver-failed-button"
+                    :disabled="recordingReceiverObservation"
+                    @click="saveReceiverObservation(false)"
+                  >
+                    未解码或顺序异常
+                  </button>
+                </div>
+              </div>
+              <p
+                v-if="receiverObservation"
+                class="receiver-observation"
+                :class="{ pass: receiverObservation.receiver_locked }"
+              >
+                已记录：{{ receiverObservation.codec === 'ac3'
+                  ? 'AC-3'
+                  : receiverObservation.codec === 'eac3'
+                    ? 'Dolby Digital Plus'
+                    : 'DTS Core' }}
+                {{ receiverObservation.receiver_locked ? '所测声道解码正确' : '未正确解码' }}
+              </p>
+              <p class="encoded-safety">
+                源码能力不影响本页“下一步”，逐声道测量仍需 PCM。
+                日常上混请返回首页启动；停止或连续欠载时自动恢复 PCM。
+              </p>
+            </template>
+          </section>
         </div>
-      </div>
+      </section>
     </div>
   </WizardLayout>
 </template>
@@ -460,12 +564,21 @@ const runningReceiverTest = ref(false)
 const receiverTestReport = ref<EncodedReceiverTestReport | null>(null)
 const receiverObservation = ref<EncodedReceiverObservation | null>(null)
 const recordingReceiverObservation = ref(false)
+const advancedOpen = ref(false)
 const selectedOutputDevice = computed(
   () => outputDevices.value.find((device) => device.id === config.outputDeviceId) ?? null,
 )
 const selectedOption = computed(
   () => deviceTypes.find((device) => device.id === selectedType.value) ?? null,
 )
+const listeningModeLabel = computed(
+  () => config.listeningMode === 'whole-room' ? '全屋背景音乐' : '固定听音位',
+)
+const listeningModeDescription = computed(() => (
+  config.listeningMode === 'whole-room'
+    ? '在常用区域走动；粉红噪声空间平均，仅生成 PEQ。'
+    : '围绕主听音位测量 7 个位置，支持相位校正。'
+))
 // 3.5 mm / analog stereo outputs only support 2.0 and 2.1 speaker layouts;
 // multichannel layouts require an HDMI or USB output.
 const expandedLayoutsAllowed = computed(() => {
@@ -514,11 +627,6 @@ const outputLayoutReady = computed(
   () => !isDiscreteSurround.value
     || (selectedOutputDevice.value?.channels ?? 0) === requiredOutputChannels.value,
 )
-const outputDeviceLabel = computed(() => (
-  platformCapabilities.platform === 'windows'
-    ? '扫频输出设备'
-    : 'Core Audio 测量输出设备'
-))
 const outputStatusTitle = computed(() => (
   platformCapabilities.platform === 'windows'
     ? 'Windows 当前混音'
@@ -560,10 +668,39 @@ const canProceed = computed(
     && !!config.outputDeviceId
     && outputLayoutReady.value,
 )
-
-function selectDevice(device: DeviceOption) {
-  selectedType.value = device.id
-}
+const blockingOutputMessage = computed(() => (
+  selectedOutputDevice.value && isDiscreteSurround.value && !outputLayoutReady.value
+    ? outputLayoutMessage.value
+    : ''
+))
+const footerOutputState = computed<{
+  tone: 'waiting' | 'ready' | 'warning' | 'error'
+  text: string
+}>(() => {
+  if (selectedType.value === 'bluetooth-phone') {
+    return { tone: 'warning', text: '当前音响类型暂不支持桌面测量' }
+  }
+  if (deviceError.value) {
+    return { tone: 'error', text: '输出设备不可用' }
+  }
+  const device = selectedOutputDevice.value
+  if (!device) {
+    return { tone: 'waiting', text: '正在检测输出设备' }
+  }
+  if (isDiscreteSurround.value && !outputLayoutReady.value) {
+    return { tone: 'warning', text: `仅检测到 ${device.channels} 声道输出` }
+  }
+  return { tone: 'ready', text: `已检测到 ${device.channels} 声道输出` }
+})
+const advancedActive = computed(() => (
+  armingReceiverTest.value !== null
+  || armedReceiverTest.value !== null
+  || runningReceiverTest.value
+  || runningEncodedSelfTest.value !== null
+  || receiverSafetyConfirmed.value
+  || recordingReceiverObservation.value
+  || (receiverTestReport.value !== null && receiverObservation.value === null)
+))
 
 function formatSampleRate(sampleRate: number) {
   return sampleRate % 1000 === 0
@@ -585,6 +722,11 @@ function resetEncodedDiagnostics() {
   encodedSelfTestErrors.value = {}
   armedReceiverTest.value = null
   receiverSafetyConfirmed.value = false
+}
+
+function toggleAdvancedSettings() {
+  if (advancedOpen.value && advancedActive.value) return
+  advancedOpen.value = !advancedOpen.value
 }
 
 function returnToUpmix() {
@@ -715,6 +857,9 @@ onMounted(async () => {
 watch([() => config.outputDeviceId, selectedType, () => outputDevices.value.length], () => {
   resetEncodedDiagnostics()
   if (showEncodedDiagnostics.value) void checkEncodedAudio()
+})
+watch(advancedActive, (active) => {
+  if (active) advancedOpen.value = true
 })
 
 const next = () => {
@@ -1391,5 +1536,521 @@ useSpeakerScene(() => ({
     border-top: 0;
     border-left: 1px solid #dce5ee;
   }
+}
+
+/* First-step desktop form: keep the existing data flow in a compact two-column workspace. */
+.device-select {
+  width: 100%;
+  max-width: 100%;
+}
+
+.device-heading {
+  margin: 0 0 26px;
+  color: var(--metro-text, #102a43);
+  font-size: 22px;
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: 0;
+}
+
+.field-label {
+  color: var(--metro-text, #102a43);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 32px;
+  white-space: nowrap;
+}
+
+.device-field-row {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: start;
+  min-width: 0;
+  padding: 0 0 10px;
+  border-bottom: 1px solid #e1e8f0;
+}
+
+.device-type-row {
+  padding-top: 20px;
+  padding-bottom: 18px;
+}
+
+.field-body {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+
+.is-device-first-step .device-select select {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  height: 32px;
+  padding: 4px 16px 4px 9px;
+  border: 1px solid #c9d6e4;
+  border-radius: 6px;
+  background-color: var(--metro-surface, #fff);
+  color: var(--metro-text, #102a43);
+  font-size: 13px;
+  line-height: 1.2;
+}
+
+.is-device-first-step .device-select select:hover:not(:disabled) {
+  border-color: #9fb4ca;
+}
+
+.is-device-first-step .device-select select:disabled {
+  cursor: not-allowed;
+  opacity: 0.62;
+}
+
+.output-format-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-left: 2px;
+  color: #4f667d;
+  font-size: 11.5px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.output-format-status::before {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: #13945a;
+  content: "";
+}
+
+.output-format-status.warning {
+  color: #80550a;
+}
+
+.output-format-status.warning::before {
+  background: #c88a12;
+}
+
+.device-select .error {
+  margin: 0;
+  color: #b42318;
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.device-select .inline-error {
+  margin: 10px 0 0;
+  padding: 8px 9px;
+  border-left: 3px solid #b42318;
+  background: #fff3f1;
+}
+
+.blocking-notice {
+  display: grid;
+  gap: 3px;
+  margin-top: 10px;
+  padding: 9px 10px;
+  border: 1px solid #edc7c2;
+  border-left: 3px solid #b42318;
+  background: #fff5f3;
+  color: #81271e;
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.blocking-notice strong {
+  color: #8f2118;
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+.blocking-notice + .device-type-row,
+.encoded-playback-route + .device-type-row {
+  margin-top: 12px;
+}
+
+.encoded-playback-route {
+  gap: 7px;
+  margin-top: 10px;
+  padding: 8px 9px;
+  border-color: #9bbbd9;
+  border-left-width: 3px;
+  background: #eef6fd;
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.encoded-playback-route div {
+  gap: 2px;
+}
+
+.encoded-playback-route strong {
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.encoded-playback-route span {
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.encoded-playback-route button {
+  padding: 4px 7px;
+  font-size: 10px;
+}
+
+.listening-section {
+  padding: 19px 0 17px;
+  border-bottom: 1px solid #e1e8f0;
+}
+
+.mode-row {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr);
+  column-gap: 0;
+  align-items: center;
+  min-width: 0;
+}
+
+.device-select .mode-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  min-width: 0;
+  border-color: #bfcfdf;
+  border-radius: 6px;
+  background: #bfcfdf;
+}
+
+.device-select .mode-options button {
+  min-width: 0;
+  min-height: 30px;
+  height: 30px;
+  padding: 4px 5px;
+  border: 0;
+  border-radius: 0;
+  background: #fff;
+  color: #263f57;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.device-select .mode-options button + button {
+  border-left: 1px solid #cbd8e6;
+}
+
+.device-select .mode-options button:hover:not(.active) {
+  background: #f1f6fb;
+}
+
+.device-select .mode-options button.active,
+.device-select .mode-options button.active:hover {
+  background: var(--metro-accent, #0a64c8);
+  box-shadow: none;
+  color: #fff;
+}
+
+.mode-description {
+  margin: 8px 0 0;
+  color: #566d83;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.preference-list {
+  border-bottom: 1px solid #e1e8f0;
+}
+
+.preference-item {
+  display: flex;
+  min-height: 52px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid #e5ebf2;
+}
+
+.preference-item:has(+ .eq-bands) {
+  border-bottom: 0;
+}
+
+.preference-item label {
+  color: var(--metro-text, #102a43);
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.switch-input {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  flex: none;
+  margin: 0;
+  border: 1px solid #b9c8d8;
+  border-radius: 999px;
+  appearance: none;
+  background: #d8e1ea;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.switch-input::after {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(16, 42, 67, 0.22);
+  content: "";
+  transition: transform 150ms ease;
+}
+
+.switch-input:checked {
+  border-color: var(--metro-accent, #0a64c8);
+  background: var(--metro-accent, #0a64c8);
+}
+
+.switch-input:checked::after {
+  transform: translateX(16px);
+}
+
+.switch-input:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.device-select .eq-bands {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  margin: 0;
+  padding: 2px 0 11px;
+  border-bottom: 1px solid #e5ebf2;
+  color: var(--metro-text, #102a43);
+  font-size: 11px;
+}
+
+.is-device-first-step .device-select .eq-bands select {
+  min-height: 30px;
+  height: 30px;
+  font-size: 11px;
+}
+
+.advanced-settings {
+  min-width: 0;
+}
+
+.advanced-toggle {
+  display: flex;
+  width: 100%;
+  min-height: 52px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--metro-text, #102a43);
+  font-size: 13.5px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.advanced-toggle:hover {
+  color: var(--metro-accent, #0a64c8);
+}
+
+.advanced-toggle svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.7;
+  transition: transform 160ms ease;
+}
+
+.advanced-toggle svg.open {
+  transform: rotate(180deg);
+}
+
+.advanced-panel {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  padding: 2px 0 4px;
+  border-top: 1px solid #e1e8f0;
+}
+
+.advanced-group {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+
+.advanced-group h2 {
+  margin: 3px 0 0;
+  color: #294761;
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.advanced-panel .device-status {
+  min-width: 0;
+  gap: 4px;
+  padding: 8px 9px;
+  font-size: 10.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.advanced-panel .device-status strong {
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.advanced-panel .device-status button {
+  padding: 4px 7px;
+  font-size: 10px;
+}
+
+.advanced-panel .model-note,
+.advanced-panel .hdmi-note {
+  margin: 0;
+  padding: 7px 8px;
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+
+.advanced-panel .hdmi-note {
+  padding: 0;
+}
+
+.device-select .encoded-diagnostics {
+  min-width: 0;
+  gap: 8px;
+  padding-top: 5px;
+  border-top-color: #e1e8f0;
+}
+
+.device-select .encoded-heading {
+  gap: 7px;
+}
+
+.device-select .encoded-heading div {
+  flex-basis: 100%;
+  gap: 2px;
+}
+
+.device-select .encoded-heading strong {
+  font-size: 11.5px;
+}
+
+.device-select .encoded-heading span,
+.device-select .encoded-message {
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.device-select .encoded-heading button,
+.device-select .encoder-row button {
+  padding: 5px 7px;
+  font-size: 10px;
+}
+
+.device-select .encoded-status-grid div {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+}
+
+.device-select .encoded-status-grid span,
+.device-select .encoded-status-grid strong {
+  font-size: 10px;
+  text-align: left;
+}
+
+.device-select .physical-format-row {
+  grid-template-columns: 56px minmax(0, 1fr);
+  font-size: 9.5px;
+  overflow-wrap: anywhere;
+}
+
+.device-select .encoder-row {
+  gap: 7px;
+  padding: 8px 0;
+}
+
+.device-select .encoder-row .encoder-actions {
+  gap: 4px;
+}
+
+.device-select .receiver-safety-panel,
+.device-select .receiver-result-panel {
+  padding: 8px 9px;
+}
+
+.device-select .receiver-safety-panel p,
+.device-select .receiver-safety-panel label,
+.device-select .receiver-result-panel p,
+.device-select .encoded-safety {
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.footer-output-state {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+  color: #536a80;
+  font-size: 13px;
+  line-height: 1.3;
+}
+
+.footer-output-state svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.7;
+}
+
+.footer-output-state span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.footer-output-state.ready {
+  color: #17764b;
+}
+
+.footer-output-state.warning {
+  color: #83570a;
+}
+
+.footer-output-state.error {
+  color: #b42318;
 }
 </style>

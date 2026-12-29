@@ -1,9 +1,19 @@
 <template>
   <div
     class="workspace"
-    :class="[`scene-${sceneMode}`, { docked, overlay, inspecting }]"
+    :class="[
+      `scene-${sceneMode}`,
+      {
+        docked,
+        overlay,
+        inspecting,
+        'is-device-setup': isDeviceSetupPage,
+        'is-channel-verification': isChannelVerificationPage,
+      },
+    ]"
   >
     <SpeakerLayout3D
+      v-if="!isCompletePage"
       class="scene"
       embedded
       v-bind="speakerScene"
@@ -27,12 +37,12 @@
         </div>
       </Transition>
     </router-view>
-    <button v-if="canCompare" class="scan-toggle" type="button" :aria-pressed="showTargets"
+    <button v-if="canCompare && !isCompletePage && !isChannelVerificationPage" class="scan-toggle" type="button" :aria-pressed="showTargets"
       @click="showTargets = !showTargets">
       {{ showTargets ? '隐藏建议摆位' : '叠加建议摆位' }}
     </button>
     <button
-      v-if="overlay"
+      v-if="overlay && !isCompletePage"
       class="inspect-toggle"
       type="button"
       :aria-pressed="inspecting"
@@ -41,44 +51,99 @@
       {{ inspecting ? '返回' + (route.path === '/curve' ? '目标曲线' : '方案详情') : placementHints.length ? '查看摆位建议' : '查看音响布局' }}
     </button>
   </div>
-  <button
-    type="button"
-    class="version-chip"
-    :class="{ available: updateAvailable, failed: updateFailed }"
-    :disabled="updateBusy"
-    :title="updateHint"
-    :aria-label="updateFailed ? updateHint : undefined"
-    @click="handleVersionClick"
+  <div
+    v-if="!isCompletePage && !isDeviceSetupPage && !isChannelVerificationPage"
+    class="global-tools"
+    :class="{ 'home-tools': isHomePage }"
   >
-    <svg
-      v-if="updateFailed"
-      class="version-icon"
-      viewBox="0 0 24 24"
-      aria-hidden="true"
-      focusable="false"
+    <button
+      v-if="isHomePage"
+      type="button"
+      class="account-entry"
+      :class="{ pro: isPro }"
+      title="账户与授权"
+      :aria-label="`账户：${accountEntryLabel}`"
+      @click="openAccount"
     >
-      <path
-        d="M12 3a1 1 0 0 1 .87.5l8.5 14.5A1 1 0 0 1 20.5 19.5h-17A1 1 0 0 1 2.63 18L11.13 3.5A1 1 0 0 1 12 3Z"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.6"
-        stroke-linejoin="round"
-      />
-      <path d="M12 9v4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-      <circle cx="12" cy="16.2" r="1" fill="currentColor" />
-    </svg>
-    <template v-else>
-      <span class="version-tag">v{{ appUpdate.currentVersion || '—' }}</span>
-      <span class="version-state">{{ versionLabel }}</span>
-      <span v-if="updateAvailable" class="version-cta">更新</span>
-    </template>
-  </button>
-  <UpdateNotice />
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <circle cx="12" cy="8" r="3.7" />
+        <path d="M4.8 20c.7-3.5 3.6-5.4 7.2-5.4s6.5 1.9 7.2 5.4" />
+      </svg>
+      <span>{{ accountEntryLabel }}</span>
+    </button>
+    <button
+      type="button"
+      class="version-chip"
+      :class="{ available: updateAvailable, failed: updateFailed }"
+      :disabled="updateBusy"
+      :title="updateHint"
+      :aria-label="updateFailed ? updateHint : undefined"
+      @click="handleVersionClick"
+    >
+      <template v-if="isHomePage">
+        <svg
+          v-if="updateFailed"
+          class="version-icon"
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <path
+            d="M12 3a1 1 0 0 1 .87.5l8.5 14.5A1 1 0 0 1 20.5 19.5h-17A1 1 0 0 1 2.63 18L11.13 3.5A1 1 0 0 1 12 3Z"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linejoin="round"
+          />
+          <path d="M12 9v4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+          <circle cx="12" cy="16.2" r="1" fill="currentColor" />
+        </svg>
+        <svg
+          v-else
+          class="version-icon"
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <path d="M19.5 9.5A8.2 8.2 0 1 0 20 14" />
+          <path d="M19.8 4.5v5.2h-5.2" />
+        </svg>
+        <span class="version-tag">v{{ appUpdate.currentVersion || '—' }}</span>
+        <span v-if="updateAvailable" class="home-update-dot" aria-hidden="true"></span>
+        <span class="sr-only">{{ versionLabel }}</span>
+      </template>
+      <template v-else>
+        <svg
+          v-if="updateFailed"
+          class="version-icon"
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <path
+            d="M12 3a1 1 0 0 1 .87.5l8.5 14.5A1 1 0 0 1 20.5 19.5h-17A1 1 0 0 1 2.63 18L11.13 3.5A1 1 0 0 1 12 3Z"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linejoin="round"
+          />
+          <path d="M12 9v4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+          <circle cx="12" cy="16.2" r="1" fill="currentColor" />
+        </svg>
+        <template v-else>
+          <span class="version-tag">v{{ appUpdate.currentVersion || '—' }}</span>
+          <span class="version-state">{{ versionLabel }}</span>
+          <span v-if="updateAvailable" class="version-cta">更新</span>
+        </template>
+      </template>
+    </button>
+  </div>
+  <UpdateNotice v-if="!isCompletePage && !isDeviceSetupPage && !isChannelVerificationPage" />
 </template>
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import UpdateNotice from './components/UpdateNotice.vue'
 import {
   appUpdate,
@@ -91,6 +156,7 @@ import { getRoomScan } from './stores/roomScan'
 import { config } from './stores/tuning'
 import { suggestTargets } from './models/roomTargets'
 import { speakerScene, workspaceOutput } from './stores/speakerScene'
+import { isPro } from './stores/account'
 
 const SpeakerLayout3D = defineAsyncComponent(() => import('./components/SpeakerLayout3D.vue'))
 const DOCKED_ROUTES = new Set([
@@ -105,7 +171,7 @@ const DOCKED_ROUTES = new Set([
   '/subwoofer',
   '/measure',
 ])
-const OVERLAY_ROUTES = new Set(['/curve', '/complete'])
+const OVERLAY_ROUTES = new Set(['/curve'])
 const ROUTE_DEPTH: Record<string, number> = {
   '/': 0,
   '/device': 1,
@@ -120,16 +186,31 @@ const ROUTE_DEPTH: Record<string, number> = {
   '/measure': 9,
   '/curve': 10,
   '/complete': 11,
+  '/account': 1,
 }
 
 const route = useRoute()
+const router = useRouter()
+if (!router.hasRoute('account')) {
+  router.addRoute({
+    path: '/account',
+    name: 'account',
+    component: () => import('./views/Account.vue'),
+  })
+}
 const inWorkspace = computed(() => true)
+const isCompletePage = computed(() => route.path === '/complete')
+const isHomePage = computed(() => route.path === '/')
+const isAccountPage = computed(() => route.path === '/account')
+const isDeviceSetupPage = computed(() => route.path === '/device')
+const isChannelVerificationPage = computed(() => route.path === '/channels')
 const docked = computed(() => inWorkspace.value && DOCKED_ROUTES.has(route.path))
 const overlay = computed(() => inWorkspace.value && OVERLAY_ROUTES.has(route.path))
 const sceneMode = computed(() => {
   if (!inWorkspace.value) return 'hidden'
   if (route.path === '/curve') return 'chart'
   if (route.path === '/complete') return 'results'
+  if (isAccountPage.value) return 'hidden'
   if (docked.value) return 'wizard'
   return 'home'
 })
@@ -140,6 +221,7 @@ const sceneLayout = computed(() => route.path === '/connect' && route.query.hdmi
 const auditionOutputDeviceId = computed(() => {
   // Home and setup have a display-selected endpoint independent of an old
   // measurement. Never implicitly audition the stale session or OS default.
+  if (isAccountPage.value) return null
   if (route.path === '/' || route.path === '/device') {
     return speakerScene.value.auditionOutputDeviceId || null
   }
@@ -148,7 +230,12 @@ const auditionOutputDeviceId = computed(() => {
   return config.outputDeviceId || null
 })
 const scan = computed(() => {
-  if (!inWorkspace.value || route.path === '/device') return null
+  if (
+    !inWorkspace.value
+    || route.path === '/device'
+    || isAccountPage.value
+    || isChannelVerificationPage.value
+  ) return null
   const id = route.path === '/' ? workspaceOutput.value :
     typeof route.query.hdmi === 'string' ? route.query.hdmi : config.outputDeviceId
   return id ? getRoomScan(id, sceneLayout.value) : null
@@ -157,6 +244,7 @@ const acousticHints = computed(() => route.path === '/measure' || inspecting.val
   ? placementHints.value : speakerScene.value.placementHints ?? [])
 const advice = computed(() => scan.value ? suggestTargets(scan.value, acousticHints.value) : {targets: [], hints: [], checked: acousticHints.value})
 const canCompare = computed(() => !!advice.value.targets.length && (!overlay.value || inspecting.value)
+  && !isCompletePage.value && !isAccountPage.value && !isChannelVerificationPage.value
   && !speakerScene.value.activeChannels?.length && !speakerScene.value.measurementMarkers?.length)
 const sceneHints = computed(() => canCompare.value && showTargets.value
   ? [...advice.value.checked, ...advice.value.hints] : advice.value.checked)
@@ -202,6 +290,7 @@ const updateHint = computed(() => {
   if (updateAvailable.value) return '查看更新内容后决定是否安装'
   return appUpdate.error || '检查是否有新版本'
 })
+const accountEntryLabel = computed(() => isPro.value ? '专业版' : '账户')
 
 async function handleVersionClick() {
   if (appUpdate.status === 'available') {
@@ -212,12 +301,17 @@ async function handleVersionClick() {
   await checkForUpdates(true)
 }
 
+function openAccount() {
+  void router.push('/account')
+}
+
 onMounted(() => {
   void initializeUpdater()
 })
 
 function routeFrameClass(path: string) {
   if (!inWorkspace.value) return 'is-page'
+  if (path === '/complete') return 'is-complete'
   if (DOCKED_ROUTES.has(path)) return 'is-docked'
   if (OVERLAY_ROUTES.has(path)) return 'is-overlay'
   if (path === '/') return 'is-home'
@@ -229,7 +323,11 @@ function routeFrameClass(path: string) {
 <style scoped>
 .workspace {
   --callout-bottom: 96px;
-  --drawer-width: clamp(338px, 40vw, 436px);
+  --drawer-width: clamp(312px, 38.5vw, 720px);
+  /* 右侧工具实际占 236px + 30px 外边距，再留 28px 安全间隔。 */
+  --home-tools-space: 294px;
+  --home-motion-duration: 360ms;
+  --home-motion-ease: cubic-bezier(.22, .61, .36, 1);
   --rail: clamp(304px, 37vw, 380px);
   position: relative;
   min-width: 800px;
@@ -239,6 +337,9 @@ function routeFrameClass(path: string) {
   background: var(--metro-canvas, #f3f6fa);
   color: var(--metro-text, #102a43);
   isolation: isolate;
+}
+.workspace.scene-home {
+  background: radial-gradient(ellipse 72% 58% at 50% 43%, #fbfdff 0%, #f2f6fe 48%, #eaf1fc 100%);
 }
 .workspace > .scene.embedded {
   position: absolute;
@@ -255,18 +356,13 @@ function routeFrameClass(path: string) {
 .workspace.scene-home:has(.placement-note) :deep(.scene-caption),
 .workspace.scene-home:has(.scan-readout) :deep(.scene-caption) { visibility: hidden; }
 .workspace.scene-home > .scene {
-  --scan-top: 108px;
+  --scan-top: 78px;
   --note-bottom: 122px;
   --callout-bottom: 124px;
 }
 .workspace.inspecting > .scene { --scan-top: 50px; }
 .workspace.scene-home:has(.upmix-trigger[aria-expanded="true"]) > .scene {
-  --scan-top: 24px;
-  --note-bottom: 24px;
-  right: calc(var(--drawer-width) + 24px);
-  top: 86px;
-  bottom: 100px;
-  --callout-bottom: 4px;
+  right: var(--drawer-width);
 }
 .workspace.scene-wizard > .scene {
   --callout-bottom: 10px;
@@ -274,6 +370,23 @@ function routeFrameClass(path: string) {
   top: 46px;
   right: 18px;
   bottom: clamp(100px, 15vh, 118px);
+}
+.workspace.scene-wizard.is-device-setup > .scene {
+  left: calc(var(--rail) + 22px);
+  top: 62px;
+  right: 16px;
+  bottom: 62px;
+}
+.workspace.scene-wizard.is-channel-verification {
+  background: radial-gradient(ellipse 78% 68% at 50% 43%, #fbfdff 0%, #eff4fd 52%, #e9effb 100%);
+}
+.workspace.scene-wizard.is-channel-verification > .scene {
+  --callout-bottom: 20px;
+  left: 0;
+  top: 54px;
+  right: 0;
+  bottom: 54px;
+  transform: none;
 }
 .workspace.scene-chart > .scene {
   --callout-bottom: 12px;
@@ -337,6 +450,9 @@ function routeFrameClass(path: string) {
 .route-frame.is-overlay > :deep(.complete-page) {
   padding: 0;
 }
+.route-frame.is-complete {
+  pointer-events: auto;
+}
 .scan-toggle {
   position: absolute; right: 22px; top: 62px; z-index: 2;
   border: 1px solid #9fbad3; color: #005b99; background: white; padding: 8px; font-size: 12px;
@@ -365,12 +481,12 @@ function routeFrameClass(path: string) {
 @media (prefers-reduced-motion: no-preference) {
   .workspace > .scene.embedded {
     transition:
-      top 420ms cubic-bezier(.2, .72, .2, 1),
-      right 420ms cubic-bezier(.2, .72, .2, 1),
-      bottom 420ms cubic-bezier(.2, .72, .2, 1),
-      left 420ms cubic-bezier(.2, .72, .2, 1),
+      top var(--home-motion-duration) var(--home-motion-ease),
+      right var(--home-motion-duration) var(--home-motion-ease),
+      bottom var(--home-motion-duration) var(--home-motion-ease),
+      left var(--home-motion-duration) var(--home-motion-ease),
       opacity 220ms ease,
-      transform 420ms cubic-bezier(.2, .72, .2, 1);
+      transform var(--home-motion-duration) var(--home-motion-ease);
   }
   .route-forward-enter-active,
   .route-back-enter-active {
@@ -476,5 +592,125 @@ function routeFrameClass(path: string) {
   background: #fff;
   color: #0a64c8;
   font-weight: 700;
+}
+.global-tools { position: static; }
+.global-tools.home-tools {
+  position: fixed;
+  top: 0;
+  right: 30px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 236px;
+  height: 54px;
+  pointer-events: none;
+}
+.home-tools .account-entry,
+.global-tools.home-tools .version-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex: none;
+  gap: clamp(5px, .48vw, 7px);
+  height: 38px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--metro-text, #102a43);
+  font-family: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
+  font-size: clamp(13px, 1.46vw, 20px);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: color .15s ease;
+}
+.home-tools .account-entry svg,
+.home-tools .version-icon {
+  flex: none;
+  width: clamp(18px, 1.6vw, 22px);
+  height: clamp(18px, 1.6vw, 22px);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.home-tools .account-entry:hover:not(:disabled),
+.global-tools.home-tools .version-chip:hover:not(:disabled) {
+  border-color: transparent;
+  background: transparent;
+  color: var(--metro-accent, #0a64c8);
+}
+.global-tools.home-tools .version-chip {
+  position: static;
+  z-index: auto;
+  top: auto;
+  right: auto;
+  max-width: none;
+  font-weight: 500;
+}
+.global-tools.home-tools .version-chip:disabled {
+  cursor: default;
+  opacity: .58;
+}
+.global-tools.home-tools .version-chip.available,
+.global-tools.home-tools .version-chip.available:hover:not(:disabled) {
+  border-color: transparent;
+  background: transparent;
+  color: var(--metro-accent, #0a64c8);
+}
+.global-tools.home-tools .version-chip.failed,
+.global-tools.home-tools .version-chip.failed:hover:not(:disabled) {
+  width: auto;
+  padding: 0;
+  justify-content: flex-start;
+  border-color: transparent;
+  background: transparent;
+  color: #b42318;
+}
+.global-tools.home-tools .version-tag,
+.global-tools.home-tools .version-chip.available .version-tag {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+}
+.global-tools.home-tools .version-icon { width: clamp(18px, 1.6vw, 22px); height: clamp(18px, 1.6vw, 22px); }
+.home-update-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@media (max-width: 960px) {
+  /* 右侧工具实际占 176px + 22px 外边距，再留 24px 安全间隔。 */
+  .workspace { --home-tools-space: 222px; }
+  .global-tools.home-tools {
+    right: 22px;
+    width: 176px;
+    gap: 4px;
+  }
+  .home-tools .account-entry,
+  .global-tools.home-tools .version-chip { padding: 0; }
+  .global-tools.home-tools .version-chip.failed,
+  .global-tools.home-tools .version-chip.failed:hover:not(:disabled) { padding: 0; }
 }
 </style>
