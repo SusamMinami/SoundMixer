@@ -1,6 +1,6 @@
 # macOS 自动更新与发布
 
-桌面端启动 3 秒后静默检查 GitHub Releases。发现更高版本时，右下角显示版本、发布说明和下载进度；用户确认后下载签名更新、安装并重启应用。账户页也可手动检查。
+桌面端启动 3 秒后仅静默检查 GitHub Releases 的版本元数据。发现更高版本时，右下角提示；点击首页“更新”或“查看更新”，或手动检查发现新版，会弹出当前版本、新版本及发布说明。只有用户点击弹窗内的“下载并更新”才下载、验证签名、安装并在完成后重启。选择“稍后”或按 Esc 不会下载。长说明保留全部文字及换行、支持滚动；不执行 HTML、Markdown 链接或脚本。
 
 更新地址固定为：
 
@@ -79,6 +79,6 @@ git push origin main v0.2.0
 
 4. GitHub Actions 构建 Universal macOS 包、Developer ID 签名、公证，并创建 draft release。
 5. 下载并验证 draft 中的应用；确认至少包含安装包、Updater 归档、`.sig` 和 `latest.json`。
-6. 在 GitHub Releases 发布 draft。`/releases/latest/download/latest.json` 随即对现有客户端生效。
+6. 确认该版本 `latest.json` 的 `notes` 是供用户确认安装前阅读的实际更新说明，通常用 2–3 条简短中文换行描述（不把签名或构建细节当作功能说明）；不得漏掉影响用户的已知行为变化。然后在 GitHub Releases 发布 draft。`/releases/latest/download/latest.json` 随即对现有客户端生效。
 
 不要在测试完成前发布 draft，也不要删除仍被客户端使用的最新 release。回滚应发布更高版本号的新版本，不能只替换旧版本资产。

@@ -84,7 +84,7 @@ import {
   appUpdate,
   checkForUpdates,
   initializeUpdater,
-  installAvailableUpdate,
+  openUpdateReview,
 } from './services/appUpdater'
 import { placementHints } from './stores/placement'
 import { getRoomScan } from './stores/roomScan'
@@ -199,13 +199,13 @@ const versionLabel = computed(() => {
 })
 const updateHint = computed(() => {
   if (updateFailed.value) return appUpdate.error || '检查更新失败'
-  if (updateAvailable.value) return '下载并安装新版本'
+  if (updateAvailable.value) return '查看更新内容后决定是否安装'
   return appUpdate.error || '检查是否有新版本'
 })
 
 async function handleVersionClick() {
   if (appUpdate.status === 'available') {
-    await installAvailableUpdate()
+    openUpdateReview()
     return
   }
   if (updateBusy.value) return

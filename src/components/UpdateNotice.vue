@@ -21,9 +21,9 @@
       v-if="appUpdate.status === 'available'"
       type="button"
       class="install"
-      @click="installAvailableUpdate"
+      @click="openUpdateReview"
     >
-      下载并更新
+      查看更新
     </button>
     <button
       v-if="appUpdate.status === 'available' || appUpdate.status === 'error'"
@@ -35,19 +35,50 @@
       稍后
     </button>
   </aside>
+  <dialog
+    ref="reviewDialog"
+    class="update-review"
+    aria-labelledby="update-review-title"
+    aria-describedby="update-review-instruction"
+    @cancel.prevent="dismissUpdate"
+  >
+    <div class="review-header">
+      <h2 id="update-review-title">新版本 {{ appUpdate.availableVersion }}</h2>
+      <p>当前版本 {{ appUpdate.currentVersion || '未知' }}</p>
+    </div>
+    <section class="review-notes" aria-labelledby="update-notes-title">
+      <h3 id="update-notes-title">更新内容</h3>
+      <p class="notes-text" tabindex="0">{{ displayUpdateNotes(appUpdate.notes) }}</p>
+    </section>
+    <p id="update-review-instruction" class="review-instruction">
+      确认后才会下载并安装，完成后应用将重新启动。
+    </p>
+    <div class="review-actions">
+      <button type="button" class="btn btn-secondary" autofocus @click="dismissUpdate">稍后</button>
+      <button
+        type="button"
+        class="btn btn-primary"
+        :disabled="appUpdate.reviewId === null || appUpdate.status !== 'available'"
+        @click="confirmUpdate(appUpdate.reviewId)"
+      >下载并更新</button>
+    </div>
+  </dialog>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import {
   appUpdate,
   dismissUpdate,
   initializeUpdater,
-  installAvailableUpdate,
+  openUpdateReview,
+  confirmUpdate,
 } from '../services/appUpdater'
+import { displayUpdateNotes } from '../services/updateController'
 
 const visible = computed(() => (
   !appUpdate.dismissed
+  && appUpdate.reviewId === null
   && ['available', 'downloading', 'installing', 'error'].includes(appUpdate.status)
 ))
 const showProgress = computed(() => (
@@ -68,7 +99,7 @@ const title = computed(() => ({
 }[appUpdate.status] ?? '应用更新'))
 const message = computed(() => {
   if (appUpdate.status === 'available') {
-    return appUpdate.notes || `当前版本 ${appUpdate.currentVersion || '未知'}`
+    return `当前版本 ${appUpdate.currentVersion || '未知'} · 查看更新说明`
   }
   if (appUpdate.status === 'downloading') {
     return appUpdate.totalBytes
@@ -84,6 +115,15 @@ const formatBytes = (bytes: number) => (
     ? `${(bytes / 1_048_576).toFixed(1)} MB`
     : `${Math.max(0, bytes / 1_024).toFixed(0)} KB`
 )
+
+const reviewDialog = ref<HTMLDialogElement | null>(null)
+// Native modal semantics trap keyboard focus and make the underlying app inert.
+// Opening or dismissing the dialog never calls the installer.
+watch([reviewDialog, () => appUpdate.reviewId], ([dialog, reviewId]) => {
+  if (!dialog) return
+  if (reviewId !== null && !dialog.open) dialog.showModal()
+  if (reviewId === null && dialog.open) dialog.close()
+}, { flush: 'post' })
 
 onMounted(() => {
   void initializeUpdater()
@@ -121,7 +161,37 @@ onMounted(() => {
 button { border: 0; cursor: pointer; }
 .install { padding: 8px 11px; border-radius: 9px; background: #2dd4ff; color: #062432; font-size: 10px; font-weight: 700; }
 .dismiss { padding: 7px; background: transparent; color: #9eb8c5; font-size: 10px; }
-button:focus-visible { outline: 2px solid #7ce8ff; outline-offset: 2px; }
+button:focus-visible { outline: 2px solid var(--metro-accent); outline-offset: 2px; }
+.update-review {
+  color: var(--metro-text);
+  background: var(--metro-surface);
+  border: 1px solid var(--metro-border-strong);
+  padding: 24px;
+  width: min(480px, calc(100vw - 40px));
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  box-shadow: 0 12px 36px rgba(16, 42, 67, .16);
+}
+.update-review::backdrop { background: rgba(16, 42, 67, .36); }
+.review-header h2 { margin: 0; font-size: 20px; line-height: 1.35; font-weight: 650; }
+.review-header p { margin: 4px 0 0; font-size: 12px; color: var(--metro-muted); }
+.review-notes { margin-top: 18px; padding: 14px; background: var(--metro-canvas); border: 1px solid var(--metro-border); }
+.review-notes h3 { margin: 0 0 8px; font-size: 13px; font-weight: 650; }
+.notes-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: min(40vh, 260px);
+  overflow-y: auto;
+  margin: 0;
+  padding: 0 2px 0 0;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.notes-text:focus-visible { outline: 2px solid var(--metro-accent); outline-offset: 3px; }
+.review-instruction { margin: 16px 0; color: var(--metro-muted); font-size: 12px; line-height: 1.5; }
+.review-actions { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+.review-actions button { min-width: 92px; }
+.review-actions button:disabled { opacity: .55; cursor: default; }
 @media (max-width: 620px) {
   .update-notice { left: 14px; right: 14px; bottom: 14px; width: auto; grid-template-columns: auto 1fr auto; }
   .install { grid-column: 2; justify-self: start; }

@@ -28,7 +28,7 @@
         <button
           type="button"
           class="btn btn-secondary"
-          :disabled="appUpdate.status === 'checking'"
+          :disabled="['checking', 'downloading', 'installing'].includes(appUpdate.status)"
           @click="checkForUpdates(true)"
         >
           {{ appUpdate.status === 'checking' ? '正在检查…' : '检查更新' }}
