@@ -1,3 +1,4 @@
+use crate::diagnostic_log::{self, Details, Operation};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample, I24};
 use std::sync::{
@@ -46,7 +47,7 @@ pub fn list_output_devices() -> Result<Vec<AudioOutputDevice>, String> {
         .and_then(|device| device.name().ok());
     #[cfg(target_os = "windows")]
     let endpoints = windows_output_endpoints();
-    let devices = host
+    let devices: Vec<AudioOutputDevice> = host
         .output_devices()
         .map_err(|error| format!("无法枚举输出设备: {error}"))?
         .filter_map(|device| {
@@ -97,6 +98,25 @@ pub fn list_output_devices() -> Result<Vec<AudioOutputDevice>, String> {
             })
         })
         .collect();
+    for device in &devices {
+        diagnostic_log::record(
+            "output_device",
+            "enumerated",
+            Details {
+                selected_device: diagnostic_log::device_alias(Some(&device.id)),
+                actual_device: diagnostic_log::device_alias(Some(&device.name)),
+                output_channels: Some(usize::from(device.channels)),
+                output_sample_rate: Some(device.sample_rate),
+                host: Some(host.id().name()),
+                is_default: Some(device.is_default),
+                is_hdmi: Some(device.is_hdmi),
+                is_usb: Some(device.is_usb),
+                apo_enabled: device.apo_enabled,
+                speaker_mask: device.speaker_mask,
+                ..Details::default()
+            },
+        );
+    }
     Ok(devices)
 }
 
@@ -257,6 +277,24 @@ fn play_signal(
     routing: OutputRouting,
     device_id: Option<&str>,
 ) -> Result<(), String> {
+    let (route, channel) = match routing {
+        OutputRouting::Channel(channel) => ("single_channel", Some(channel)),
+        OutputRouting::StereoPair => ("stereo_pair", None),
+        OutputRouting::Interleaved(_) => ("interleaved", None),
+    };
+    let mut operation = Operation::begin(
+        "pcm_test_playback",
+        Details {
+            route: Some(route),
+            channel,
+            source_channels: Some(routing.source_channels()),
+            source_sample_rate: Some(source_sample_rate),
+            sample_count: Some(samples.len()),
+            selected_device: diagnostic_log::device_alias(device_id),
+            ..Details::default()
+        },
+    );
+    operation.stage("resolve_device");
     let host = cpal::default_host();
     let device = if let Some(device_id) = device_id {
         let resolved_name = output_device_name(device_id).unwrap_or_else(|| device_id.to_string());
@@ -273,12 +311,36 @@ fn play_signal(
         host.default_output_device()
             .ok_or_else(|| "没有可用的默认音频输出设备".to_string())?
     };
+    operation.stage("read_output_format");
     let supported = device
         .default_output_config()
         .map_err(|error| format!("无法读取输出格式: {error}"))?;
     let output_sample_rate = supported.sample_rate().0;
     let stream_config = supported.config();
     let channels = stream_config.channels as usize;
+    let sample_format = match supported.sample_format() {
+        cpal::SampleFormat::I8 => "i8",
+        cpal::SampleFormat::I16 => "i16",
+        cpal::SampleFormat::I24 => "i24",
+        cpal::SampleFormat::I32 => "i32",
+        cpal::SampleFormat::I64 => "i64",
+        cpal::SampleFormat::U8 => "u8",
+        cpal::SampleFormat::U16 => "u16",
+        cpal::SampleFormat::U32 => "u32",
+        cpal::SampleFormat::U64 => "u64",
+        cpal::SampleFormat::F32 => "f32",
+        cpal::SampleFormat::F64 => "f64",
+        _ => "unsupported",
+    };
+    operation.config(Details {
+        output_channels: Some(channels),
+        output_sample_rate: Some(output_sample_rate),
+        actual_device: diagnostic_log::device_alias(device.name().ok().as_deref()),
+        sample_format: Some(sample_format),
+        host: Some(host.id().name()),
+        ..Details::default()
+    });
+    operation.stage("validate_route");
     if let OutputRouting::Channel(selected) = routing {
         if selected >= channels {
             return Err(format!(
@@ -296,6 +358,7 @@ fn play_signal(
             "距离测试需要 {source_channels} 声道输出，但设备当前为 {channels} 声道"
         ));
     }
+    operation.stage("resample");
     let resampled = if output_sample_rate == source_sample_rate {
         samples
     } else if source_channels > 1 {
@@ -313,6 +376,7 @@ fn play_signal(
     let samples = Arc::new(resampled);
     let stream_error = Arc::new(Mutex::new(None));
 
+    operation.stage("create_stream");
     let stream = match supported.sample_format() {
         cpal::SampleFormat::I8 => build_stream::<i8>(
             &device,
@@ -416,26 +480,33 @@ fn play_signal(
         format => return Err(format!("暂不支持输出采样格式: {format:?}")),
     }?;
 
+    operation.stage("start_stream");
     stream
         .play()
         .map_err(|error| format!("无法开始播放测试信号: {error}"))?;
     let started_at = Instant::now();
     let timeout = Duration::from_secs_f64(total_frames as f64 / output_sample_rate as f64 + 3.0);
+    operation.stage("playback");
+    operation.running(total_frames);
     while progress.load(Ordering::Acquire) < total_frames {
         if let Some(error) = stream_error
             .lock()
             .ok()
             .and_then(|guard| guard.as_ref().cloned())
         {
+            operation.stage("stream_callback_error");
             return Err(error);
         }
         if started_at.elapsed() > timeout {
+            operation.stage("playback_timeout");
             return Err("测试信号播放超时，请检查所选输出设备是否仍然连接".to_string());
         }
         std::thread::sleep(Duration::from_millis(10));
     }
     std::thread::sleep(Duration::from_millis(150));
     drop(stream);
+    operation.stage("playback_finished");
+    operation.finish(true);
     Ok(())
 }
 

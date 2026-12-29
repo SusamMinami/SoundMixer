@@ -264,3 +264,7 @@ $env:TUNING_EXPERT_SIGNALING_URL = 'https://mobile.samluo.top'
 - 2026-07-25 首轮新 PEQ 复测显示全频误差 `6.2 → 6.6 dB`，但后续确认当时 macOS 复测扫频来自被 Process Tap 排除的应用自身，实测变化与设计 PEQ 响应相关性为负，因此该结果无效，不能用来判断中频保护。复测专用校正信号路径和传递函数单元测试已补齐，仍需手机重新配对后完成真实房间复测。
 
 详细状态见 [AI Handoff](docs/AI_HANDOFF.md)。
+
+## 本地故障诊断日志
+
+包含日志功能的版本会保留最近 5 个 UTC 自然日的本地运行与测试日志。详见 [如何查找、分享及理解诊断日志](docs/LOCAL_DIAGNOSTIC_LOGS.md)。

@@ -4,6 +4,7 @@ mod audio_output;
 mod audition;
 mod auth;
 mod calibration;
+mod diagnostic_log;
 mod encoded_audio;
 mod hdmi_capture;
 #[cfg(target_os = "macos")]
@@ -210,14 +211,29 @@ fn get_platform_capabilities() -> PlatformCapabilities {
 
 #[tauri::command]
 fn get_output_devices() -> Result<Vec<AudioOutputDevice>, String> {
-    list_output_devices()
+    let operation = diagnostic_log::Operation::begin(
+        "get_output_devices",
+        Default::default(),
+    );
+    let result: Result<Vec<AudioOutputDevice>, String> = list_output_devices();
+    operation.finish(result.is_ok());
+    result
 }
 
 #[tauri::command]
 fn get_encoded_audio_capabilities(
     output_device_id: Option<String>,
 ) -> Result<EncodedAudioCapabilities, String> {
-    probe_encoded_audio_capabilities(output_device_id.as_deref())
+    let operation = diagnostic_log::Operation::begin(
+        "get_encoded_audio_capabilities",
+        diagnostic_log::Details {
+            selected_device: diagnostic_log::device_alias(output_device_id.as_deref()),
+            ..Default::default()
+        },
+    );
+    let result: Result<EncodedAudioCapabilities, String> = probe_encoded_audio_capabilities(output_device_id.as_deref());
+    operation.finish(result.is_ok());
+    result
 }
 
 #[tauri::command]
@@ -231,10 +247,19 @@ async fn probe_encoded_audio_encoders() -> Result<FfmpegPrototypeAvailability, S
 async fn run_encoded_audio_self_test(
     codec: EncodedAudioCodec,
 ) -> Result<EncodedAudioSelfTestResult, String> {
-    tokio::task::spawn_blocking(move || run_encoder_self_test(codec))
+    let operation = diagnostic_log::Operation::begin(
+        "run_encoded_audio_self_test",
+        diagnostic_log::Details {
+            codec: Some(codec.display_name()),
+            ..Default::default()
+        },
+    );
+    let result: Result<EncodedAudioSelfTestResult, String> = tokio::task::spawn_blocking(move || run_encoder_self_test(codec))
         .await
         .map_err(|error| format!("编码自检任务失败: {error}"))?
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string());
+    operation.finish(result.is_ok());
+    result
 }
 
 #[tauri::command]
@@ -244,9 +269,19 @@ fn arm_encoded_receiver_test(
     codec: EncodedAudioCodec,
     sweep_mode: Option<bool>,
 ) -> Result<EncodedReceiverTestArm, String> {
-    state
+    let operation = diagnostic_log::Operation::begin(
+        "arm_encoded_receiver_test",
+        diagnostic_log::Details {
+            selected_device: diagnostic_log::device_alias(Some(&output_device_id)),
+            codec: Some(codec.display_name()),
+            ..Default::default()
+        },
+    );
+    let result: Result<EncodedReceiverTestArm, String> = state
         .encoded_receiver_test
-        .arm_with_mode(output_device_id, codec, sweep_mode.unwrap_or(false))
+        .arm_with_mode(output_device_id, codec, sweep_mode.unwrap_or(false));
+    operation.finish(result.is_ok());
+    result
 }
 
 #[tauri::command]
@@ -255,17 +290,23 @@ async fn run_encoded_receiver_test(
     token: String,
     safety_confirmed: bool,
 ) -> Result<EncodedReceiverTestReport, String> {
+    let operation = diagnostic_log::Operation::begin(
+        "run_encoded_receiver_test",
+        Default::default(),
+    );
     let state = state.inner().clone();
     let guard = state.hdmi_operation.clone().try_lock_owned().map_err(|_| "HDMI 正忙")?;
     if !matches!(state.encoded_streaming.status().phase, EncodedStreamingPhase::Idle) {
         return Err("请先停止上混".into());
     }
-    tokio::task::spawn_blocking(move || {
+    let result: Result<EncodedReceiverTestReport, String> = tokio::task::spawn_blocking(move || {
         let _guard = guard;
         state.encoded_receiver_test.play(token, safety_confirmed)
     })
         .await
-        .map_err(|error| format!("功放锁定测试任务失败: {error}"))?
+        .map_err(|error| format!("功放锁定测试任务失败: {error}"))?;
+    operation.finish(result.is_ok());
+    result
 }
 
 #[tauri::command]
@@ -275,19 +316,44 @@ async fn record_encoded_receiver_observation(
     receiver_locked: bool,
     observed_format: Option<String>,
 ) -> Result<EncodedReceiverObservation, String> {
+    let operation = diagnostic_log::Operation::begin(
+        "record_encoded_receiver_observation",
+        diagnostic_log::Details {
+            enabled: Some(receiver_locked),
+            ..Default::default()
+        },
+    );
     let state = state.inner().clone();
-    tokio::task::spawn_blocking(move || {
+    let result: Result<EncodedReceiverObservation, String> = tokio::task::spawn_blocking(move || {
         state
             .encoded_receiver_test
             .record_observation(test_id, receiver_locked, observed_format)
     })
     .await
-    .map_err(|error| format!("保存功放锁定测试结果失败: {error}"))?
+    .map_err(|error| format!("保存功放锁定测试结果失败: {error}"))?;
+    operation.finish(result.is_ok());
+    result
+}
+
+fn encoded_phase_label(phase: EncodedStreamingPhase) -> &'static str {
+    match phase {
+        EncodedStreamingPhase::Idle => "idle",
+        EncodedStreamingPhase::Priming => "priming",
+        EncodedStreamingPhase::Streaming => "streaming",
+        EncodedStreamingPhase::RecoveringUnderrun => "recovering_underrun",
+        EncodedStreamingPhase::RestoringPcm => "restoring_pcm",
+        EncodedStreamingPhase::Faulted => "faulted",
+    }
 }
 
 #[tauri::command]
 fn get_encoded_streaming_status(state: State<'_, Arc<AppState>>) -> EncodedStreamingStatus {
-    state.encoded_streaming.status()
+    let status = state.encoded_streaming.status();
+    diagnostic_log::record_encoded_mode(
+        encoded_phase_label(status.phase),
+        status.codec.map(EncodedAudioCodec::display_name),
+    );
+    status
 }
 
 #[tauri::command]
@@ -298,6 +364,13 @@ async fn start_pcm_upmix(
     output_device_id: String,
     upmix_config: dsp_core::UpmixConfig,
 ) -> Result<EqBackendStatus, String> {
+    let operation = diagnostic_log::Operation::begin(
+        "start_pcm_upmix",
+        diagnostic_log::Details {
+            selected_device: diagnostic_log::device_alias(Some(&output_device_id)),
+            ..Default::default()
+        },
+    );
     state.auth.require_pro().await?;
     match state.encoded_streaming.status().phase {
         EncodedStreamingPhase::Idle => {}
@@ -353,6 +426,7 @@ async fn start_pcm_upmix(
         state.profiles.set_active(profile_id)?;
     }
     let _ = refresh_tray(&app).await;
+    operation.finish(true);
     Ok(state.eq_backend.status(Some(&output_device_id)).await)
 }
 
@@ -369,6 +443,14 @@ async fn start_encoded_streaming(
     audition_cuts: Option<audition::Cuts>,
     capture_device_id: Option<String>,
 ) -> Result<EncodedStreamingStatus, String> {
+    let operation = diagnostic_log::Operation::begin(
+        "start_encoded_streaming",
+        diagnostic_log::Details {
+            selected_device: diagnostic_log::device_alias(Some(&output_device_id)),
+            codec: Some(codec.display_name()),
+            ..Default::default()
+        },
+    );
     state.auth.require_pro().await?;
     let guard = state.hdmi_operation.clone().try_lock_owned().map_err(|_| "HDMI 正忙")?;
     if audition_cuts.is_some() && profile_id.is_some() {
@@ -422,6 +504,11 @@ async fn start_encoded_streaming(
     .await
     .map_err(|error| format!("启动实时码流任务失败: {error}"))??;
     let _ = refresh_tray(&app).await;
+    diagnostic_log::record_encoded_mode(
+        encoded_phase_label(status.phase),
+        status.codec.map(EncodedAudioCodec::display_name),
+    );
+    operation.finish(true);
     Ok(status)
 }
 
@@ -429,10 +516,22 @@ async fn start_encoded_streaming(
 async fn stop_encoded_streaming(
     state: State<'_, Arc<AppState>>,
 ) -> Result<EncodedStreamingStatus, String> {
+    let operation = diagnostic_log::Operation::begin(
+        "stop_encoded_streaming",
+        Default::default(),
+    );
     let state = state.inner().clone();
-    tokio::task::spawn_blocking(move || state.encoded_streaming.stop())
+    let result: Result<EncodedStreamingStatus, String> = tokio::task::spawn_blocking(move || state.encoded_streaming.stop())
         .await
-        .map_err(|error| format!("停止实时码流任务失败: {error}"))?
+        .map_err(|error| format!("停止实时码流任务失败: {error}"))?;
+    if let Ok(status) = &result {
+        diagnostic_log::record_encoded_mode(
+            encoded_phase_label(status.phase),
+            status.codec.map(EncodedAudioCodec::display_name),
+        );
+    }
+    operation.finish(result.is_ok());
+    result
 }
 
 #[tauri::command]
@@ -448,27 +547,78 @@ fn import_microphone_calibration(
     parse_calibration_file(file_name, contents)
 }
 
+async fn log_test_eq_snapshot(
+    operation: &diagnostic_log::Operation,
+    state: &AppState,
+    device_id: Option<&str>,
+) {
+    let status = state.eq_backend.status(device_id).await;
+    let explicit = device_id.is_some();
+    let backend = match status.backend.as_str() {
+        "equalizer-apo" => "equalizer-apo",
+        "core-audio-process-tap" => "core-audio-process-tap",
+        _ => "other",
+    };
+    let (encoded_phase, encoded_codec) = state.encoded_streaming.diagnostic_mode();
+    operation.eq_snapshot(diagnostic_log::Details {
+        encoded_phase: Some(encoded_phase_label(encoded_phase)),
+        encoded_codec: encoded_codec.map(EncodedAudioCodec::display_name),
+        selected_device: diagnostic_log::device_alias(device_id),
+        eq_backend: Some(backend),
+        eq_status_scope: Some(if explicit { "app_managed_selected" } else { "app_managed_default_unknown" }),
+        eq_installed: Some(status.installed),
+        eq_configured: explicit.then_some(status.configured),
+        eq_enabled: explicit.then_some(status.enabled),
+        upmix_enabled: explicit.then_some(status.upmix_enabled),
+        apo_enabled: status.device_apo_enabled,
+        eq_root_include_registered: Some(status.root_include_registered),
+        ..Default::default()
+    });
+}
+
 #[tauri::command]
 async fn play_level_calibration_signal(
     state: State<'_, Arc<AppState>>,
     device_id: Option<String>,
 ) -> Result<(), String> {
+    let operation = diagnostic_log::Operation::begin(
+        "play_level_calibration_signal",
+        diagnostic_log::Details {
+            selected_device: diagnostic_log::device_alias(device_id.as_deref()),
+            ..Default::default()
+        },
+    );
     state.auth.require_authenticated().await?;
-    tokio::task::spawn_blocking(move || play_calibration_noise(device_id.as_deref()))
+    log_test_eq_snapshot(&operation, &state, device_id.as_deref()).await;
+    let result: Result<(), String> = tokio::task::spawn_blocking(move || play_calibration_noise(device_id.as_deref()))
         .await
-        .map_err(|error| format!("音量校准播放任务失败: {error}"))?
+        .map_err(|error| format!("音量校准播放任务失败: {error}"))?;
+    operation.finish(result.is_ok());
+    result
 }
 
 #[tauri::command]
 async fn play_channel_verification_signal(
+    state: State<'_, Arc<AppState>>,
     channel: usize,
     device_id: Option<String>,
 ) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
+    let operation = diagnostic_log::Operation::begin(
+        "play_channel_verification_signal",
+        diagnostic_log::Details {
+            selected_device: diagnostic_log::device_alias(device_id.as_deref()),
+            channel: Some(channel),
+            ..Default::default()
+        },
+    );
+    log_test_eq_snapshot(&operation, &state, device_id.as_deref()).await;
+    let result: Result<(), String> = tokio::task::spawn_blocking(move || {
         play_channel_verification_tone(channel, device_id.as_deref())
     })
     .await
-    .map_err(|error| format!("声道核对播放任务失败: {error}"))?
+    .map_err(|error| format!("声道核对播放任务失败: {error}"))?;
+    operation.finish(result.is_ok());
+    result
 }
 
 #[tauri::command]
@@ -476,6 +626,13 @@ async fn play_subwoofer_test_signal(
     state: State<'_, Arc<AppState>>,
     device_id: Option<String>,
 ) -> Result<(), String> {
+    let operation = diagnostic_log::Operation::begin(
+        "play_subwoofer_test_signal",
+        diagnostic_log::Details {
+            selected_device: diagnostic_log::device_alias(device_id.as_deref()),
+            ..Default::default()
+        },
+    );
     state.auth.require_authenticated().await?;
     let guard = state.calibration.lock().await;
     let session = guard
@@ -484,9 +641,12 @@ async fn play_subwoofer_test_signal(
     let sweep = dsp_core::generate_log_sweep(session.sweep).map_err(|error| error.to_string())?;
     let sample_rate = session.sweep.sample_rate;
     drop(guard);
-    tokio::task::spawn_blocking(move || play_stereo_sweep(sweep, sample_rate, device_id.as_deref()))
+    log_test_eq_snapshot(&operation, &state, device_id.as_deref()).await;
+    let result: Result<(), String> = tokio::task::spawn_blocking(move || play_stereo_sweep(sweep, sample_rate, device_id.as_deref()))
         .await
-        .map_err(|error| format!("低音炮测试播放任务失败: {error}"))?
+        .map_err(|error| format!("低音炮测试播放任务失败: {error}"))?;
+    operation.finish(result.is_ok());
+    result
 }
 
 #[tauri::command]
@@ -495,6 +655,14 @@ async fn submit_auxiliary_measurement_recording(
     sample_rate: u32,
     samples: Vec<f32>,
 ) -> Result<dsp_core::MeasurementResult, String> {
+    let operation = diagnostic_log::Operation::begin(
+        "submit_auxiliary_measurement_recording",
+        diagnostic_log::Details {
+            source_sample_rate: Some(sample_rate),
+            sample_count: Some(samples.len()),
+            ..Default::default()
+        },
+    );
     state.auth.require_authenticated().await?;
     let guard = state.calibration.lock().await;
     let session = guard.as_ref().ok_or_else(|| "测量会话不存在".to_string())?;
@@ -505,7 +673,7 @@ async fn submit_auxiliary_measurement_recording(
         sample_rate,
         &samples,
     )?;
-    match session.analyze_auxiliary_recording(sample_rate, samples) {
+    let result: Result<dsp_core::MeasurementResult, String> = match session.analyze_auxiliary_recording(sample_rate, samples) {
         Ok(result) => {
             state
                 .measurement_store
@@ -522,7 +690,9 @@ async fn submit_auxiliary_measurement_recording(
             )?;
             Err(error)
         }
-    }
+    };
+    operation.finish(result.is_ok());
+    result
 }
 
 #[tauri::command]
@@ -680,6 +850,10 @@ async fn create_measurement_session(
     microphone_calibration: Option<MicrophoneCalibrationProfile>,
     context: MeasurementSessionContext,
 ) -> Result<MeasurementSessionInfo, String> {
+    let operation = diagnostic_log::Operation::begin(
+        "create_measurement_session",
+        Default::default(),
+    );
     let claims = state.auth.require_authenticated().await?;
     state.eq_backend.prepare_measurement().await?;
     let (mut session, _) = CalibrationSession::new(channel_layout, listening_mode)?;
@@ -690,6 +864,7 @@ async fn create_measurement_session(
     let info = measurement_session_info(&session, &state.measurement_store)?;
     *state.calibration.lock().await = Some(session);
     *state.correction.lock().await = None;
+    operation.finish(true);
     Ok(info)
 }
 
@@ -730,11 +905,18 @@ async fn mark_measurement_failed(
     room_scan: bool,
     error: String,
 ) -> Result<(), String> {
+    let operation = diagnostic_log::Operation::begin(
+        "mark_measurement_failed",
+        diagnostic_log::Details {
+            channel: Some(measurement_key as usize),
+            ..Default::default()
+        },
+    );
     state.auth.require_authenticated().await?;
     let mut guard = state.calibration.lock().await;
     let session = guard.as_mut().ok_or_else(|| "测量会话不存在".to_string())?;
     session.remove_measurement(measurement_key);
-    state.measurement_store.record_failure(
+    let result: Result<(), String> = state.measurement_store.record_failure(
         session,
         None,
         if room_scan {
@@ -744,11 +926,17 @@ async fn mark_measurement_failed(
         },
         Some(measurement_key),
         &error,
-    )
+    );
+    operation.finish(result.is_ok());
+    result
 }
 
 #[tauri::command]
 async fn clear_formal_measurements(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let operation = diagnostic_log::Operation::begin(
+        "clear_formal_measurements",
+        Default::default(),
+    );
     state.auth.require_authenticated().await?;
     state.eq_backend.prepare_measurement().await?;
     let mut guard = state.calibration.lock().await;
@@ -757,6 +945,7 @@ async fn clear_formal_measurements(state: State<'_, Arc<AppState>>) -> Result<()
     session.clear_measurements();
     drop(guard);
     *state.correction.lock().await = None;
+    operation.finish(true);
     Ok(())
 }
 
@@ -767,12 +956,23 @@ async fn play_room_scan_signal(
     duration_seconds: f32,
     device_id: Option<String>,
 ) -> Result<(), String> {
+    let operation = diagnostic_log::Operation::begin(
+        "play_room_scan_signal",
+        diagnostic_log::Details {
+            selected_device: diagnostic_log::device_alias(device_id.as_deref()),
+            channel: Some(channel),
+            ..Default::default()
+        },
+    );
     state.auth.require_authenticated().await?;
-    tokio::task::spawn_blocking(move || {
+    log_test_eq_snapshot(&operation, &state, device_id.as_deref()).await;
+    let result: Result<(), String> = tokio::task::spawn_blocking(move || {
         play_room_scan_noise(duration_seconds, channel, device_id.as_deref())
     })
     .await
-    .map_err(|error| format!("全屋扫描播放任务失败: {error}"))?
+    .map_err(|error| format!("全屋扫描播放任务失败: {error}"))?;
+    operation.finish(result.is_ok());
+    result
 }
 
 #[tauri::command]
@@ -782,6 +982,15 @@ async fn submit_room_scan_recording(
     sample_rate: u32,
     samples: Vec<f32>,
 ) -> Result<dsp_core::MeasurementResult, String> {
+    let operation = diagnostic_log::Operation::begin(
+        "submit_room_scan_recording",
+        diagnostic_log::Details {
+            source_sample_rate: Some(sample_rate),
+            sample_count: Some(samples.len()),
+            channel: Some(channel_index),
+            ..Default::default()
+        },
+    );
     state.auth.require_authenticated().await?;
     let mut guard = state.calibration.lock().await;
     let session = guard.as_mut().ok_or_else(|| "测量会话不存在".to_string())?;
@@ -793,7 +1002,7 @@ async fn submit_room_scan_recording(
         sample_rate,
         &samples,
     )?;
-    match session.add_room_scan_recording(channel_index, sample_rate, samples) {
+    let result: Result<dsp_core::MeasurementResult, String> = match session.add_room_scan_recording(channel_index, sample_rate, samples) {
         Ok(result) => {
             state
                 .measurement_store
@@ -811,7 +1020,9 @@ async fn submit_room_scan_recording(
             )?;
             Err(error)
         }
-    }
+    };
+    operation.finish(result.is_ok());
+    result
 }
 
 #[tauri::command]
@@ -820,6 +1031,14 @@ async fn submit_ambient_recording(
     sample_rate: u32,
     samples: Vec<f32>,
 ) -> Result<NoiseProfileSummary, String> {
+    let operation = diagnostic_log::Operation::begin(
+        "submit_ambient_recording",
+        diagnostic_log::Details {
+            source_sample_rate: Some(sample_rate),
+            sample_count: Some(samples.len()),
+            ..Default::default()
+        },
+    );
     state.auth.require_authenticated().await?;
     let mut guard = state.calibration.lock().await;
     let session = guard
@@ -832,7 +1051,7 @@ async fn submit_ambient_recording(
         sample_rate,
         &samples,
     )?;
-    match session.set_ambient_recording(sample_rate, samples) {
+    let result: Result<NoiseProfileSummary, String> = match session.set_ambient_recording(sample_rate, samples) {
         Ok(result) => {
             state
                 .measurement_store
@@ -849,13 +1068,19 @@ async fn submit_ambient_recording(
             )?;
             Err(error)
         }
-    }
+    };
+    operation.finish(result.is_ok());
+    result
 }
 
 #[tauri::command]
 async fn prepare_distance_test(
     state: State<'_, Arc<AppState>>,
 ) -> Result<DistanceTestInfo, String> {
+    let operation = diagnostic_log::Operation::begin(
+        "prepare_distance_test",
+        Default::default(),
+    );
     state.auth.require_authenticated().await?;
     let mut guard = state.calibration.lock().await;
     let session = guard
@@ -863,6 +1088,7 @@ async fn prepare_distance_test(
         .ok_or_else(|| "请先创建测量会话".to_string())?;
     let plan = session.prepare_distance_test()?;
     state.measurement_store.persist_state(session)?;
+    operation.finish(true);
     Ok(DistanceTestInfo {
         duration_seconds: plan.duration_seconds(),
         channel_count: plan.measured_channels.len(),
@@ -875,6 +1101,13 @@ async fn play_distance_test_signal(
     state: State<'_, Arc<AppState>>,
     device_id: Option<String>,
 ) -> Result<(), String> {
+    let operation = diagnostic_log::Operation::begin(
+        "play_distance_test_signal",
+        diagnostic_log::Details {
+            selected_device: diagnostic_log::device_alias(device_id.as_deref()),
+            ..Default::default()
+        },
+    );
     state.auth.require_authenticated().await?;
     let plan = state
         .calibration
@@ -883,9 +1116,12 @@ async fn play_distance_test_signal(
         .as_ref()
         .ok_or_else(|| "测量会话不存在".to_string())?
         .distance_test_plan()?;
-    tokio::task::spawn_blocking(move || play_distance_probe(&plan, device_id.as_deref()))
+    log_test_eq_snapshot(&operation, &state, device_id.as_deref()).await;
+    let result: Result<(), String> = tokio::task::spawn_blocking(move || play_distance_probe(&plan, device_id.as_deref()))
         .await
-        .map_err(|error| format!("距离测试播放任务失败: {error}"))?
+        .map_err(|error| format!("距离测试播放任务失败: {error}"))?;
+    operation.finish(result.is_ok());
+    result
 }
 
 #[tauri::command]
@@ -894,6 +1130,14 @@ async fn submit_distance_recording(
     sample_rate: u32,
     samples: Vec<f32>,
 ) -> Result<DistanceCompensationResult, String> {
+    let operation = diagnostic_log::Operation::begin(
+        "submit_distance_recording",
+        diagnostic_log::Details {
+            source_sample_rate: Some(sample_rate),
+            sample_count: Some(samples.len()),
+            ..Default::default()
+        },
+    );
     state.auth.require_authenticated().await?;
     let mut guard = state.calibration.lock().await;
     let session = guard.as_mut().ok_or_else(|| "测量会话不存在".to_string())?;
@@ -904,7 +1148,7 @@ async fn submit_distance_recording(
         sample_rate,
         &samples,
     )?;
-    match session.add_distance_recording(sample_rate, samples) {
+    let result: Result<DistanceCompensationResult, String> = match session.add_distance_recording(sample_rate, samples) {
         Ok(result) => {
             state
                 .measurement_store
@@ -921,7 +1165,9 @@ async fn submit_distance_recording(
             )?;
             Err(error)
         }
-    }
+    };
+    operation.finish(result.is_ok());
+    result
 }
 
 #[tauri::command]
@@ -930,6 +1176,14 @@ async fn play_measurement_sweep(
     channel: usize,
     device_id: Option<String>,
 ) -> Result<(), String> {
+    let operation = diagnostic_log::Operation::begin(
+        "play_measurement_sweep",
+        diagnostic_log::Details {
+            selected_device: diagnostic_log::device_alias(device_id.as_deref()),
+            channel: Some(channel),
+            ..Default::default()
+        },
+    );
     state.auth.require_authenticated().await?;
     let guard = state.calibration.lock().await;
     let session = guard
@@ -938,11 +1192,14 @@ async fn play_measurement_sweep(
     let sweep = dsp_core::generate_log_sweep(session.sweep).map_err(|error| error.to_string())?;
     let sample_rate = session.sweep.sample_rate;
     drop(guard);
-    tokio::task::spawn_blocking(move || {
+    log_test_eq_snapshot(&operation, &state, device_id.as_deref()).await;
+    let result: Result<(), String> = tokio::task::spawn_blocking(move || {
         play_mono_sweep(sweep, sample_rate, channel, device_id.as_deref())
     })
     .await
-    .map_err(|error| format!("扫频播放任务失败: {error}"))?
+    .map_err(|error| format!("扫频播放任务失败: {error}"))?;
+    operation.finish(result.is_ok());
+    result
 }
 
 fn render_verification_signal(
@@ -1110,6 +1367,14 @@ async fn play_verification_sweep(
     channel: usize,
     device_id: Option<String>,
 ) -> Result<(), String> {
+    let operation = diagnostic_log::Operation::begin(
+        "play_verification_sweep",
+        diagnostic_log::Details {
+            selected_device: diagnostic_log::device_alias(device_id.as_deref()),
+            channel: Some(channel),
+            ..Default::default()
+        },
+    );
     state.auth.require_pro().await?;
     let mut correction = state
         .correction
@@ -1126,11 +1391,14 @@ async fn play_verification_sweep(
     let sweep = dsp_core::generate_log_sweep(session.sweep).map_err(|error| error.to_string())?;
     drop(guard);
     let signal = render_verification_signal(&correction, channel, sweep, sample_rate)?;
-    tokio::task::spawn_blocking(move || {
+    log_test_eq_snapshot(&operation, &state, device_id.as_deref()).await;
+    let result: Result<(), String> = tokio::task::spawn_blocking(move || {
         play_mono_sweep(signal, sample_rate, channel, device_id.as_deref())
     })
     .await
-    .map_err(|error| format!("校正后扫频播放任务失败: {error}"))?
+    .map_err(|error| format!("校正后扫频播放任务失败: {error}"))?;
+    operation.finish(result.is_ok());
+    result
 }
 
 #[tauri::command]
@@ -1140,6 +1408,14 @@ async fn play_verification_room_scan_signal(
     duration_seconds: f32,
     device_id: Option<String>,
 ) -> Result<(), String> {
+    let operation = diagnostic_log::Operation::begin(
+        "play_verification_room_scan_signal",
+        diagnostic_log::Details {
+            selected_device: diagnostic_log::device_alias(device_id.as_deref()),
+            channel: Some(channel),
+            ..Default::default()
+        },
+    );
     state.auth.require_pro().await?;
     if !(8.0..=30.0).contains(&duration_seconds) {
         return Err("全屋扫描噪声时长必须在 8 至 30 秒之间".to_string());
@@ -1157,11 +1433,14 @@ async fn play_verification_room_scan_signal(
     let noise = dsp_core::generate_pink_noise(SAMPLE_RATE, duration_seconds)
         .map_err(|error| error.to_string())?;
     let signal = render_verification_signal(&correction, channel, noise, SAMPLE_RATE)?;
-    tokio::task::spawn_blocking(move || {
+    log_test_eq_snapshot(&operation, &state, device_id.as_deref()).await;
+    let result: Result<(), String> = tokio::task::spawn_blocking(move || {
         play_mono_sweep(signal, SAMPLE_RATE, channel, device_id.as_deref())
     })
     .await
-    .map_err(|error| format!("校正后全屋扫描播放任务失败: {error}"))?
+    .map_err(|error| format!("校正后全屋扫描播放任务失败: {error}"))?;
+    operation.finish(result.is_ok());
+    result
 }
 
 #[tauri::command]
@@ -1171,6 +1450,15 @@ async fn submit_measurement_recording(
     sample_rate: u32,
     samples: Vec<f32>,
 ) -> Result<dsp_core::MeasurementResult, String> {
+    let operation = diagnostic_log::Operation::begin(
+        "submit_measurement_recording",
+        diagnostic_log::Details {
+            source_sample_rate: Some(sample_rate),
+            sample_count: Some(samples.len()),
+            channel: Some(point as usize),
+            ..Default::default()
+        },
+    );
     state.auth.require_authenticated().await?;
     let mut guard = state.calibration.lock().await;
     let session = guard.as_mut().ok_or_else(|| "测量会话不存在".to_string())?;
@@ -1181,7 +1469,7 @@ async fn submit_measurement_recording(
         sample_rate,
         &samples,
     )?;
-    match session.add_recording(point, sample_rate, samples) {
+    let result: Result<dsp_core::MeasurementResult, String> = match session.add_recording(point, sample_rate, samples) {
         Ok(result) => {
             state
                 .measurement_store
@@ -1199,7 +1487,9 @@ async fn submit_measurement_recording(
             )?;
             Err(error)
         }
-    }
+    };
+    operation.finish(result.is_ok());
+    result
 }
 
 #[tauri::command]
@@ -1209,6 +1499,15 @@ async fn submit_verification_recording(
     sample_rate: u32,
     samples: Vec<f32>,
 ) -> Result<VerificationChannelResult, String> {
+    let operation = diagnostic_log::Operation::begin(
+        "submit_verification_recording",
+        diagnostic_log::Details {
+            source_sample_rate: Some(sample_rate),
+            sample_count: Some(samples.len()),
+            channel: Some(channel_index),
+            ..Default::default()
+        },
+    );
     state.auth.require_pro().await?;
     let correction = state
         .correction
@@ -1227,7 +1526,7 @@ async fn submit_verification_recording(
         sample_rate,
         &samples,
     )?;
-    match session.analyze_verification_recording(&correction, channel_index, sample_rate, samples) {
+    let result: Result<VerificationChannelResult, String> = match session.analyze_verification_recording(&correction, channel_index, sample_rate, samples) {
         Ok(result) => {
             state
                 .measurement_store
@@ -1244,7 +1543,9 @@ async fn submit_verification_recording(
             )?;
             Err(error)
         }
-    }
+    };
+    operation.finish(result.is_ok());
+    result
 }
 
 #[tauri::command]
@@ -1252,6 +1553,10 @@ async fn generate_correction(
     state: State<'_, Arc<AppState>>,
     request: CalibrationRequest,
 ) -> Result<CalibrationResult, String> {
+    let operation = diagnostic_log::Operation::begin(
+        "generate_correction",
+        Default::default(),
+    );
     let claims = state.auth.require_authenticated().await?;
     if request.use_mixed_phase && claims.plan != AccountPlan::Pro {
         return Err("混合相位 FIR 需要桌面专业版".to_string());
@@ -1271,6 +1576,7 @@ async fn generate_correction(
         *state.correction.lock().await = None;
         state.user_eq.lock().await.clear();
     }
+    operation.finish(true);
     Ok(result)
 }
 
@@ -1291,6 +1597,13 @@ async fn apply_correction(
     upmix_config: Option<dsp_core::UpmixConfig>,
     user_eq: Vec<GraphicEqBand>,
 ) -> Result<(), String> {
+    let operation = diagnostic_log::Operation::begin(
+        "apply_correction",
+        diagnostic_log::Details {
+            selected_device: diagnostic_log::device_alias(output_device_id.as_deref()),
+            ..Default::default()
+        },
+    );
     state.auth.require_pro().await?;
     let output_device_id =
         output_device_id.ok_or_else(|| "请先选择要应用校正的输出设备".to_string())?;
@@ -1326,6 +1639,7 @@ async fn apply_correction(
     *state.user_eq.lock().await = user_eq;
     *state.runtime_profile_name.lock().await = runtime_name;
     let _ = refresh_tray(&app).await;
+    operation.finish(true);
     Ok(())
 }
 
@@ -1499,9 +1813,17 @@ async fn set_correction_enabled(
     state: State<'_, Arc<AppState>>,
     enabled: bool,
 ) -> Result<(), String> {
+    let operation = diagnostic_log::Operation::begin(
+        "set_correction_enabled",
+        diagnostic_log::Details {
+            enabled: Some(enabled),
+            ..Default::default()
+        },
+    );
     state.auth.require_pro().await?;
     state.eq_backend.set_enabled(enabled).await?;
     let _ = refresh_tray(&app).await;
+    operation.finish(true);
     Ok(())
 }
 
@@ -2042,14 +2364,23 @@ fn main() {
             // (preview, Windows encoded output, macOS process tap).
             dsp_core::set_default_model_path(resolve_hf_model_path(resource_dir.as_deref()));
             std::fs::create_dir_all(&app_data)?;
+            if let Ok(path) = app.path().app_data_dir() {
+                diagnostic_log::init(path.join("diagnostic-logs"));
+            }
             let profiles = ProfileStore::new(&app_data);
             let encoded_receiver_test = EncodedReceiverTestController::new(&app_data);
             let encoded_streaming = EncodedStreamingController::new(&app_data);
             if let Err(error) = encoded_receiver_test.recover_stale_output() {
+                diagnostic_log::record("encoded_output_recovery", "failed", Default::default());
                 eprintln!("encoded output startup recovery failed: {error}");
             }
             let local_pairing =
                 tauri::async_runtime::block_on(LocalPairingServer::start(app_data.clone()));
+            diagnostic_log::record(
+                "mobile_pairing_start",
+                if local_pairing.is_ok() { "completed" } else { "failed" },
+                Default::default(),
+            );
             let state = Arc::new(AppState {
                 auth: AuthService::new(app_data.join("auth")),
                 calibration: Mutex::new(None),
@@ -2069,6 +2400,7 @@ fn main() {
             app.manage(state.clone());
             #[cfg(target_os = "macos")]
             if let Err(err) = local_ipc::start(&app_data, app.handle().clone()) {
+                diagnostic_log::record("local_control_start", "failed", Default::default());
                 eprintln!("SoundMixer local control unavailable: {err}");
             }
             #[cfg(all(debug_assertions, target_os = "macos"))]

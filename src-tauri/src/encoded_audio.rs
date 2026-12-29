@@ -1173,6 +1173,20 @@ impl EncodedStreamingController {
         }
     }
 
+    /// Snapshot only controller phase and selected codec for diagnostic logs;
+    /// no hardware polling, audio reads, device identifiers or error text.
+    pub(crate) fn diagnostic_mode(&self) -> (EncodedStreamingPhase, Option<EncodedAudioCodec>) {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if let Some(session) = state.session.as_ref() {
+            return (state.phase, Some(session.codec));
+        }
+        (state.phase, state.starting_codec)
+    }
+
     pub(crate) fn status(&self) -> EncodedStreamingStatus {
         let state = self
             .state
