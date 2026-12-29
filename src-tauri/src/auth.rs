@@ -221,6 +221,7 @@ impl AuthService {
             client: Client::new(),
             access_token: Mutex::new(None),
             guest_claims: Mutex::new(None),
+            #[cfg(any(debug_assertions, feature = "test-entitlement"))]
             developer_claims: None,
         }
     }
