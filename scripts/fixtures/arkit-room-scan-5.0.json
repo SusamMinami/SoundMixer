@@ -1,0 +1,13 @@
+{
+  "type": "room-scan",
+  "version": 1,
+  "layout": "5.0",
+  "earHeight": 1.15,
+  "speakers": [
+    { "id": "front-left", "x": -1.25, "y": 1.1, "z": -2.165, "yaw": 30 },
+    { "id": "front-right", "x": 1.25, "y": 1.1, "z": -2.165, "yaw": -30 },
+    { "id": "center", "x": 0, "y": 0.72, "z": -2.45, "yaw": 0 },
+    { "id": "surround-left", "x": -1.879, "y": 1.36, "z": 0.684, "yaw": 110 },
+    { "id": "surround-right", "x": 1.879, "y": 1.36, "z": 0.684, "yaw": -110 }
+  ]
+}

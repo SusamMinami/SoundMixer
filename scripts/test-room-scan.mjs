@@ -98,3 +98,18 @@ test('camera rotation carries the surface normal into listener coordinates', () 
   assert.ok(Math.abs(speaker.yaw-30)<.01)
   assert.ok(Math.abs(speaker.x+1)<.01)
 })
+
+test('iOS 5.0 reference payload faces the seat and matches the desktop contract', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const fixture = new URL('./fixtures/arkit-room-scan-5.0.json', import.meta.url)
+  const message = JSON.parse(await readFile(fixture, 'utf8'))
+  assert.equal(message.type, 'room-scan')
+  const scan = parseRoomScan(message, '5.0')
+  assert.ok(scan)
+  assert.equal(parseRoomScan(message, '5.1'), null)
+  for (const speaker of scan.speakers) {
+    const facing = Math.atan2(-speaker.x, -speaker.z) * 180 / Math.PI
+    assert.ok(Math.abs(speaker.yaw - facing) < 0.05, speaker.id)
+  }
+  assert.deepEqual(suggestTargets(scan, []).targets, [])
+})

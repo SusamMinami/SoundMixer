@@ -26,3 +26,7 @@ iPhone Safari 未提供本项目依赖的 WebXR immersive-ar。自动扫描需�
 - `node --experimental-strip-types --test scripts/test-*.mjs` 验证合成深度图、坐标变换、声道校验、存储隔离和摆位规则。
 - `cargo test --manifest-path src-tauri/Cargo.toml local_pairing::tests` 检查局域网配对和内置 HTTPS 脚本。
 - `npm run build` 检查类型及桌面前端打包。自动检查无法验证实际手机的深度质量和空间跟踪误差。
+
+## iPhone 原生采集端规划
+
+参见 [ARKit 采集方案](ARKIT_CAPTURE_PLAN.md)。[5.0 协议样例](../scripts/fixtures/arkit-room-scan-5.0.json) 为合成数据，可用于对齐手机和桌面坐标。五只音箱均正对听音位，桌面应接受 5.0 配置，拒绝误配的 5.1 配置，并且不产生几何调整建议。验证命令为 `node --experimental-strip-types --test scripts/test-room-scan.mjs`。
