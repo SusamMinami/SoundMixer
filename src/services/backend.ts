@@ -886,11 +886,13 @@ export function playLevelCalibrationSignal(deviceId: string | null): Promise<voi
 
 export function playChannelVerificationSignal(
   channel: number,
-  deviceId: string | null,
+  deviceId: string,
+  expectedChannels: number,
 ): Promise<void> {
   return requireTauri<void>('play_channel_verification_signal', {
     channel,
     deviceId,
+    expectedChannels,
   })
 }
 

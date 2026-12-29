@@ -989,7 +989,43 @@ impl EncodedReceiverTestController {
             state.running = true;
             armed
         };
+        // All inputs here are already safety-confirmed and token-validated.
+        // Record the commanded logical sequence, not a claim of physical output.
+        let mut diagnostics = crate::diagnostic_log::Operation::begin(
+            "encoded_receiver_playback",
+            crate::diagnostic_log::Details {
+                codec: Some(armed.codec.display_name()),
+                actual_device: crate::diagnostic_log::device_alias(Some(&armed.device_name)),
+                route: Some(if tone.is_some() {
+                    "encoded_single_slot"
+                } else if armed.sweep_50 {
+                    "encoded_five_slot_sweep"
+                } else {
+                    "encoded_six_slot_sequence"
+                }),
+                channel: tone.map(|(channel, _, _, _)| channel),
+                expected_channels: Some(if tone.is_none() && armed.sweep_50 { 5 } else { 6 }),
+                safety_confirmed: Some(true),
+                ..Default::default()
+            },
+        );
+        diagnostics.stage("receiver_fixture_and_transport");
         let result = self.play_armed(armed.clone(), tone);
+        if let Ok(report) = &result {
+            diagnostics.receiver_report(crate::diagnostic_log::Details {
+                codec: Some(report.codec.display_name()),
+                receiver_bursts: Some(report.burst_count),
+                receiver_carrier_bytes: Some(report.carrier_bytes),
+                receiver_written_bytes: Some(report.bytes_written),
+                receiver_fixture_duration_ms: Some(report.fixture_duration_ms),
+                receiver_actual_duration_ms: Some(report.actual_duration_ms),
+                receiver_format_restored: Some(report.format_restored),
+                receiver_exclusive_released: Some(report.hog_released),
+                receiver_awaiting_observation: Some(report.awaiting_receiver_confirmation),
+                ..Default::default()
+            });
+        }
+        diagnostics.finish(result.is_ok());
         let mut state = self.lock_state();
         state.running = false;
         if let Some(report) = result

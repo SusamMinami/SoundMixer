@@ -151,13 +151,13 @@ function selectChannel(index: number) {
 
 async function playCurrent() {
   const outputChannel = currentChannel.value?.outputChannel
-  if (outputChannel === null || outputChannel === undefined || !config.outputDeviceId) return
+  if (playing.value || outputChannel === null || outputChannel === undefined || !config.outputDeviceId) return
   playing.value = true
   playedCurrent.value = false
   mismatchMessage.value = ''
   errorMessage.value = ''
   try {
-    await playChannelVerificationSignal(outputChannel, config.outputDeviceId)
+    await playChannelVerificationSignal(outputChannel, config.outputDeviceId, channels.value.length)
     playedCurrent.value = true
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : String(error)

@@ -101,6 +101,8 @@
         <span>{{ activeTitle }}</span>
         <strong>{{ activeDescription }}</strong>
       </div>
+      <p v-if="auditionError" class="audition-feedback audition-error" role="alert">{{ auditionError }}</p>
+      <p v-else-if="auditionBusy" class="audition-feedback" role="status">正在准备或播放独立声道短音…</p>
     </div>
 
     <div v-if="!embedded" class="speaker-list">
@@ -114,7 +116,7 @@
           inspected: inspectionChannel === speaker.id,
         }"
         :aria-pressed="effectiveActiveChannels.includes(speaker.id)"
-        :disabled="activeChannels.length > 0"
+        :disabled="activeChannels.length > 0 || auditionBusy"
         @click="selectInspection(speaker.id, true)"
       >
         <span>{{ speaker.shortLabel }}</span>
@@ -139,10 +141,8 @@ import {
 } from '../models/speakerLayouts'
 import {
   playChannelVerificationSignal,
-  playSubwooferTestSignal,
 } from '../services/backend'
-import { isAudioActive, pulseAudioActivity } from '../stores/audioActivity'
-import { config } from '../stores/tuning'
+import { isAudioActive } from '../stores/audioActivity'
 import type { RoomScan, ScannedSpeaker } from '../stores/roomScan'
 import {
   createMeasurementMarkers,
@@ -151,6 +151,7 @@ import {
 
 const props = withDefaults(defineProps<{
   layout: SpeakerLayoutId
+  auditionOutputDeviceId?: string | null
   activeChannels?: SpeakerChannelId[]
   inactiveChannels?: SpeakerChannelId[]
   placementHints?: PlacementHint[]
@@ -162,6 +163,7 @@ const props = withDefaults(defineProps<{
   showTargets?: boolean
   targets?: ScannedSpeaker[]
 }>(), {
+  auditionOutputDeviceId: null,
   activeChannels: () => [],
   inactiveChannels: () => [],
   placementHints: () => [],
@@ -229,6 +231,8 @@ const stage = ref<HTMLElement | null>(null)
 const canvas = ref<HTMLCanvasElement | null>(null)
 const renderError = ref(false)
 const inspectionChannel = ref<SpeakerChannelId | null>(null)
+const auditionBusy = ref(false)
+const auditionError = ref('')
 const waveformActive = ref(false)
 let waveformTimer: number | null = null
 const layoutData = computed(() => speakerLayouts[props.layout])
@@ -1492,25 +1496,41 @@ function inspectSpeaker(event: PointerEvent) {
 }
 
 function selectInspection(channelId: SpeakerChannelId, audition = false) {
-  if (props.activeChannels.length) return
+  if (props.activeChannels.length || (audition && auditionBusy.value)) return
   inspectionChannel.value = inspectionChannel.value === channelId ? null : channelId
   updateVisualStates()
   if (audition) auditionSpeaker(channelId)
 }
 
-function auditionSpeaker(channelId: SpeakerChannelId) {
-  const channel = speakerMetadata(channelId).outputChannel
-  if (channel === null) {
-    // 2.1 layout emits the subwoofer through the device crossover instead of
-    // its own output channel; use the dedicated low-frequency test signal.
-    if (channelId !== 'subwoofer') return
-    pulseAudioActivity(1200)
-    void playSubwooferTestSignal(config.outputDeviceId || null).catch(() => {})
+async function auditionSpeaker(channelId: SpeakerChannelId) {
+  if (auditionBusy.value) return
+  auditionError.value = ''
+  const deviceId = props.auditionOutputDeviceId
+  if (!deviceId) {
+    auditionError.value = '请先明确选择 PCM 输出设备；压缩源码场景不能逐声道直接试听。'
     return
   }
-  pulseAudioActivity(1000)
-  void playChannelVerificationSignal(channel, config.outputDeviceId || null).catch(() => {})
+  // Never use metadata from a different layout for sound routing.
+  const speaker = sceneLayoutData.value.speakers.find(item => item.id === channelId)
+  const channel = speaker?.outputChannel
+  if (channel === null || channel === undefined) {
+    auditionError.value = '此音箱没有独立输出声道；2.1 低音炮请在分频校准流程中测试。'
+    return
+  }
+  const expectedChannels = sceneLayoutData.value.speakers.filter(item => item.outputChannel !== null).length
+  auditionBusy.value = true
+  try {
+    await playChannelVerificationSignal(channel, deviceId, expectedChannels)
+  } catch (error) {
+    auditionError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    auditionBusy.value = false
+  }
 }
+
+watch(() => [props.auditionOutputDeviceId, props.layout], () => {
+  auditionError.value = ''
+})
 
 function waveformBarStyle(index: number): Record<string, string> {
   return {
@@ -1652,6 +1672,21 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
+.audition-feedback {
+  position: absolute;
+  z-index: 8;
+  left: 12px;
+  right: 12px;
+  bottom: 54px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid rgba(70, 102, 135, 0.3);
+  background: rgba(245, 249, 253, 0.96);
+  color: #284766;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.audition-feedback.audition-error { border-color: #d89d96; color: #981f1f; }
 .speaker-layout {
   overflow: hidden;
   border: 1px solid #cfdde3;

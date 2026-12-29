@@ -423,6 +423,7 @@ const upmixStatus = computed(() => {
 
 useSpeakerScene(() => ({
   layout: displayedLayout.value,
+  auditionOutputDeviceId: selectedOutputId.value || null,
   inactiveChannels: inactiveChannels.value,
   // Loading a profile would replace the backend correction. Only reuse an
   // already loaded, matching measurement while previewing the room at home.

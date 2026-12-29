@@ -17,6 +17,7 @@
             class="device-card"
             :class="{ active: selectedType === device.id, unavailable: !device.measurable }"
             :title="[device.desc, device.unavailableReason].filter(Boolean).join(' · ')"
+            :disabled="runningReceiverTest || armingReceiverTest !== null"
             @click="selectDevice(device)"
           >
             <div class="device-name">{{ device.name }}</div>
@@ -58,7 +59,8 @@
           <div class="output-settings">
             <div v-if="selectedType !== 'bluetooth-phone'" class="output-device">
               <label for="outputDevice">{{ outputDeviceLabel }}</label>
-              <select id="outputDevice" v-model="config.outputDeviceId">
+              <select id="outputDevice" v-model="config.outputDeviceId"
+                :disabled="runningReceiverTest || armingReceiverTest !== null">
                 <option v-for="device in outputDevices" :key="device.id" :value="device.id">
                   {{ device.name }}{{ device.is_default ? '（系统默认）' : '' }} · {{ formatSampleRate(device.sample_rate) }}
                 </option>
@@ -140,7 +142,7 @@
               <div class="encoded-heading">
                 <div>
                   <strong>AC-3 / DTS 源码能力</strong>
-                  <span>查看 HDMI 格式、编码器与功放兼容性；上混启停在首页。</span>
+                  <span>请先停止实时上混，再进行独立编码的六声道功放测试。该测试不会经过立体声上混。</span>
                 </div>
                 <button
                   type="button"
@@ -159,7 +161,7 @@
                 <p class="encoded-message">{{ encodedCapabilities.message }}</p>
                 <div class="encoded-status-grid">
                   <div :class="{ pass: encodedCapabilities.supports_ac3_transport }">
-                    <span>Core Audio AC-3 传输</span>
+                    <span>{{ platformCapabilities.platform === 'windows' ? 'WASAPI IEC 61937 AC-3 独占传输' : 'Core Audio AC-3 传输' }}</span>
                     <strong>
                       {{ encodedCapabilities.supports_ac3_transport ? '已枚举到' : '未枚举到' }}
                     </strong>
@@ -218,7 +220,7 @@
                         type="button"
                         class="receiver-test-button"
                         :disabled="!encodedSelfTests[codec.codec]
-                          || !encodedCapabilities.supports_ac3_transport
+                          || !supportsReceiverCodec(codec.codec)
                           || armingReceiverTest !== null
                           || runningReceiverTest"
                         @click="prepareReceiverTest(codec.codec)"
@@ -226,7 +228,7 @@
                         {{ armingReceiverTest === codec.codec ? '准备中…' : '准备功放锁定测试' }}
                       </button>
                       <button
-                        v-if="codec.codec === 'ac3' && selectedType === '5.1'"
+                        v-if="platformCapabilities.platform === 'macos' && codec.codec === 'ac3' && selectedType === '5.1'"
                         type="button"
                         :disabled="!encodedSelfTests.ac3 || !encodedCapabilities.supports_ac3_transport
                           || armingReceiverTest !== null || runningReceiverTest"
@@ -268,7 +270,7 @@
                 </div>
                 <div v-if="receiverTestReport && !receiverObservation" class="receiver-result-panel">
                   <strong>
-                    {{ receiverTestReport.codec_name }} 已发送，PCM 格式与 hog mode 已恢复
+                    {{ receiverTestReport.codec_name }} 已发送，{{ platformCapabilities.platform === 'windows' ? 'HDMI 独占模式已释放' : 'PCM 格式与 hog mode 已恢复' }}
                   </strong>
                   <span>
                     {{ receiverTestReport.burst_count }} 个数据包 ·
@@ -299,7 +301,7 @@
                   class="receiver-observation"
                   :class="{ pass: receiverObservation.receiver_locked }"
                 >
-                  已记录：{{ receiverObservation.codec === 'ac3' ? 'AC-3' : 'DTS Core' }}
+                  已记录：{{ receiverObservation.codec === 'ac3' ? 'AC-3' : receiverObservation.codec === 'eac3' ? 'Dolby Digital Plus' : 'DTS Core' }}
                   {{ receiverObservation.receiver_locked ? '所测声道解码正确' : '未正确解码' }}
                 </p>
                 <p class="encoded-safety">
@@ -354,7 +356,7 @@
 <script setup lang="ts">
 import { reactive, computed, onMounted, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { useSpeakerScene } from '../stores/speakerScene'
+import { useSpeakerScene, workspaceOutput } from '../stores/speakerScene'
 import WizardLayout from '../components/WizardLayout.vue'
 import { layoutForDeviceType, type SpeakerLayoutId } from '../models/speakerLayouts'
 import { wizardTotalSteps } from '../models/workflow'
@@ -483,18 +485,23 @@ const isDiscreteSurround = computed(
   () => selectedType.value === '4.0' || selectedType.value === '5.1',
 )
 const showEncodedDiagnostics = computed(
-  () => platformCapabilities.platform === 'macos'
-    && isDiscreteSurround.value
-    && selectedOutputDevice.value !== null,
+  () => isDiscreteSurround.value && selectedOutputDevice.value !== null
+    && (platformCapabilities.platform === 'macos'
+      || (platformCapabilities.platform === 'windows' && selectedOutputDevice.value.is_hdmi)),
 )
 const encodedPlaybackCandidate = computed(
-  () => platformCapabilities.platform === 'macos'
-    && isDiscreteSurround.value
-    && (
-      selectedOutputDevice.value?.is_hdmi === true
-      || encodedCapabilities.value?.has_encoded_physical_format === true
-    ),
+  () => showEncodedDiagnostics.value && (
+    selectedOutputDevice.value?.is_hdmi === true
+    || encodedCapabilities.value?.has_encoded_physical_format === true
+  ),
 )
+function supportsReceiverCodec(codec: EncodedAudioCodec) {
+  const capabilities = encodedCapabilities.value
+  if (!capabilities) return false
+  if (codec === 'ac3') return capabilities.supports_ac3_transport
+  if (codec === 'eac3') return capabilities.supports_eac3_transport
+  return capabilities.supports_dts_transport
+}
 const diagnosticFormats = computed(
   () => encodedCapabilities.value?.formats.filter(
     (format) => format.kind !== 'linear-pcm' || format.is_current,
@@ -581,6 +588,7 @@ function resetEncodedDiagnostics() {
 }
 
 function returnToUpmix() {
+  workspaceOutput.value = config.outputDeviceId || ''
   router.push('/')
 }
 
@@ -620,11 +628,14 @@ async function runCodecSelfTest(codec: EncodedAudioCodec) {
 }
 
 async function prepareReceiverTest(codec: EncodedAudioCodec) {
-  if (!config.outputDeviceId) return
+  const outputId = config.outputDeviceId
+  if (!outputId || armingReceiverTest.value !== null || runningReceiverTest.value) return
   armingReceiverTest.value = codec
   encodedDiagnosticError.value = ''
   try {
-    armedReceiverTest.value = await armEncodedReceiverTest(config.outputDeviceId, codec)
+    const arm = await armEncodedReceiverTest(outputId, codec)
+    if (config.outputDeviceId !== outputId) return
+    armedReceiverTest.value = arm
     receiverSafetyConfirmed.value = false
     receiverTestReport.value = null
     receiverObservation.value = null
@@ -637,7 +648,7 @@ async function prepareReceiverTest(codec: EncodedAudioCodec) {
 
 async function playReceiverTest() {
   const armed = armedReceiverTest.value
-  if (!armed) return
+  if (!armed || runningReceiverTest.value || !receiverSafetyConfirmed.value) return
   runningReceiverTest.value = true
   encodedDiagnosticError.value = ''
   try {
@@ -739,7 +750,11 @@ const next = () => {
 const back = () => {
   router.push('/')
 }
-useSpeakerScene(() => ({ layout: selectedLayout.value, showAngles: true }))
+useSpeakerScene(() => ({
+  layout: selectedLayout.value,
+  showAngles: true,
+  auditionOutputDeviceId: config.outputDeviceId,
+}))
 </script>
 
 <style scoped>

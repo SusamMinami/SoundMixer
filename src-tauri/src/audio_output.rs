@@ -156,12 +156,16 @@ pub fn play_mono_sweep(
     samples: Vec<f32>,
     source_sample_rate: u32,
     channel: usize,
+    expected_channels: usize,
     device_id: Option<&str>,
 ) -> Result<(), String> {
     play_signal(
         samples,
         source_sample_rate,
-        OutputRouting::Channel(channel),
+        OutputRouting::Channel {
+            selected: channel,
+            expected: expected_channels,
+        },
         device_id,
     )
 }
@@ -214,13 +218,17 @@ fn generate_level_calibration_noise(
 
 pub fn play_channel_verification_tone(
     channel: usize,
+    expected_channels: usize,
     device_id: Option<&str>,
 ) -> Result<(), String> {
     const SAMPLE_RATE: u32 = 48_000;
     play_signal(
         generate_channel_verification_tone(SAMPLE_RATE),
         SAMPLE_RATE,
-        OutputRouting::Channel(channel),
+        OutputRouting::Channel {
+            selected: channel,
+            expected: expected_channels,
+        },
         device_id,
     )
 }
@@ -228,6 +236,7 @@ pub fn play_channel_verification_tone(
 pub fn play_room_scan_noise(
     duration_seconds: f32,
     channel: usize,
+    expected_channels: usize,
     device_id: Option<&str>,
 ) -> Result<(), String> {
     const SAMPLE_RATE: u32 = 48_000;
@@ -238,7 +247,10 @@ pub fn play_room_scan_noise(
         dsp_core::generate_pink_noise(SAMPLE_RATE, duration_seconds)
             .map_err(|error| error.to_string())?,
         SAMPLE_RATE,
-        OutputRouting::Channel(channel),
+        OutputRouting::Channel {
+            selected: channel,
+            expected: expected_channels,
+        },
         device_id,
     )
 }
@@ -257,7 +269,7 @@ pub fn play_distance_test(
 
 #[derive(Clone, Copy)]
 enum OutputRouting {
-    Channel(usize),
+    Channel { selected: usize, expected: usize },
     StereoPair,
     Interleaved(usize),
 }
@@ -265,7 +277,7 @@ enum OutputRouting {
 impl OutputRouting {
     fn source_channels(self) -> usize {
         match self {
-            Self::Channel(_) | Self::StereoPair => 1,
+            Self::Channel { .. } | Self::StereoPair => 1,
             Self::Interleaved(channels) => channels,
         }
     }
@@ -277,16 +289,19 @@ fn play_signal(
     routing: OutputRouting,
     device_id: Option<&str>,
 ) -> Result<(), String> {
-    let (route, channel) = match routing {
-        OutputRouting::Channel(channel) => ("single_channel", Some(channel)),
-        OutputRouting::StereoPair => ("stereo_pair", None),
-        OutputRouting::Interleaved(_) => ("interleaved", None),
+    let (route, channel, expected_channels) = match routing {
+        OutputRouting::Channel { selected, expected } => {
+            ("single_channel", Some(selected), Some(expected))
+        }
+        OutputRouting::StereoPair => ("stereo_pair", None, Some(2)),
+        OutputRouting::Interleaved(channels) => ("interleaved", None, Some(channels)),
     };
     let mut operation = Operation::begin(
         "pcm_test_playback",
         Details {
             route: Some(route),
             channel,
+            expected_channels,
             source_channels: Some(routing.source_channels()),
             source_sample_rate: Some(source_sample_rate),
             sample_count: Some(samples.len()),
@@ -296,21 +311,27 @@ fn play_signal(
     );
     operation.stage("resolve_device");
     let host = cpal::default_host();
-    let device = if let Some(device_id) = device_id {
-        let resolved_name = output_device_name(device_id).unwrap_or_else(|| device_id.to_string());
-        host.output_devices()
-            .map_err(|error| format!("无法枚举输出设备: {error}"))?
-            .find(|device| {
-                device
-                    .name()
-                    .map(|name| name.eq_ignore_ascii_case(&resolved_name))
-                    .unwrap_or(false)
-            })
-            .ok_or_else(|| format!("找不到所选输出设备: {resolved_name}"))?
-    } else {
-        host.default_output_device()
-            .ok_or_else(|| "没有可用的默认音频输出设备".to_string())?
-    };
+    let device_id = device_id
+        .filter(|id| !id.trim().is_empty())
+        .ok_or_else(|| "请明确选择测试输出设备；不能使用系统默认设备代替。".to_string())?;
+    let resolved_name = output_device_name(device_id).unwrap_or_else(|| device_id.to_string());
+    let mut matching = host
+        .output_devices()
+        .map_err(|error| format!("无法枚举输出设备: {error}"))?
+        .filter(|device| {
+            device
+                .name()
+                .map(|name| name.eq_ignore_ascii_case(&resolved_name))
+                .unwrap_or(false)
+        });
+    let device = matching
+        .next()
+        .ok_or_else(|| format!("找不到所选输出设备: {resolved_name}"))?;
+    if matching.next().is_some() {
+        return Err(format!(
+            "存在多个同名输出设备，无法唯一定位测试端点: {resolved_name}"
+        ));
+    }
     operation.stage("read_output_format");
     let supported = device
         .default_output_config()
@@ -341,13 +362,8 @@ fn play_signal(
         ..Details::default()
     });
     operation.stage("validate_route");
-    if let OutputRouting::Channel(selected) = routing {
-        if selected >= channels {
-            return Err(format!(
-                "请求播放第 {} 声道，但设备当前只有 {channels} 个声道",
-                selected + 1
-            ));
-        }
+    if let OutputRouting::Channel { selected, expected } = routing {
+        crate::speaker_test_policy::validate_layout(selected, expected, channels)?;
     }
     let source_channels = routing.source_channels();
     if source_channels == 0 || !samples.len().is_multiple_of(source_channels) {
@@ -510,6 +526,25 @@ fn play_signal(
     Ok(())
 }
 
+fn sample_for_routing(
+    samples: &[f32],
+    frame: usize,
+    channel: usize,
+    routing: OutputRouting,
+) -> f32 {
+    match routing {
+        OutputRouting::Channel { selected, .. } if channel == selected => {
+            samples.get(frame).copied().unwrap_or(0.0)
+        }
+        OutputRouting::StereoPair if channel < 2 => samples.get(frame).copied().unwrap_or(0.0),
+        OutputRouting::Interleaved(source_channels) => samples
+            .get(frame * source_channels + channel)
+            .copied()
+            .unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
+
 fn build_stream<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
@@ -528,28 +563,8 @@ where
             move |output: &mut [T], _| {
                 for frame in output.chunks_mut(channels) {
                     let index = progress.fetch_add(1, Ordering::AcqRel);
-                    let mono_sample = samples.get(index).copied().unwrap_or(0.0);
                     for (channel_index, output_sample) in frame.iter_mut().enumerate() {
-                        let value = match routing {
-                            OutputRouting::Channel(selected) => {
-                                if channel_index == selected {
-                                    mono_sample
-                                } else {
-                                    0.0
-                                }
-                            }
-                            OutputRouting::StereoPair => {
-                                if channel_index < 2 {
-                                    mono_sample
-                                } else {
-                                    0.0
-                                }
-                            }
-                            OutputRouting::Interleaved(source_channels) => samples
-                                .get(index * source_channels + channel_index)
-                                .copied()
-                                .unwrap_or(0.0),
-                        };
+                        let value = sample_for_routing(&samples, index, channel_index, routing);
                         *output_sample = T::from_sample(value);
                     }
                 }
@@ -778,6 +793,48 @@ mod tests {
         assert!(resampled
             .chunks_exact(2)
             .all(|frame| (frame[0] + frame[1] - 1.0).abs() < 1e-6));
+    }
+
+    #[test]
+    fn discrete_routing_keeps_every_other_pcm_lane_silent_bits_ut() {
+        let mono = [0.125, -0.25, 0.0];
+        for channels in [2, 4, 5, 6] {
+            for selected in 0..channels {
+                for frame in 0..=mono.len() {
+                    for channel in 0..channels {
+                        assert_eq!(
+                            sample_for_routing(
+                                &mono,
+                                frame,
+                                channel,
+                                OutputRouting::Channel {
+                                    selected,
+                                    expected: channels,
+                                }
+                            ),
+                            if channel == selected {
+                                mono.get(frame).copied().unwrap_or(0.0)
+                            } else {
+                                0.0
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn intentional_stereo_pair_and_interleaved_patterns_unchanged_bits_ut() {
+        let mono = [0.125, -0.25];
+        let stereo: Vec<_> = (0..4)
+            .map(|c| sample_for_routing(&mono, 1, c, OutputRouting::StereoPair))
+            .collect();
+        assert_eq!(stereo, [-0.25, -0.25, 0.0, 0.0]);
+        let interleaved: Vec<_> = (0..2)
+            .map(|c| sample_for_routing(&mono, 0, c, OutputRouting::Interleaved(2)))
+            .collect();
+        assert_eq!(interleaved, mono);
     }
 
     #[test]

@@ -29,6 +29,8 @@ pub(crate) struct Details {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_channels: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_channels: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub output_channels: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_sample_rate: Option<u32>,
@@ -80,6 +82,26 @@ pub(crate) struct Details {
     pub upmix_enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eq_root_include_registered: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub safety_confirmed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receiver_locked: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receiver_bursts: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receiver_carrier_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receiver_written_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receiver_fixture_duration_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receiver_actual_duration_ms: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receiver_format_restored: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receiver_exclusive_released: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receiver_awaiting_observation: Option<bool>,
 }
 
 // A random, process-local pseudonym: useful for matching device enumeration and
@@ -223,6 +245,33 @@ impl Operation {
         self.details.sample_format = config.sample_format;
         self.details.host = config.host;
         self.emit("configured");
+    }
+
+    pub(crate) fn mode_snapshot(&self, details: Details) {
+        emit(
+            self.id,
+            self.name,
+            "mode_snapshot",
+            self.stage,
+            self.started.elapsed().as_millis(),
+            &details,
+        );
+    }
+
+    pub(crate) fn refused(&mut self) {
+        self.emit("refused");
+        self.finished = true;
+    }
+
+    pub(crate) fn receiver_report(&self, details: Details) {
+        emit(
+            self.id,
+            self.name,
+            "transport_report",
+            "receiver_transport",
+            self.started.elapsed().as_millis(),
+            &details,
+        );
     }
 
     pub(crate) fn eq_snapshot(&self, details: Details) {

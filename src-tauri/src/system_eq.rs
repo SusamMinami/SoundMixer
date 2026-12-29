@@ -59,6 +59,14 @@ pub trait SystemEqBackend: Send + Sync {
     async fn apply(&self, profile: &EqProfile) -> Result<(), String>;
     async fn set_enabled(&self, enabled: bool) -> Result<(), String>;
     async fn prepare_measurement(&self) -> Result<(), String>;
+    /// This is a read-only gate; never claims an APO config reload completed.
+    fn validate_speaker_test(
+        &self,
+        _output_device_id: &str,
+        _mode: crate::speaker_test_policy::TestMode,
+    ) -> Result<(), String> {
+        Ok(())
+    }
     #[cfg(target_os = "macos")]
     fn realtime_diagnostics(
         &self,
@@ -391,6 +399,46 @@ impl SystemEqBackend for EqualizerApoBackend {
             std::fs::write(managed, bypass).map_err(|error| format!("无法旁路校正: {error}"))?;
         }
         Ok(())
+    }
+
+    fn validate_speaker_test(
+        &self,
+        output_device_id: &str,
+        mode: crate::speaker_test_policy::TestMode,
+    ) -> Result<(), String> {
+        use crate::speaker_test_policy::validate_managed_apo;
+        let Some(config_dir) = self.config_dir.as_ref() else {
+            return validate_managed_apo(None, output_device_id, mode);
+        };
+        let root_path = config_dir.join("config.txt");
+        let root = match std::fs::read_to_string(&root_path) {
+            Ok(root) => root,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return validate_managed_apo(None, output_device_id, mode);
+            }
+            Err(error) => return Err(format!("无法核对 APO 配置: {error}")),
+        };
+        let registered = root.lines().any(|line| {
+            line.trim().split_once(':').is_some_and(|(key, value)| {
+                key.trim().eq_ignore_ascii_case("Include")
+                    && value.trim().eq_ignore_ascii_case("tuning-expert.txt")
+            })
+        });
+        let managed = match std::fs::read_to_string(config_dir.join("tuning-expert.txt")) {
+            Ok(managed) => managed,
+            Err(error) if !registered && error.kind() == std::io::ErrorKind::NotFound => {
+                return validate_managed_apo(None, output_device_id, mode);
+            }
+            Err(error) => return Err(format!("无法核对托管 APO 配置: {error}")),
+        };
+        // A managed file may be indirectly included. For raw tests we fail
+        // closed on any active upmix rather than assuming it is not in use.
+        if mode == crate::speaker_test_policy::TestMode::Corrected
+            && (!registered || equalizer_apo_enabled(output_device_id) != Some(true))
+        {
+            return Err("无法确认所选 Windows 设备已启用 Equalizer APO 及托管校正。".to_string());
+        }
+        validate_managed_apo(Some(&managed), output_device_id, mode)
     }
 
     async fn prepare_measurement(&self) -> Result<(), String> {

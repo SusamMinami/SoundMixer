@@ -8,6 +8,7 @@
       embedded
       v-bind="speakerScene"
       :layout="sceneLayout"
+      :audition-output-device-id="auditionOutputDeviceId"
       :room-scan="scan"
       :targets="advice.targets"
       :show-targets="showTargets && canCompare"
@@ -136,6 +137,16 @@ const transitionDirection = ref<'forward' | 'back'>('forward')
 const inspecting = ref(false)
 const showTargets = ref(true)
 const sceneLayout = computed(() => route.path === '/connect' && route.query.hdmi ? '5.0' : speakerScene.value.layout)
+const auditionOutputDeviceId = computed(() => {
+  // Home and setup have a display-selected endpoint independent of an old
+  // measurement. Never implicitly audition the stale session or OS default.
+  if (route.path === '/' || route.path === '/device') {
+    return speakerScene.value.auditionOutputDeviceId || null
+  }
+  // A compressed transport scene is not a direct PCM speaker-addressing test.
+  if (route.path === '/hdmi-50' || route.query.hdmi) return null
+  return config.outputDeviceId || null
+})
 const scan = computed(() => {
   if (!inWorkspace.value || route.path === '/device') return null
   const id = route.path === '/' ? workspaceOutput.value :

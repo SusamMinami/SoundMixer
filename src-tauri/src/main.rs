@@ -21,6 +21,7 @@ mod microphone;
 mod platform;
 mod profile_store;
 mod system_eq;
+mod speaker_test_policy;
 
 use audio_output::{
     list_output_devices, play_calibration_noise, play_channel_verification_tone,
@@ -70,6 +71,7 @@ use system_eq::{
     create_system_eq_backend, open_equalizer_apo_device_selector, EqBackendStatus, EqProfile,
     SystemEqBackend,
 };
+use speaker_test_policy::TestMode;
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -91,6 +93,56 @@ struct AppState {
     tone_status: std::sync::Mutex<serde_json::Value>,
     encoded_receiver_test: EncodedReceiverTestController,
     encoded_streaming: EncodedStreamingController,
+}
+
+// Share the existing HDMI operation gate with all PCM signal tests. Move the
+// owned guard into spawn_blocking so a cancelled IPC request cannot release it
+// early while an audio callback is still running.
+fn acquire_audio_operation(state: &AppState) -> Result<tokio::sync::OwnedMutexGuard<()>, String> {
+    state.hdmi_operation.clone().try_lock_owned()
+        .map_err(|_| speaker_test_policy::AUDIO_BUSY.to_string())
+}
+
+async fn begin_pcm_test(
+    state: &AppState,
+    device_id: Option<String>,
+    mode: TestMode,
+    operation: &mut diagnostic_log::Operation,
+) -> Result<(tokio::sync::OwnedMutexGuard<()>, String), String> {
+    operation.stage("audio_operation_gate");
+    let guard = acquire_audio_operation(state).map_err(|error| {
+        operation.refused();
+        error
+    })?;
+    // Keep the same controller-phase check while the audio operation guard is
+    // held; the lightweight snapshot avoids hardware polling and logs refusals.
+    let (phase, codec) = state.encoded_streaming.diagnostic_mode();
+    operation.mode_snapshot(diagnostic_log::Details {
+        encoded_phase: Some(encoded_phase_label(phase)),
+        encoded_codec: codec.map(EncodedAudioCodec::display_name),
+        selected_device: diagnostic_log::device_alias(device_id.as_deref()),
+        ..Default::default()
+    });
+    operation.stage(if phase == EncodedStreamingPhase::Idle {
+        "explicit_output_device"
+    } else {
+        "encoded_stream_not_idle"
+    });
+    let device_id = speaker_test_policy::require_pcm_test_target(
+        phase == EncodedStreamingPhase::Idle,
+        device_id,
+    ).map_err(|error| {
+        operation.refused();
+        error
+    })?;
+    operation.stage("managed_eq_safety_policy");
+    log_test_eq_snapshot(operation, state, Some(&device_id)).await;
+    state.eq_backend.validate_speaker_test(&device_id, mode).map_err(|error| {
+        operation.refused();
+        error
+    })?;
+    operation.stage("prepared");
+    Ok((guard, device_id))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -274,6 +326,8 @@ fn arm_encoded_receiver_test(
         diagnostic_log::Details {
             selected_device: diagnostic_log::device_alias(Some(&output_device_id)),
             codec: Some(codec.display_name()),
+            route: Some(if sweep_mode.unwrap_or(false) { "encoded_five_slot_sweep" } else { "encoded_six_slot_sequence" }),
+            expected_channels: Some(if sweep_mode.unwrap_or(false) { 5 } else { 6 }),
             ..Default::default()
         },
     );
@@ -290,15 +344,28 @@ async fn run_encoded_receiver_test(
     token: String,
     safety_confirmed: bool,
 ) -> Result<EncodedReceiverTestReport, String> {
-    let operation = diagnostic_log::Operation::begin(
+    let mut operation = diagnostic_log::Operation::begin(
         "run_encoded_receiver_test",
-        Default::default(),
+        diagnostic_log::Details { safety_confirmed: Some(safety_confirmed), ..Default::default() },
     );
     let state = state.inner().clone();
-    let guard = state.hdmi_operation.clone().try_lock_owned().map_err(|_| "HDMI 正忙")?;
-    if !matches!(state.encoded_streaming.status().phase, EncodedStreamingPhase::Idle) {
+    operation.stage("audio_operation_gate");
+    let guard = state.hdmi_operation.clone().try_lock_owned().map_err(|_| {
+        operation.refused();
+        "HDMI 正忙"
+    })?;
+    let (phase, codec) = state.encoded_streaming.diagnostic_mode();
+    operation.mode_snapshot(diagnostic_log::Details {
+        encoded_phase: Some(encoded_phase_label(phase)),
+        encoded_codec: codec.map(EncodedAudioCodec::display_name),
+        ..Default::default()
+    });
+    if phase != EncodedStreamingPhase::Idle {
+        operation.stage("encoded_stream_not_idle");
+        operation.refused();
         return Err("请先停止上混".into());
     }
+    operation.stage("receiver_test_task");
     let result: Result<EncodedReceiverTestReport, String> = tokio::task::spawn_blocking(move || {
         let _guard = guard;
         state.encoded_receiver_test.play(token, safety_confirmed)
@@ -319,7 +386,7 @@ async fn record_encoded_receiver_observation(
     let operation = diagnostic_log::Operation::begin(
         "record_encoded_receiver_observation",
         diagnostic_log::Details {
-            enabled: Some(receiver_locked),
+            receiver_locked: Some(receiver_locked),
             ..Default::default()
         },
     );
@@ -372,6 +439,7 @@ async fn start_pcm_upmix(
         },
     );
     state.auth.require_pro().await?;
+    let _operation = acquire_audio_operation(&state)?;
     match state.encoded_streaming.status().phase {
         EncodedStreamingPhase::Idle => {}
         EncodedStreamingPhase::Faulted => {
@@ -581,7 +649,7 @@ async fn play_level_calibration_signal(
     state: State<'_, Arc<AppState>>,
     device_id: Option<String>,
 ) -> Result<(), String> {
-    let operation = diagnostic_log::Operation::begin(
+    let mut operation = diagnostic_log::Operation::begin(
         "play_level_calibration_signal",
         diagnostic_log::Details {
             selected_device: diagnostic_log::device_alias(device_id.as_deref()),
@@ -589,8 +657,12 @@ async fn play_level_calibration_signal(
         },
     );
     state.auth.require_authenticated().await?;
-    log_test_eq_snapshot(&operation, &state, device_id.as_deref()).await;
-    let result: Result<(), String> = tokio::task::spawn_blocking(move || play_calibration_noise(device_id.as_deref()))
+    let (audio_guard, device_id) = begin_pcm_test(&state, device_id, TestMode::Raw, &mut operation).await?;
+    operation.stage("playback_task");
+    let result: Result<(), String> = tokio::task::spawn_blocking(move || {
+        let _guard = audio_guard;
+        play_calibration_noise(Some(&device_id))
+    })
         .await
         .map_err(|error| format!("音量校准播放任务失败: {error}"))?;
     operation.finish(result.is_ok());
@@ -602,18 +674,22 @@ async fn play_channel_verification_signal(
     state: State<'_, Arc<AppState>>,
     channel: usize,
     device_id: Option<String>,
+    expected_channels: usize,
 ) -> Result<(), String> {
-    let operation = diagnostic_log::Operation::begin(
+    let mut operation = diagnostic_log::Operation::begin(
         "play_channel_verification_signal",
         diagnostic_log::Details {
             selected_device: diagnostic_log::device_alias(device_id.as_deref()),
             channel: Some(channel),
+            expected_channels: Some(expected_channels),
             ..Default::default()
         },
     );
-    log_test_eq_snapshot(&operation, &state, device_id.as_deref()).await;
+    let (audio_guard, device_id) = begin_pcm_test(&state, device_id, TestMode::Raw, &mut operation).await?;
+    operation.stage("playback_task");
     let result: Result<(), String> = tokio::task::spawn_blocking(move || {
-        play_channel_verification_tone(channel, device_id.as_deref())
+        let _guard = audio_guard;
+        play_channel_verification_tone(channel, expected_channels, Some(&device_id))
     })
     .await
     .map_err(|error| format!("声道核对播放任务失败: {error}"))?;
@@ -626,7 +702,7 @@ async fn play_subwoofer_test_signal(
     state: State<'_, Arc<AppState>>,
     device_id: Option<String>,
 ) -> Result<(), String> {
-    let operation = diagnostic_log::Operation::begin(
+    let mut operation = diagnostic_log::Operation::begin(
         "play_subwoofer_test_signal",
         diagnostic_log::Details {
             selected_device: diagnostic_log::device_alias(device_id.as_deref()),
@@ -634,6 +710,7 @@ async fn play_subwoofer_test_signal(
         },
     );
     state.auth.require_authenticated().await?;
+    let (audio_guard, device_id) = begin_pcm_test(&state, device_id, TestMode::Raw, &mut operation).await?;
     let guard = state.calibration.lock().await;
     let session = guard
         .as_ref()
@@ -641,8 +718,11 @@ async fn play_subwoofer_test_signal(
     let sweep = dsp_core::generate_log_sweep(session.sweep).map_err(|error| error.to_string())?;
     let sample_rate = session.sweep.sample_rate;
     drop(guard);
-    log_test_eq_snapshot(&operation, &state, device_id.as_deref()).await;
-    let result: Result<(), String> = tokio::task::spawn_blocking(move || play_stereo_sweep(sweep, sample_rate, device_id.as_deref()))
+    operation.stage("playback_task");
+    let result: Result<(), String> = tokio::task::spawn_blocking(move || {
+        let _guard = audio_guard;
+        play_stereo_sweep(sweep, sample_rate, Some(&device_id))
+    })
         .await
         .map_err(|error| format!("低音炮测试播放任务失败: {error}"))?;
     operation.finish(result.is_ok());
@@ -815,6 +895,7 @@ fn open_social_login_url(url: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn logout(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let _operation = acquire_audio_operation(&state)?;
     let _ = state.eq_backend.set_enabled(false).await;
     let _ = state.encoded_streaming.stop();
     state.auth.logout().await?;
@@ -855,6 +936,10 @@ async fn create_measurement_session(
         Default::default(),
     );
     let claims = state.auth.require_authenticated().await?;
+    let _operation = acquire_audio_operation(&state)?;
+    if state.encoded_streaming.status().phase != EncodedStreamingPhase::Idle {
+        return Err(speaker_test_policy::ENCODED_BUSY.to_string());
+    }
     state.eq_backend.prepare_measurement().await?;
     let (mut session, _) = CalibrationSession::new(channel_layout, listening_mode)?;
     session.set_microphone_calibration(microphone_calibration);
@@ -938,6 +1023,10 @@ async fn clear_formal_measurements(state: State<'_, Arc<AppState>>) -> Result<()
         Default::default(),
     );
     state.auth.require_authenticated().await?;
+    let _operation = acquire_audio_operation(&state)?;
+    if state.encoded_streaming.status().phase != EncodedStreamingPhase::Idle {
+        return Err(speaker_test_policy::ENCODED_BUSY.to_string());
+    }
     state.eq_backend.prepare_measurement().await?;
     let mut guard = state.calibration.lock().await;
     let session = guard.as_mut().ok_or_else(|| "测量会话不存在".to_string())?;
@@ -956,7 +1045,7 @@ async fn play_room_scan_signal(
     duration_seconds: f32,
     device_id: Option<String>,
 ) -> Result<(), String> {
-    let operation = diagnostic_log::Operation::begin(
+    let mut operation = diagnostic_log::Operation::begin(
         "play_room_scan_signal",
         diagnostic_log::Details {
             selected_device: diagnostic_log::device_alias(device_id.as_deref()),
@@ -965,9 +1054,13 @@ async fn play_room_scan_signal(
         },
     );
     state.auth.require_authenticated().await?;
-    log_test_eq_snapshot(&operation, &state, device_id.as_deref()).await;
+    let (audio_guard, device_id) = begin_pcm_test(&state, device_id, TestMode::Raw, &mut operation).await?;
+    let expected_channels = state.calibration.lock().await
+        .as_ref().ok_or_else(|| "测量会话不存在".to_string())?.channels.len();
+    operation.stage("playback_task");
     let result: Result<(), String> = tokio::task::spawn_blocking(move || {
-        play_room_scan_noise(duration_seconds, channel, device_id.as_deref())
+        let _guard = audio_guard;
+        play_room_scan_noise(duration_seconds, channel, expected_channels, Some(&device_id))
     })
     .await
     .map_err(|error| format!("全屋扫描播放任务失败: {error}"))?;
@@ -1101,7 +1194,7 @@ async fn play_distance_test_signal(
     state: State<'_, Arc<AppState>>,
     device_id: Option<String>,
 ) -> Result<(), String> {
-    let operation = diagnostic_log::Operation::begin(
+    let mut operation = diagnostic_log::Operation::begin(
         "play_distance_test_signal",
         diagnostic_log::Details {
             selected_device: diagnostic_log::device_alias(device_id.as_deref()),
@@ -1109,6 +1202,7 @@ async fn play_distance_test_signal(
         },
     );
     state.auth.require_authenticated().await?;
+    let (audio_guard, device_id) = begin_pcm_test(&state, device_id, TestMode::Raw, &mut operation).await?;
     let plan = state
         .calibration
         .lock()
@@ -1116,8 +1210,11 @@ async fn play_distance_test_signal(
         .as_ref()
         .ok_or_else(|| "测量会话不存在".to_string())?
         .distance_test_plan()?;
-    log_test_eq_snapshot(&operation, &state, device_id.as_deref()).await;
-    let result: Result<(), String> = tokio::task::spawn_blocking(move || play_distance_probe(&plan, device_id.as_deref()))
+    operation.stage("playback_task");
+    let result: Result<(), String> = tokio::task::spawn_blocking(move || {
+        let _guard = audio_guard;
+        play_distance_probe(&plan, Some(&device_id))
+    })
         .await
         .map_err(|error| format!("距离测试播放任务失败: {error}"))?;
     operation.finish(result.is_ok());
@@ -1176,7 +1273,7 @@ async fn play_measurement_sweep(
     channel: usize,
     device_id: Option<String>,
 ) -> Result<(), String> {
-    let operation = diagnostic_log::Operation::begin(
+    let mut operation = diagnostic_log::Operation::begin(
         "play_measurement_sweep",
         diagnostic_log::Details {
             selected_device: diagnostic_log::device_alias(device_id.as_deref()),
@@ -1185,16 +1282,19 @@ async fn play_measurement_sweep(
         },
     );
     state.auth.require_authenticated().await?;
+    let (audio_guard, device_id) = begin_pcm_test(&state, device_id, TestMode::Raw, &mut operation).await?;
     let guard = state.calibration.lock().await;
     let session = guard
         .as_ref()
         .ok_or_else(|| "请先创建测量会话".to_string())?;
     let sweep = dsp_core::generate_log_sweep(session.sweep).map_err(|error| error.to_string())?;
     let sample_rate = session.sweep.sample_rate;
+    let expected_channels = session.channels.len();
     drop(guard);
-    log_test_eq_snapshot(&operation, &state, device_id.as_deref()).await;
+    operation.stage("playback_task");
     let result: Result<(), String> = tokio::task::spawn_blocking(move || {
-        play_mono_sweep(sweep, sample_rate, channel, device_id.as_deref())
+        let _guard = audio_guard;
+        play_mono_sweep(sweep, sample_rate, channel, expected_channels, Some(&device_id))
     })
     .await
     .map_err(|error| format!("扫频播放任务失败: {error}"))?;
@@ -1367,7 +1467,7 @@ async fn play_verification_sweep(
     channel: usize,
     device_id: Option<String>,
 ) -> Result<(), String> {
-    let operation = diagnostic_log::Operation::begin(
+    let mut operation = diagnostic_log::Operation::begin(
         "play_verification_sweep",
         diagnostic_log::Details {
             selected_device: diagnostic_log::device_alias(device_id.as_deref()),
@@ -1376,6 +1476,7 @@ async fn play_verification_sweep(
         },
     );
     state.auth.require_pro().await?;
+    let (audio_guard, device_id) = begin_pcm_test(&state, device_id, TestMode::Corrected, &mut operation).await?;
     let mut correction = state
         .correction
         .lock()
@@ -1388,12 +1489,14 @@ async fn play_verification_sweep(
     let guard = state.calibration.lock().await;
     let session = guard.as_ref().ok_or_else(|| "测量会话不存在".to_string())?;
     let sample_rate = session.sweep.sample_rate;
+    let expected_channels = session.channels.len();
     let sweep = dsp_core::generate_log_sweep(session.sweep).map_err(|error| error.to_string())?;
     drop(guard);
     let signal = render_verification_signal(&correction, channel, sweep, sample_rate)?;
-    log_test_eq_snapshot(&operation, &state, device_id.as_deref()).await;
+    operation.stage("playback_task");
     let result: Result<(), String> = tokio::task::spawn_blocking(move || {
-        play_mono_sweep(signal, sample_rate, channel, device_id.as_deref())
+        let _guard = audio_guard;
+        play_mono_sweep(signal, sample_rate, channel, expected_channels, Some(&device_id))
     })
     .await
     .map_err(|error| format!("校正后扫频播放任务失败: {error}"))?;
@@ -1408,7 +1511,7 @@ async fn play_verification_room_scan_signal(
     duration_seconds: f32,
     device_id: Option<String>,
 ) -> Result<(), String> {
-    let operation = diagnostic_log::Operation::begin(
+    let mut operation = diagnostic_log::Operation::begin(
         "play_verification_room_scan_signal",
         diagnostic_log::Details {
             selected_device: diagnostic_log::device_alias(device_id.as_deref()),
@@ -1417,6 +1520,7 @@ async fn play_verification_room_scan_signal(
         },
     );
     state.auth.require_pro().await?;
+    let (audio_guard, device_id) = begin_pcm_test(&state, device_id, TestMode::Corrected, &mut operation).await?;
     if !(8.0..=30.0).contains(&duration_seconds) {
         return Err("全屋扫描噪声时长必须在 8 至 30 秒之间".to_string());
     }
@@ -1433,9 +1537,11 @@ async fn play_verification_room_scan_signal(
     let noise = dsp_core::generate_pink_noise(SAMPLE_RATE, duration_seconds)
         .map_err(|error| error.to_string())?;
     let signal = render_verification_signal(&correction, channel, noise, SAMPLE_RATE)?;
-    log_test_eq_snapshot(&operation, &state, device_id.as_deref()).await;
+    let expected_channels = correction.channel_results.len();
+    operation.stage("playback_task");
     let result: Result<(), String> = tokio::task::spawn_blocking(move || {
-        play_mono_sweep(signal, SAMPLE_RATE, channel, device_id.as_deref())
+        let _guard = audio_guard;
+        play_mono_sweep(signal, SAMPLE_RATE, channel, expected_channels, Some(&device_id))
     })
     .await
     .map_err(|error| format!("校正后全屋扫描播放任务失败: {error}"))?;
@@ -1605,6 +1711,7 @@ async fn apply_correction(
         },
     );
     state.auth.require_pro().await?;
+    let _operation = acquire_audio_operation(&state)?;
     let output_device_id =
         output_device_id.ok_or_else(|| "请先选择要应用校正的输出设备".to_string())?;
     let correction = state
@@ -1701,6 +1808,7 @@ async fn load_saved_profile(
 }
 
 async fn apply_saved_profile_internal(state: &AppState, profile_id: &str) -> Result<(), String> {
+    let _operation = acquire_audio_operation(state)?;
     let profile = state.profiles.load(profile_id)?;
     let runtime_name = profile.name.clone();
     let eq_profile = eq_profile(
@@ -1821,6 +1929,7 @@ async fn set_correction_enabled(
         },
     );
     state.auth.require_pro().await?;
+    let _operation = acquire_audio_operation(&state)?;
     state.eq_backend.set_enabled(enabled).await?;
     let _ = refresh_tray(&app).await;
     operation.finish(true);
@@ -1991,6 +2100,7 @@ fn create_tray(app: &tauri::App) -> tauri::Result<()> {
                     let state = app.state::<Arc<AppState>>().inner().clone();
                     tauri::async_runtime::spawn(async move {
                         if state.auth.require_pro().await.is_ok() {
+                            let Ok(_operation) = acquire_audio_operation(&state) else { return; };
                             let profiles = state.profiles.list().unwrap_or_default();
                             let active_output = profiles
                                 .iter()
@@ -2416,6 +2526,7 @@ fn main() {
             if !coexistence_smoke {
                 tauri::async_runtime::spawn(async move {
                     if state.auth.require_pro().await.is_err() {
+                        let _operation = state.hdmi_operation.clone().lock_owned().await;
                         let _ = state.eq_backend.set_enabled(false).await;
                     }
                 });
