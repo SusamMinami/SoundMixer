@@ -37,6 +37,12 @@ pub struct UpmixConfig {
 }
 
 impl UpmixConfig {
+    /// Stored HF preference is independent from the active route. Music
+    /// and Ambient may restore; Cinema always bypasses restoration.
+    pub fn effective_hf_restore_enabled(&self) -> bool {
+        matches!(self.mode, UpmixMode::Music | UpmixMode::Ambient) && self.hf_restore_enabled
+    }
+
     pub fn preset(mode: UpmixMode, sample_rate: u32) -> Self {
         let (center_gain_db, surround_gain_db, center_focus, ambience, output_gain_db) = match mode
         {
@@ -114,7 +120,7 @@ impl StereoUpmixer {
         let forward = planner.plan_fft_forward(config.fft_size);
         let inverse = planner.plan_fft_inverse(config.fft_size);
         let overlap = std::array::from_fn(|_| vec![0.0; config.fft_size]);
-        let hf_restore = if config.hf_restore_enabled {
+        let hf_restore = if config.effective_hf_restore_enabled() {
             let mut dsp = HfRestoreDsp::new(config.sample_rate);
             dsp.set_source_is_lossy(true);
             dsp.set_config(HfRestoreConfig {
@@ -153,6 +159,25 @@ impl StereoUpmixer {
         self.config
     }
 
+    /// Update scene controls without rebuilding FFT plans, allocating a
+    /// harmonic exciter, or changing the existing latency geometry. A newly
+    /// enabled exciter that was not prepared at construction requires a
+    /// normal stream restart.
+    pub fn update_realtime_controls(&mut self, config: UpmixConfig) -> bool {
+        if config.sample_rate != self.config.sample_rate || config.fft_size != self.config.fft_size {
+            return false;
+        }
+        let previously_enabled = self.config.effective_hf_restore_enabled();
+        let now_enabled = config.effective_hf_restore_enabled();
+        if !previously_enabled && now_enabled {
+            if let Some(hf) = self.hf_restore.as_mut() {
+                hf.reset();
+            }
+        }
+        self.config = config;
+        true
+    }
+
     pub fn latency_samples(&self) -> usize {
         self.config.fft_size - self.hop_size
     }
@@ -176,8 +201,9 @@ impl StereoUpmixer {
         if input.len() % 2 != 0 {
             return Err(UpmixError::InvalidInput);
         }
+        let hf_allowed = self.config.effective_hf_restore_enabled();
         let restored: &[f32] = match self.hf_restore.as_mut() {
-            Some(hf) if hf.is_active() => {
+            Some(hf) if hf_allowed && hf.is_active() => {
                 if self.hf_scratch.len() != input.len() {
                     self.hf_scratch.resize(input.len(), 0.0);
                 }
@@ -455,6 +481,52 @@ mod tests {
         assert_eq!(output.len() % OUTPUT_CHANNELS, 0);
         assert!(output.iter().all(|sample| sample.is_finite()));
         assert!(output.iter().any(|sample| sample.abs() > 1e-5));
+    }
+
+    #[test]
+    fn hf_scene_policy_preserves_user_preference_and_cinema_is_bit_exact() {
+        let input: Vec<f32> = (0..48_000usize).flat_map(|i| {
+            let t = i as f32 / 48_000.0;
+            let sample = (std::f32::consts::TAU * 1_000.0 * t).sin() * 0.15
+                + (std::f32::consts::TAU * 7_000.0 * t).sin() * 0.2;
+            [sample, sample]
+        }).collect();
+        for mode in [UpmixMode::Music, UpmixMode::Cinema, UpmixMode::Ambient] {
+            let off = UpmixConfig::preset(mode, 48_000);
+            let mut on = off;
+            on.hf_restore_enabled = true;
+            assert!(!off.effective_hf_restore_enabled());
+            let enabled = mode != UpmixMode::Cinema;
+            assert_eq!(on.effective_hf_restore_enabled(), enabled);
+            assert_eq!(StereoUpmixer::new(on).unwrap().hf_restore.is_some(), enabled);
+            let dry = upmix_stereo(&input, off).unwrap();
+            let actual = upmix_stereo(&input, on).unwrap();
+            if enabled {
+                assert!(actual.iter().zip(&dry).any(|(a,b)| (a-b).abs() > 1e-6));
+            } else {
+                assert_eq!(actual, dry, "Cinema must not apply harmonic fallback");
+                assert!(on.hf_restore_enabled, "stored preference remains on");
+            }
+        }
+        let mut music = UpmixConfig::preset(UpmixMode::Music, 48_000);
+        music.hf_restore_enabled = true;
+        let mut up = StereoUpmixer::new(music).unwrap();
+        up.process_interleaved(&input).unwrap();
+        let old_hf_scratch = up.hf_scratch.clone();
+        let mut cinema = music;
+        cinema.mode = UpmixMode::Cinema;
+        assert!(up.update_realtime_controls(cinema));
+        up.process_interleaved(&input).unwrap();
+        assert_eq!(up.hf_scratch, old_hf_scratch, "Cinema skipped harmonic process");
+        assert_eq!(up.latency_samples(), 1024);
+        let mut ambient = cinema;
+        ambient.mode = UpmixMode::Ambient;
+        assert!(up.update_realtime_controls(ambient));
+        assert!(up.config().effective_hf_restore_enabled());
+        let mut unsupported = ambient;
+        unsupported.fft_size = 1024;
+        assert!(!up.update_realtime_controls(unsupported));
+        assert_eq!(up.config().fft_size, 2048);
     }
 
     #[test]

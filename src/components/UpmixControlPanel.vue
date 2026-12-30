@@ -117,10 +117,10 @@
           <span class="switch-track" aria-hidden="true"></span>
         </span>
       </label>
-      <label class="quality-option">
-        <span>高频修复</span>
+      <label class="quality-option" :title="mode !== 'cinema' ? '音乐、氛围模式可按需进行高频修复' : '电影模式禁用高频修复；音乐、氛围模式的偏好保留'">
+        <span>{{ mode !== 'cinema' ? '高频修复' : '高频修复（音乐、氛围可用）' }}</span>
         <span class="switch-control">
-          <input v-model="hfRestoreEnabled" type="checkbox" :disabled="busy || isRunning">
+          <input v-model="effectiveHfRestore" type="checkbox" :disabled="busy || isRunning || mode === 'cinema'">
           <span class="switch-track" aria-hidden="true"></span>
         </span>
       </label>
@@ -233,7 +233,13 @@ const mode = ref<UpmixMode>('music')
 const outputMode = ref<AudioOutputMode>('auto')
 const captureDeviceId = ref('')
 const lfeEnabled = ref(false)
+// Saved preference remains unchanged in Cinema; display the actual effective
+// state and restore the preference in Music/Ambient.
 const hfRestoreEnabled = ref(false)
+const effectiveHfRestore = computed({
+  get: () => mode.value !== 'cinema' && hfRestoreEnabled.value,
+  set: (enabled: boolean) => { if (mode.value !== 'cinema') hfRestoreEnabled.value = enabled },
+})
 const captureSource = ref('')
 const sourceOptions = computed(() => props.outputs.filter(o =>
   o.id !== props.selectedOutput?.id && o.channels === 2 && o.sample_rate === 48000))

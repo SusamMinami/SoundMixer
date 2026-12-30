@@ -961,7 +961,7 @@ impl RealtimeUpmixRouter {
         }
         validate_upmix_config(config)?;
         let latency_frames = config.fft_size;
-        let hf_stream = if config.hf_restore_enabled {
+        let hf_stream = if config.effective_hf_restore_enabled() {
             dsp_core::default_model_path().and_then(|path| {
                 NeuralHfStream::new(config.sample_rate, &path, 2).ok()
             })

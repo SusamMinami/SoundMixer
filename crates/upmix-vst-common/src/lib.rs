@@ -164,7 +164,9 @@ impl PluginParameters for UpmixParameters {
                 }
             }
             5 => {
-                if self.hf.get() >= 0.5 {
+                // This parameter is the saved preference; Cinema always
+                // displays Off even if Music/Ambient was previously On.
+                if self.config(48_000).effective_hf_restore_enabled() {
                     "On".to_string()
                 } else {
                     "Off".to_string()
@@ -194,7 +196,7 @@ impl<const CHANNELS: usize, const QUAD: bool> TuningExpertUpmix<CHANNELS, QUAD> 
         let mut config = self.parameters.config(self.sample_rate);
         self.hf_stream = None;
         self.neural_delay = 0;
-        if config.hf_restore_enabled {
+        if config.effective_hf_restore_enabled() {
             // Prefer the neural model shipped next to the DLL; when it is
             // missing or fails to load, keep the built-in harmonic exciter.
             if let Some(path) = model_path_for_plugin() {
@@ -213,6 +215,25 @@ impl<const CHANNELS: usize, const QUAD: bool> TuningExpertUpmix<CHANNELS, QUAD> 
         self.bypass_queue
             .resize((LATENCY_SAMPLES + self.neural_delay) * CHANNELS, 0.0);
         self.multichannel_hold_samples = 0;
+    }
+
+    /// Parameter writes can arrive during processing. Apply inexpensive
+    /// controls at the next callback, but never rebuild FFT plans or start
+    /// a different latency epoch there. When Cinema or HF-off is selected,
+    /// retire the model and retain its aligned dry stream until normal
+    /// resume/rebuild. Re-enabling HF requires that normal lifecycle.
+    fn apply_runtime_parameters(&mut self) {
+        let mut config = self.parameters.config(self.sample_rate);
+        if let Some(stream) = self.hf_stream.as_ref() {
+            if !config.effective_hf_restore_enabled() {
+                stream.disable_repair();
+            }
+            // The reserved neural stream owns restoration/delay; do not
+            // additionally enable a harmonic exciter inside the upmixer.
+            config.hf_restore_enabled = false;
+        }
+        let updated = self.upmixer.update_realtime_controls(config);
+        debug_assert!(updated);
     }
 
     fn queue_rendered(&mut self) {
@@ -304,6 +325,7 @@ impl<const CHANNELS: usize, const QUAD: bool> Plugin for TuningExpertUpmix<CHANN
             return;
         }
 
+        self.apply_runtime_parameters();
         let auxiliary_power = (2..CHANNELS)
             .flat_map(|channel| inputs.get(channel).iter().copied())
             .map(|sample| (sample as f64).powi(2))
@@ -338,9 +360,9 @@ impl<const CHANNELS: usize, const QUAD: bool> Plugin for TuningExpertUpmix<CHANN
                 enhanced_scratch.extend_from_slice(stereo_scratch);
                 if let Some(stream) = hf_stream.as_mut() {
                     let _ = stream.push(stereo_scratch);
-                    // Frames that are not ready keep the dry stereo input
-                    // (graceful degradation); the worker error is cleared here
-                    // and the stream is disabled below.
+                    // The stream fills corresponding fixed-delay dry
+                    // samples during loading, failure, policy disable and
+                    // worker underrun; never substitute undelayed input.
                     let _ = stream.pull_into(enhanced_scratch);
                     if stream.has_failed() {
                         let _ = stream.take_error();
@@ -357,9 +379,8 @@ impl<const CHANNELS: usize, const QUAD: bool> Plugin for TuningExpertUpmix<CHANN
                 .process_interleaved_into(source, rendered_scratch)
                 .is_ok()
         };
-        if self.hf_stream.as_ref().is_some_and(NeuralHfStream::has_failed) {
-            self.hf_stream = None;
-        }
+        // Keep the reserved delay until normal resume/rebuild. Dropping the
+        // stream here would de-align the VST wet/bypass queues and host PDC.
         if upmixed {
             self.queue_rendered();
         }
@@ -381,3 +402,130 @@ impl<const CHANNELS: usize, const QUAD: bool> Plugin for TuningExpertUpmix<CHANN
 
 pub type Upmix51Plugin = TuningExpertUpmix<6, false>;
 pub type Upmix40Plugin = TuningExpertUpmix<4, true>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vst::host::HostBuffer;
+    static MODEL_PATH_TEST_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    struct ModelPathGuard(Option<std::ffi::OsString>);
+    impl ModelPathGuard {
+        fn set() -> Self {
+            let old = std::env::var_os("TUNING_EXPERT_HF_MODEL");
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../models/north-star-hf-44k.onnx");
+            assert!(path.is_file());
+            std::env::set_var("TUNING_EXPERT_HF_MODEL", path);
+            Self(old)
+        }
+    }
+    impl Drop for ModelPathGuard {
+        fn drop(&mut self) {
+            if let Some(old) = &self.0 {
+                std::env::set_var("TUNING_EXPERT_HF_MODEL", old);
+            } else {
+                std::env::remove_var("TUNING_EXPERT_HF_MODEL");
+            }
+        }
+    }
+
+    fn callback<const CHANNELS:usize,const QUAD:bool>(
+        plugin:&mut TuningExpertUpmix<CHANNELS,QUAD>, frames:usize,
+        multichannel:bool, impulse:Option<usize>,
+    )->Vec<Vec<f32>>{
+        let mut inputs=vec![vec![0.0f32;frames];CHANNELS];
+        if let Some(i)=impulse {
+            inputs[0][i]=0.5;
+            inputs[1][i]=0.5;
+            if multichannel {inputs[2][i]=0.5;}
+        }
+        let mut outputs=vec![vec![0.0f32;frames];CHANNELS];
+        let mut buffer=HostBuffer::<f32>::new(CHANNELS,CHANNELS);
+        plugin.process(&mut buffer.bind(&inputs,&mut outputs));
+        outputs
+    }
+
+    fn scene_matrix<const CHANNELS:usize,const QUAD:bool>() {
+        let mut plugin=TuningExpertUpmix::<CHANNELS,QUAD>::new(HostCallback::default());
+        plugin.set_block_size(512);
+        for (mode_value,mode) in [(0.0,UpmixMode::Music),(0.5,UpmixMode::Cinema),(1.0,UpmixMode::Ambient)] {
+            for pref in [0.0,1.0] {
+                plugin.parameters.set_parameter(0,mode_value);
+                plugin.parameters.set_parameter(5,pref);
+                plugin.resume();
+                let allowed=pref==1.0&&mode!=UpmixMode::Cinema;
+                assert_eq!(plugin.upmixer.config().mode,mode);
+                assert_eq!(plugin.hf_stream.is_some(),allowed);
+                assert_eq!(plugin.neural_delay>0,allowed);
+                assert_eq!(plugin.parameters.get_parameter(5),pref);
+                assert_eq!(plugin.parameters.get_parameter_text(5),if allowed{"On"}else{"Off"});
+                let latency=plugin.get_info().initial_delay as usize;
+                assert_eq!(latency,LATENCY_SAMPLES+plugin.neural_delay);
+                // Both stereo upmix and native multichannel bypass use the
+                // same advertised delay; prove with host-buffer callbacks.
+                let mut wet=Vec::new();
+                let mut dry=Vec::new();
+                for multichannel in [false,true] {
+                    plugin.resume();
+                    let mut samples=Vec::new();
+                    let impulse_at=1024usize;
+                    for offset in (0..8192usize).step_by(512) {
+                        let at=if offset<=impulse_at&&impulse_at<offset+512{Some(impulse_at-offset)}else{None};
+                        let out=callback(&mut plugin,512,multichannel,at);
+                        let channel=if multichannel {2} else if QUAD {0} else {2};
+                        samples.extend_from_slice(&out[channel]);
+                    }
+                    let peak=samples.iter().enumerate().max_by(|(_,a),(_,b)|a.abs().total_cmp(&b.abs())).unwrap().0;
+                    assert!(peak.abs_diff(impulse_at+latency)<=2,"mode={mode:?} stereo/bypass={multichannel} peak={peak} expected={}",impulse_at+latency);
+                    if multichannel {dry=samples;}else{wet=samples;}
+                }
+                assert!(wet.iter().any(|v|v.abs()>1e-4)&&dry.iter().any(|v|v.abs()>1e-4));
+            }
+        }
+    }
+
+    #[test]
+    fn vst_scene_policy_and_callback_latency_matrix() {
+        let _serial_guard=MODEL_PATH_TEST_MUTEX.lock().unwrap();
+        let _model_guard=ModelPathGuard::set();
+        scene_matrix::<6,false>();
+        scene_matrix::<4,true>();
+    }
+
+    #[test]
+    fn vst_live_cinema_change_does_not_rebuild_or_shift_delay() {
+        let _serial_guard=MODEL_PATH_TEST_MUTEX.lock().unwrap();
+        let _model_guard=ModelPathGuard::set();
+        let mut plugin=TuningExpertUpmix::<6,false>::new(HostCallback::default());
+        plugin.parameters.set_parameter(5,1.0);
+        plugin.resume();
+        let delay=plugin.neural_delay;
+        assert!(delay>0);
+        let latency=plugin.get_info().initial_delay;
+        plugin.parameters.set_parameter(0,1.0); // Ambient still permits HF.
+        let _=callback(&mut plugin,512,false,None);
+        assert_eq!(plugin.upmixer.config().mode,UpmixMode::Ambient);
+        assert_eq!(plugin.get_info().initial_delay,latency);
+        plugin.parameters.set_parameter(0,0.5); // Cinema stops restoration.
+        let _=callback(&mut plugin,512,false,None);
+        assert_eq!(plugin.upmixer.config().mode,UpmixMode::Cinema);
+        assert_eq!(plugin.get_info().initial_delay,latency);
+        assert!(plugin.hf_stream.is_some()); // retained aligned dry epoch
+        assert!(!plugin.hf_stream.as_ref().unwrap().is_neural_active());
+        // External live return cannot silently add/drop latency or restart an
+        // expensive model. Normal resume rebuilds and applies saved preference.
+        plugin.parameters.set_parameter(0,0.0);
+        let _=callback(&mut plugin,512,false,None);
+        assert_eq!(plugin.parameters.get_parameter(5),1.0);
+        assert_eq!(plugin.get_info().initial_delay,latency);
+        plugin.parameters.set_parameter(0,0.5);
+        plugin.resume();
+        assert!(plugin.hf_stream.is_none());
+        assert_eq!(plugin.get_info().initial_delay,LATENCY_SAMPLES as i32);
+        plugin.parameters.set_parameter(0,1.0);
+        plugin.resume();
+        assert!(plugin.hf_stream.is_some());
+        assert_eq!(plugin.get_info().initial_delay,latency);
+    }
+}

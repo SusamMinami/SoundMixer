@@ -566,7 +566,7 @@ fn vst_upmix_line(path: &Path, config: UpmixConfig) -> String {
     let surround = ((config.surround_gain_db + 12.0) / 11.0).clamp(0.0, 1.0);
     let ambience = ((config.ambience - 0.2) / 0.8).clamp(0.0, 1.0);
     let lfe = if config.lfe_enabled { 1.0 } else { 0.0 };
-    let hf = if config.hf_restore_enabled { 1.0 } else { 0.0 };
+    let hf = if config.effective_hf_restore_enabled() { 1.0 } else { 0.0 };
     let path = path.to_string_lossy().replace('"', "");
     format!(
         "VSTPlugin: Library \"{path}\" Mode {mode:.6} Center {center:.6} Surround {surround:.6} Ambience {ambience:.6} LFE {lfe:.1} HF {hf:.1}"
@@ -695,6 +695,20 @@ mod tests {
         backend.set_enabled(true).await.unwrap();
         assert!(backend.status(None).await.enabled);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn apo_vst_line_hf_scene_policy_bits_ut() {
+        for mode in [UpmixMode::Music, UpmixMode::Cinema, UpmixMode::Ambient] {
+            for preference in [false, true] {
+                let mut config = UpmixConfig::preset(mode, 48_000);
+                config.hf_restore_enabled = preference;
+                let line = vst_upmix_line(Path::new("test.dll"), config);
+                let expected = if preference && mode != UpmixMode::Cinema { "HF 1.0" } else { "HF 0.0" };
+                assert!(line.ends_with(expected), "{line}");
+                assert_eq!(config.hf_restore_enabled, preference);
+            }
+        }
     }
 
     #[tokio::test]
