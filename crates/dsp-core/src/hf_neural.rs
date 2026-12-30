@@ -15,15 +15,13 @@
 //!   from a one-off calibration of the inference time on the actual execution
 //!   provider (DirectML preferred, CPU fallback).
 //!
-//! The streamer also auto-detects the source quality using the model itself:
-//! every 62.5 ms one window is run through the model and the high-band energy
-//! gain (model output / model input, 11-20 kHz) is compared against the mid
-//! band (2-8 kHz). If the model consistently predicts a large high-frequency
-//! gain (a band-limited or lossy source) the neural path is enabled; if the
-//! model barely changes the signal (healthy full-band content) the stream stays
-//! bypassed and outputs dry audio, avoiding both hardware cost and any
-//! alteration of already-good audio. All output frames still go through the
-//! same fixed delay so switching modes never changes latency.
+//! Every 62.5 ms the streamer examines the input spectrum for a persistent,
+//! abrupt cutoff at or below 13 kHz. Two consecutive deficit probes enable the
+//! neural path; four non-deficit/indeterminate probes bypass it. This is a
+//! conservative restoration eligibility heuristic, not a codec identifier or
+//! proof of audio quality. Independent stereo power avoids phase cancellation.
+//! Bypassed probes do not invoke the neural model. Both paths retain the same
+//! fixed delay so switching modes never changes latency.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -56,12 +54,12 @@ const CALIBRATION_ITERATIONS: usize = 24;
 const PROBE_INTERVAL_SECONDS: f64 = 0.0625;
 const PROBE_DEFICIT_STREAK: u32 = 2;
 const PROBE_HEALTHY_STREAK: u32 = 4;
-const PROBE_DEFICIT_DB: f64 = 3.0;
-const PROBE_HEALTHY_DB: f64 = 1.0;
-const PROBE_MID_LOW_HZ: f64 = 2_000.0;
-const PROBE_MID_HIGH_HZ: f64 = 8_000.0;
-const PROBE_HF_LOW_HZ: f64 = 11_000.0;
-const PROBE_HF_HIGH_HZ: f64 = 20_000.0;
+const PROBE_EDGE_HZ: [f64; 4] = [8_000.0, 10_000.0, 12_000.0, 13_000.0];
+const PROBE_BAND_HZ: f64 = 2_000.0;
+const PROBE_MIN_PRE_MID_DB: f64 = -35.0;
+const PROBE_MIN_EDGE_DROP_DB: f64 = 12.0;
+const PROBE_MIN_CURVATURE_DB: f64 = 6.0;
+const PROBE_MIN_TAIL_DROP_DB: f64 = 20.0;
 const KERNEL_HALF_WIDTH: f64 = 12.0;
 
 /// Process-wide default neural model path. The Tauri application and the VST
@@ -115,6 +113,90 @@ fn ort_environment() -> Result<ort::environment::Environment, NeuralHfError> {
         .map_err(|e| NeuralHfError::ModelLoad(e.to_string()))?;
     let _ = ENVIRONMENT.set(environment.clone());
     Ok(environment)
+}
+
+/// Input-only, fixed-rate spectral cutoff eligibility. Power is averaged per
+/// FFT bin; compare adjacent equal-width bands and require evidence of an
+/// abrupt edge, not merely natural treble rolloff or quiet/sparse audio.
+fn spectral_cutoff_deficit(power: &[f64]) -> Option<bool> {
+    if power.len() != MODEL_WINDOW_FRAMES / 2 + 1
+        || power.iter().any(|v| !v.is_finite() || *v < 0.0)
+    {
+        return None;
+    }
+    let bin_hz = MODEL_SAMPLE_RATE as f64 / MODEL_WINDOW_FRAMES as f64;
+    let mean = |lo: f64, hi: f64| {
+        let mut sum = 0.0;
+        let mut count = 0;
+        for (i, &value) in power.iter().enumerate() {
+            let hz = i as f64 * bin_hz;
+            if hz >= lo && hz < hi {
+                sum += value;
+                count += 1;
+            }
+        }
+        sum / (count.max(1) as f64)
+    };
+    let mid = mean(2_000.0, 8_000.0);
+    if mid < 1e-9 {
+        return None;
+    }
+    let floor = (mid * 1e-12).max(1e-12);
+    let db = |x: f64, y: f64| 10.0 * (x.max(floor) / y.max(floor)).log10();
+    for edge in PROBE_EDGE_HZ {
+        let prev = mean(edge - 2.0 * PROBE_BAND_HZ, edge - PROBE_BAND_HZ);
+        let pre = mean(edge - PROBE_BAND_HZ, edge);
+        let post = mean(edge, edge + PROBE_BAND_HZ);
+        let tail = mean(edge + PROBE_BAND_HZ, edge + 2.0 * PROBE_BAND_HZ);
+        let drop = db(pre, post);
+        if db(pre, mid) >= PROBE_MIN_PRE_MID_DB
+            && drop >= PROBE_MIN_EDGE_DROP_DB
+            && drop - db(prev, pre) >= PROBE_MIN_CURVATURE_DB
+            && db(pre, tail) >= PROBE_MIN_TAIL_DROP_DB
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// Independent stereo channel power avoids anti-phase cancellation.
+fn input_cutoff_deficit(input: &[f32], fft: &dyn Fft<f32>) -> Option<bool> {
+    let n = MODEL_WINDOW_FRAMES;
+    if input.len() != n * 2 || input.iter().any(|x| !x.is_finite()) {
+        return None;
+    }
+    let mut power = vec![0.0f64; n / 2 + 1];
+    let mut buf = vec![Complex32::new(0.0, 0.0); n];
+    for channel in 0..2 {
+        for (slot, &sample) in buf
+            .iter_mut()
+            .zip(&input[channel * n..(channel + 1) * n])
+        {
+            *slot = Complex32::new(sample, 0.0);
+        }
+        fft.process(&mut buf);
+        for (sum, bin) in power.iter_mut().zip(&buf) {
+            *sum += 0.5 * (bin.norm_sqr() as f64);
+        }
+    }
+    spectral_cutoff_deficit(&power)
+}
+
+fn advance_probe_streaks(
+    deficit: Option<bool>,
+    deficit_streak: &mut u32,
+    healthy_streak: &mut u32,
+) {
+    if deficit == Some(true) {
+        *deficit_streak = deficit_streak.saturating_add(1).min(PROBE_DEFICIT_STREAK);
+        *healthy_streak = 0;
+    } else {
+        // Unknown/quiet frames break the deficit streak. A bounded
+        // four-probe release avoids leaving the model on during silence.
+        *healthy_streak = healthy_streak.saturating_add(1).min(PROBE_HEALTHY_STREAK);
+        *deficit_streak = 0;
+    }
 }
 
 /// Native window geometry at a host sample rate. The model window is 1024
@@ -487,46 +569,9 @@ impl WindowProcessor {
         self.infer(start, g_start)
     }
 
-    /// True when the model predicts a meaningful high-frequency gain over the
-    /// mid band (low-quality/band-limited source), false for healthy content,
-    /// None when the window has no usable mid band (silence).
+    /// Inspect input only, including independent stereo channel power.
     fn probe_deficit(&self) -> Option<bool> {
-        let (mid_in, hf_in) = self.band_energies(&self.model_in);
-        if mid_in < 1e-9 {
-            return None;
-        }
-        let (_mid_out, hf_out) = self.band_energies(&self.model_out);
-        let eps = mid_in * 1e-12;
-        let gain_db = 10.0 * ((hf_out + eps) / (hf_in + eps)).log10();
-        if gain_db >= PROBE_DEFICIT_DB {
-            Some(true)
-        } else if gain_db <= PROBE_HEALTHY_DB {
-            Some(false)
-        } else {
-            None
-        }
-    }
-
-    fn band_energies(&self, data: &[f32]) -> (f64, f64) {
-        let n = MODEL_WINDOW_FRAMES;
-        let mut buf: Vec<Complex32> = (0..n)
-            .map(|i| Complex32::new(0.5 * (data[i] + data[n + i]), 0.0))
-            .collect();
-        self.fft.process(&mut buf);
-        let mut mid = 0.0f64;
-        let mut hf = 0.0f64;
-        let bin_hz = MODEL_SAMPLE_RATE as f64 / n as f64;
-        for (k, bin) in buf.iter().enumerate().skip(1).take(n / 2) {
-            let hz = k as f64 * bin_hz;
-            let energy = bin.norm_sqr() as f64;
-            if (PROBE_MID_LOW_HZ..=PROBE_MID_HIGH_HZ).contains(&hz) {
-                mid += energy;
-            }
-            if (PROBE_HF_LOW_HZ..=PROBE_HF_HIGH_HZ).contains(&hz) {
-                hf += energy;
-            }
-        }
-        (mid, hf)
+        input_cutoff_deficit(&self.model_in, self.fft.as_ref())
     }
 
     fn calibrate(&mut self) -> Result<(f64, f64), NeuralHfError> {
@@ -855,25 +900,15 @@ fn worker_loop(mut processor: WindowProcessor, shared: Arc<Shared>) {
         }
         let g_start = processor.g_start_for(start);
         processor.prepare_input(start, |i| get(i, 0), |i| get(i, 1));
-        if let Err(error) = processor.infer(start, g_start) {
-            fail_stream(&shared, error);
-            return;
-        }
         let mut activated_now = false;
         let mut bypassed_now = false;
         if probe_due {
             next_probe = s + probe_every;
-            match processor.probe_deficit() {
-                Some(true) => {
-                    deficit_streak += 1;
-                    healthy_streak = 0;
-                }
-                Some(false) => {
-                    healthy_streak += 1;
-                    deficit_streak = 0;
-                }
-                None => {}
-            }
+            advance_probe_streaks(
+                processor.probe_deficit(),
+                &mut deficit_streak,
+                &mut healthy_streak,
+            );
             if !neural && deficit_streak >= PROBE_DEFICIT_STREAK {
                 neural = true;
                 deficit_streak = 0;
@@ -895,6 +930,10 @@ fn worker_loop(mut processor: WindowProcessor, shared: Arc<Shared>) {
             }
         }
         if neural {
+            if let Err(error) = processor.infer(start, g_start) {
+                fail_stream(&shared, error);
+                return;
+            }
             acc.accumulate(
                 start,
                 &analysis,
@@ -1071,6 +1110,79 @@ impl Drop for NeuralHfStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn synthetic_power(cutoff: Option<f64>) -> Vec<f64> {
+        (0..=MODEL_WINDOW_FRAMES / 2)
+            .map(|i| {
+                let hz = i as f64 * MODEL_SAMPLE_RATE as f64 / MODEL_WINDOW_FRAMES as f64;
+                match cutoff {
+                    // Squared magnitude of zero-phase eighth-order Butterworth.
+                    Some(fc) => (1.0 + (hz / fc).powi(16)).powi(-2),
+                    None => 1.0,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cutoff_probe_discriminates_severe_and_mild_band_limits() {
+        assert_eq!(spectral_cutoff_deficit(&synthetic_power(Some(12_000.0))), Some(true));
+        assert_eq!(spectral_cutoff_deficit(&synthetic_power(Some(8_000.0))), Some(true));
+        assert_eq!(spectral_cutoff_deficit(&synthetic_power(Some(16_000.0))), Some(false));
+        assert_eq!(spectral_cutoff_deficit(&synthetic_power(None)), Some(false));
+    }
+
+    #[test]
+    fn cutoff_probe_rejects_silence_smooth_rolloff_and_invalid_power() {
+        assert_eq!(spectral_cutoff_deficit(&vec![0.0; MODEL_WINDOW_FRAMES / 2 + 1]), None);
+        let smooth: Vec<f64> = (0..=MODEL_WINDOW_FRAMES / 2)
+            .map(|i| 1.0 / (i as f64 + 1.0).powi(2))
+            .collect();
+        assert_eq!(spectral_cutoff_deficit(&smooth), Some(false));
+        let mut invalid = synthetic_power(None);
+        invalid[20] = f64::NAN;
+        assert_eq!(spectral_cutoff_deficit(&invalid), None);
+    }
+
+    #[test]
+    fn cutoff_probe_detects_antiphase_stereo_without_mono_cancellation() {
+        let n = MODEL_WINDOW_FRAMES;
+        let mut planner = FftPlanner::<f32>::new();
+        let fft = planner.plan_fft_forward(n);
+        let ifft = planner.plan_fft_inverse(n);
+        let mut spectrum: Vec<Complex32> = (0..n)
+            .map(|i| {
+                let hz = i.min(n - i) as f64 * MODEL_SAMPLE_RATE as f64 / n as f64;
+                Complex32::new(if hz < 12_000.0 { 1.0 } else { 0.0 }, 0.0)
+            })
+            .collect();
+        ifft.process(&mut spectrum);
+        let left: Vec<f32> = spectrum.iter().map(|x| x.re / n as f32).collect();
+        let mut anti = left.clone();
+        anti.extend(left.iter().map(|&x| -x));
+        assert_eq!(input_cutoff_deficit(&anti, fft.as_ref()), Some(true));
+        let mut impulse = vec![0.0; n * 2];
+        impulse[0] = 1.0;
+        impulse[n] = -1.0;
+        assert_eq!(input_cutoff_deficit(&impulse, fft.as_ref()), Some(false));
+    }
+
+    #[test]
+    fn cutoff_probe_streaks_require_consecutive_deficits_and_release_on_silence() {
+        let (mut deficit, mut healthy) = (0, 0);
+        advance_probe_streaks(Some(true), &mut deficit, &mut healthy);
+        assert_eq!((deficit, healthy), (1, 0));
+        advance_probe_streaks(None, &mut deficit, &mut healthy);
+        assert_eq!((deficit, healthy), (0, 1));
+        for _ in 0..3 {
+            advance_probe_streaks(Some(true), &mut deficit, &mut healthy);
+        }
+        assert_eq!((deficit, healthy), (PROBE_DEFICIT_STREAK, 0));
+        for _ in 0..5 {
+            advance_probe_streaks(None, &mut deficit, &mut healthy);
+        }
+        assert_eq!((deficit, healthy), (0, PROBE_HEALTHY_STREAK));
+    }
 
     fn model_path() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
