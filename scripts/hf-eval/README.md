@@ -54,3 +54,42 @@ Reproduce historical baseline with:
 
 Reproduce cutoff candidates with:
     & D:\north-star-training\.venv\Scripts\python.exe scripts/hf-eval/cutoff_probe.py --training-root D:\north-star-training --split D:\north-star-training\runs\audit-20261230\source-split-v1.json --output D:\north-star-training\runs\audit-20261230\cutoff-probe-new.json
+
+## Realtime hot-path benchmark (Windows, 2026-12-30)
+
+Run the ignored synthetic real-model test in the optimized profile:
+
+    cargo test --offline --release --manifest-path crates/dsp-core/Cargo.toml --features neural-hf --lib benchmark_neural_window_hot_path -- --ignored --nocapture --test-threads=1
+
+100 measured windows per rate after 12 warmups, one ORT intra-op thread, bundled
+weights unchanged, deterministic synthetic stereo noise, no audio device, no
+network or file output. Windows desktop had other workloads active. These are
+observed wall-clock kernel timings, not measured CPU/GPU utilization or physical
+output delay. Baseline measured the signal path at 35daee0 (same local benchmark);
+optimized run additionally reports startup p90 including the periodic cutoff probe.
+
+| Host rate | Before p50 (ms) | After p50 (ms) | Before p90 (ms) | After p90 (ms) | Calibrated fixed delay (ms) |
+|---|---:|---:|---:|---:|---:|
+| 44.1 kHz | 3.030 | 1.214 | 5.905 | 1.661 | 27.324 |
+| 48 kHz | 3.243 | 1.305 | 3.706 | 1.883 | 28.312 |
+| 96 kHz | 7.894 | 1.515 | 10.436 | 1.913 | 28.427 |
+| 192 kHz | 19.623 | 2.721 | 23.713 | 6.679 | 29.005 |
+
+Optimizations: bypass resampling at model rate; exact rational phase cache for
+ordinary rates (bounded to 1024 phases; uncommon ratios use stack scratch);
+evaluate stereo with shared coefficients; borrow the model input tensor instead
+of cloning; reuse FFT and worker buffers; stop ONNX thread pool busy-spinning
+between inference calls. Startup latency calibration now includes preparation,
+inference, output resampling and periodic probe; unchanged model window and hop
+preserve the timing/OLA contract. The 192 kHz upper-tail timing remains variable;
+physical device and low-end hardware acceptance are still needed before a release.
+The model session is still loaded at stream construction; this is not lazy GPU
+allocation. Independent codec/audio validation remains a separate release gate.
+
+Regression: 33 passed, no failures; manual benchmark intentionally ignored by the
+ordinary suite and separately passed. Numerical comparison covers short-offset
+direct sinc vs cached/uncached stereo at 32/44.1/48/88.2/96/192 kHz and 48,001 Hz,
+including negative positions and phase invariance at a far-future frame offset.
+The model's 1024-frame 44.1 kHz window accounts for about 23.2 ms; shortening it
+would require separately validating a new model/overlap design, not just reducing
+the scheduling budget.

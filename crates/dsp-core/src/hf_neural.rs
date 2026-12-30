@@ -32,7 +32,7 @@ use std::time::Instant;
 
 use num_complex::Complex32;
 use ort::session::Session;
-use ort::value::Tensor;
+use ort::value::TensorRef;
 use rustfft::{Fft, FftPlanner};
 use thiserror::Error;
 
@@ -161,13 +161,24 @@ fn spectral_cutoff_deficit(power: &[f64]) -> Option<bool> {
 }
 
 /// Independent stereo channel power avoids anti-phase cancellation.
+#[cfg(test)]
 fn input_cutoff_deficit(input: &[f32], fft: &dyn Fft<f32>) -> Option<bool> {
+    let n = MODEL_WINDOW_FRAMES;
+    let mut power = vec![0.0; n / 2 + 1];
+    let mut buf = vec![Complex32::default(); n];
+    let mut scratch = vec![Complex32::default(); fft.get_inplace_scratch_len()];
+    input_cutoff_deficit_with_scratch(input, fft, &mut power, &mut buf, &mut scratch)
+}
+
+fn input_cutoff_deficit_with_scratch(
+    input: &[f32], fft: &dyn Fft<f32>, power: &mut [f64],
+    buf: &mut [Complex32], scratch: &mut [Complex32],
+) -> Option<bool> {
     let n = MODEL_WINDOW_FRAMES;
     if input.len() != n * 2 || input.iter().any(|x| !x.is_finite()) {
         return None;
     }
-    let mut power = vec![0.0f64; n / 2 + 1];
-    let mut buf = vec![Complex32::new(0.0, 0.0); n];
+    power.fill(0.0);
     for channel in 0..2 {
         for (slot, &sample) in buf
             .iter_mut()
@@ -175,12 +186,12 @@ fn input_cutoff_deficit(input: &[f32], fft: &dyn Fft<f32>) -> Option<bool> {
         {
             *slot = Complex32::new(sample, 0.0);
         }
-        fft.process(&mut buf);
-        for (sum, bin) in power.iter_mut().zip(&buf) {
+        fft.process_with_scratch(buf, scratch);
+        for (sum, bin) in power.iter_mut().zip(buf.iter()) {
             *sum += 0.5 * (bin.norm_sqr() as f64);
         }
     }
-    spectral_cutoff_deficit(&power)
+    spectral_cutoff_deficit(power)
 }
 
 fn advance_probe_streaks(
@@ -297,6 +308,7 @@ fn model_value(geo: &Geometry, get: impl Fn(i64) -> f32, g: i64) -> f32 {
     get(g)
 }
 
+#[cfg(test)]
 fn resample_to_model(
     geo: &Geometry,
     get: impl Fn(i64) -> f32,
@@ -335,6 +347,7 @@ fn resample_to_model(
     }
 }
 
+#[cfg(test)]
 fn resample_to_host(
     geo: &Geometry,
     get: impl Fn(i64) -> f32,
@@ -376,6 +389,116 @@ fn resample_to_host(
     }
 }
 
+// The windowed-sinc kernel is periodic at a rational sample-rate ratio.
+// Compute each phase once for ordinary audio rates; exotic rates use bounded
+// stack scratch rather than an unbounded table. Positions are integer/rational,
+// not absolute f32 sample indices (which lose fractional phase over time).
+const MAX_CACHED_PHASES: i64 = 1024; // includes the 640 phases at 192 kHz
+const MAX_KERNEL_RADIUS: usize = 53; // ceil(12 * 192000 / 44100)
+const MAX_KERNEL_TAPS: usize = 2 * MAX_KERNEL_RADIUS + 1;
+
+struct StereoResampler {
+    source_step: i64,
+    phase_count: i64,
+    cutoff: f32,
+    radius: i64,
+    table: Vec<f32>, // each row: taps in original order, then normalization
+}
+
+impl StereoResampler {
+    fn new(source_rate: u32, destination_rate: u32, cutoff: f32) -> Self {
+        let (mut a, mut b) = (source_rate as i64, destination_rate as i64);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        let source_step = source_rate as i64 / a;
+        let phase_count = destination_rate as i64 / a;
+        let radius = (KERNEL_HALF_WIDTH / cutoff as f64).ceil() as i64;
+        debug_assert!(radius as usize <= MAX_KERNEL_RADIUS);
+        let mut this = Self { source_step, phase_count, cutoff, radius, table: Vec::new() };
+        if phase_count <= MAX_CACHED_PHASES && source_step != phase_count {
+            let stride = this.stride();
+            this.table.reserve_exact(phase_count as usize * stride);
+            let mut row = [0.0f32; MAX_KERNEL_TAPS + 1];
+            for phase in 0..phase_count {
+                this.build_row(phase, &mut row[..stride]);
+                this.table.extend_from_slice(&row[..stride]);
+            }
+        }
+        this
+    }
+
+    fn stride(&self) -> usize {
+        (2 * self.radius + 2) as usize
+    }
+
+    fn build_row(&self, phase: i64, row: &mut [f32]) {
+        let frac = phase as f64 / self.phase_count as f64;
+        let centered = if phase * 2 >= self.phase_count { frac - 1.0 } else { frac };
+        let mut norm = 0.0f32;
+        for n in -self.radius..=self.radius {
+            let distance = (n as f64 - centered) as f32;
+            let normalized = distance * self.cutoff;
+            let w = if normalized.abs() > KERNEL_HALF_WIDTH as f32 {
+                0.0
+            } else {
+                let x = std::f64::consts::PI * normalized as f64;
+                let sinc = if normalized.abs() < 1e-6 { 1.0 } else { x.sin() / x };
+                let hann = 0.5 + 0.5 * (x / KERNEL_HALF_WIDTH).cos();
+                (sinc * hann * self.cutoff as f64) as f32
+            };
+            row[(n + self.radius) as usize] = w;
+            norm += w;
+        }
+        row[row.len() - 1] = norm;
+    }
+
+    fn sample(&self, index: i64, get: &impl Fn(i64) -> (f32, f32)) -> (f32, f32) {
+        if self.source_step == self.phase_count {
+            return get(index);
+        }
+        let product = index * self.source_step;
+        let phase = product.rem_euclid(self.phase_count);
+        let center = product.div_euclid(self.phase_count)
+            + i64::from(phase * 2 >= self.phase_count);
+        let stride = self.stride();
+        let mut scratch = [0.0f32; MAX_KERNEL_TAPS + 1];
+        let row = if self.table.is_empty() {
+            self.build_row(phase, &mut scratch[..stride]);
+            &scratch[..stride]
+        } else {
+            let start = phase as usize * stride;
+            &self.table[start..start + stride]
+        };
+        let mut l = 0.0f32;
+        let mut r = 0.0f32;
+        let first = center - self.radius;
+        for (offset, &weight) in row[..stride - 1].iter().enumerate() {
+            if weight == 0.0 {
+                continue;
+            }
+            let (sl, sr) = get(first + offset as i64);
+            l += sl * weight;
+            r += sr * weight;
+        }
+        let norm = row[stride - 1];
+        if norm.abs() > 1e-9 { (l / norm, r / norm) } else { (0.0, 0.0) }
+    }
+
+    fn process(
+        &self,
+        start: i64,
+        get: impl Fn(i64) -> (f32, f32),
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        debug_assert_eq!(left.len(), right.len());
+        for (j, (l, r)) in left.iter_mut().zip(right).enumerate() {
+            (*l, *r) = self.sample(start + j as i64, &get);
+        }
+    }
+}
+
 fn build_session(model_path: &Path, threads: usize) -> Result<Session, NeuralHfError> {
     if !model_path.is_file() {
         return Err(NeuralHfError::InvalidModelPath(
@@ -397,6 +520,12 @@ fn build_session(model_path: &Path, threads: usize) -> Result<Session, NeuralHfE
                     .map_err(|e| e.to_string())
             })
             .and_then(|builder| {
+                builder.with_intra_op_spinning(false).map_err(|e| e.to_string())
+            })
+            .and_then(|builder| {
+                builder.with_inter_op_spinning(false).map_err(|e| e.to_string())
+            })
+            .and_then(|builder| {
                 builder
                     .with_execution_providers([ort::ep::DirectML::default().build()])
                     .map_err(|e| e.to_string())
@@ -415,6 +544,10 @@ fn build_session(model_path: &Path, threads: usize) -> Result<Session, NeuralHfE
         .map_err(|e| NeuralHfError::ModelLoad(e.to_string()))?
         .with_intra_threads(threads.max(1))
         .map_err(|e| NeuralHfError::ModelLoad(e.to_string()))?
+        .with_intra_op_spinning(false)
+        .map_err(|e| NeuralHfError::ModelLoad(e.to_string()))?
+        .with_inter_op_spinning(false)
+        .map_err(|e| NeuralHfError::ModelLoad(e.to_string()))?
         .commit_from_file(model_path)
         .map_err(|e| NeuralHfError::ModelLoad(e.to_string()))
 }
@@ -428,10 +561,10 @@ fn run_model(session: &mut Session, input: &[f32], output: &mut [f32]) -> Result
             output.len()
         )));
     }
-    let tensor = Tensor::from_array(([2usize, MODEL_WINDOW_FRAMES], input.to_vec()))
+    let tensor = TensorRef::from_array_view(([2usize, MODEL_WINDOW_FRAMES], input))
         .map_err(|e| NeuralHfError::Inference(e.to_string()))?;
     let outputs = session
-        .run(ort::inputs!["wave" => &tensor])
+        .run(ort::inputs!["wave" => tensor])
         .map_err(|e| NeuralHfError::Inference(e.to_string()))?;
     let (shape, data) = outputs
         .get("enhanced")
@@ -461,6 +594,11 @@ struct WindowProcessor {
     session: Session,
     analysis: Vec<f32>,
     fft: Arc<dyn Fft<f32>>,
+    probe_power: Vec<f64>,
+    probe_buf: Vec<Complex32>,
+    probe_scratch: Vec<Complex32>,
+    to_model: StereoResampler,
+    to_host: StereoResampler,
     /// Model input, channel-major: `[left[1024], right[1024]]`.
     model_in: Vec<f32>,
     model_out: Vec<f32>,
@@ -476,12 +614,17 @@ impl WindowProcessor {
         let fft: Arc<dyn Fft<f32>> = planner.plan_fft_forward(MODEL_WINDOW_FRAMES);
         Ok(Self {
             analysis: analysis_window(geo.window),
+            to_model: StereoResampler::new(sample_rate, MODEL_SAMPLE_RATE, rate_cutoff(sample_rate)),
+            to_host: StereoResampler::new(MODEL_SAMPLE_RATE, sample_rate, rate_cutoff(sample_rate)),
             host_out_l: vec![0.0; geo.window],
             host_out_r: vec![0.0; geo.window],
             model_in: vec![0.0; 2 * MODEL_WINDOW_FRAMES],
             model_out: vec![0.0; 2 * MODEL_WINDOW_FRAMES],
             geo,
             session,
+            probe_power: vec![0.0; MODEL_WINDOW_FRAMES / 2 + 1],
+            probe_buf: vec![Complex32::default(); MODEL_WINDOW_FRAMES],
+            probe_scratch: vec![Complex32::default(); fft.get_inplace_scratch_len()],
             fft,
         })
     }
@@ -501,54 +644,35 @@ impl WindowProcessor {
         let window = geo.window as i64;
         let analysis = &self.analysis;
         let (left, right) = self.model_in.split_at_mut(MODEL_WINDOW_FRAMES);
-        resample_to_model(
-            &geo,
+        self.to_model.process(
+            g_start,
             |m| {
                 let j = m - start;
                 if j >= 0 && j < window {
-                    analysis[j as usize] * get_l(m)
+                    let a = analysis[j as usize];
+                    (a * get_l(m), a * get_r(m))
                 } else {
-                    0.0
+                    (0.0, 0.0)
                 }
             },
-            g_start,
             left,
-        );
-        resample_to_model(
-            &geo,
-            |m| {
-                let j = m - start;
-                if j >= 0 && j < window {
-                    analysis[j as usize] * get_r(m)
-                } else {
-                    0.0
-                }
-            },
-            g_start,
             right,
         );
-        let _ = g_start;
     }
 
     /// Run the model for the prepared window and resample the result back to
     /// host rate into `host_out_l` / `host_out_r` (no synthesis window yet).
     fn infer(&mut self, start: i64, g_start: i64) -> Result<(), NeuralHfError> {
-        let geo = self.geo;
         run_model(&mut self.session, &self.model_in, &mut self.model_out)?;
         let model_max = (MODEL_WINDOW_FRAMES - 1) as i64;
         let out = &self.model_out;
-        resample_to_host(
-            &geo,
-            |m| out[m.clamp(0, model_max) as usize],
+        self.to_host.process(
             start,
-            g_start,
+            |m| {
+                let i = (m - g_start).clamp(0, model_max) as usize;
+                (out[i], out[MODEL_WINDOW_FRAMES + i])
+            },
             &mut self.host_out_l,
-        );
-        resample_to_host(
-            &geo,
-            |m| out[MODEL_WINDOW_FRAMES + m.clamp(0, model_max) as usize],
-            start,
-            g_start,
             &mut self.host_out_r,
         );
         Ok(())
@@ -570,25 +694,31 @@ impl WindowProcessor {
     }
 
     /// Inspect input only, including independent stereo channel power.
-    fn probe_deficit(&self) -> Option<bool> {
-        input_cutoff_deficit(&self.model_in, self.fft.as_ref())
+    fn probe_deficit(&mut self) -> Option<bool> {
+        input_cutoff_deficit_with_scratch(&self.model_in, self.fft.as_ref(),
+            &mut self.probe_power, &mut self.probe_buf, &mut self.probe_scratch)
     }
 
     fn calibrate(&mut self) -> Result<(f64, f64), NeuralHfError> {
-        let n = 2 * MODEL_WINDOW_FRAMES;
-        let mut input = vec![0.0f32; n];
-        for (i, value) in input.iter_mut().enumerate() {
-            *value = 0.02 * ((i as f32) * 0.37).sin();
-        }
-        let mut output = vec![0.0f32; n];
-        for _ in 0..CALIBRATION_WARMUP {
-            run_model(&mut self.session, &input, &mut output)?;
-        }
+        // Budget the actual host-rate hot path, not just ONNX inference.
+        let n = self.geo.window * 4;
+        let input: Vec<f32> = (0..n * 2).map(|i| 0.02 * (i as f32 * 0.37).sin()).collect();
+        let get = |i: i64, channel: usize| input[i.rem_euclid(n as i64) as usize * 2 + channel];
+        let probe_every = ((PROBE_INTERVAL_SECONDS * self.geo.sample_rate as f64
+            / self.geo.hop as f64).round() as usize).max(1);
         let mut times = Vec::with_capacity(CALIBRATION_ITERATIONS);
-        for _ in 0..CALIBRATION_ITERATIONS {
+        for step in 0..CALIBRATION_WARMUP + CALIBRATION_ITERATIONS {
+            let start = step as i64 * self.geo.hop as i64;
+            let g_start = self.g_start_for(start);
             let started = Instant::now();
-            run_model(&mut self.session, &input, &mut output)?;
-            times.push(started.elapsed().as_secs_f64());
+            self.prepare_input(start, |i| get(i, 0), |i| get(i, 1));
+            if step % probe_every == 0 {
+                std::hint::black_box(self.probe_deficit());
+            }
+            self.infer(start, g_start)?;
+            if step >= CALIBRATION_WARMUP {
+                times.push(started.elapsed().as_secs_f64());
+            }
         }
         times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let median = times[times.len() / 2];
@@ -853,12 +983,13 @@ fn worker_loop(mut processor: WindowProcessor, shared: Arc<Shared>) {
     let mut deficit_streak = 0u32;
     let mut healthy_streak = 0u32;
     let mut next_probe: i64 = 1;
+    let mut local = Vec::with_capacity((window + 2 * geo.halo) * 2);
 
     loop {
         let start = (s - 1) * hop as i64;
         let need_start = start - geo.halo as i64;
         let need_end = start + window as i64 + geo.halo as i64;
-        let local = {
+        {
             let mut state = shared.state.lock().unwrap();
             loop {
                 if state.stop || state.error.is_some() {
@@ -871,7 +1002,7 @@ fn worker_loop(mut processor: WindowProcessor, shared: Arc<Shared>) {
             }
             let base = state.input_base;
             let available = state.input.len() / 2;
-            let mut local = Vec::with_capacity((need_end - need_start) as usize * 2);
+            local.clear();
             for i in need_start..need_end {
                 let idx = i - base;
                 if idx >= 0 && (idx as usize) < available {
@@ -883,8 +1014,7 @@ fn worker_loop(mut processor: WindowProcessor, shared: Arc<Shared>) {
                     local.push(0.0);
                 }
             }
-            local
-        };
+        }
         let get = |i: i64, channel: usize| -> f32 {
             let idx = ((i - need_start) as usize) * 2 + channel;
             local[idx]
@@ -1251,6 +1381,91 @@ mod tests {
                 return;
             }
             thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn cached_stereo_resampler_matches_direct_sinc_and_keeps_phase() {
+        for rate in [32_000u32, 44_100, 48_000, 88_200, 96_000, 192_000, 48_001] {
+            let geo = Geometry::new(rate).unwrap();
+            let src = |i: i64| (i as f64 * 0.13).sin() as f32;
+            let other = |i: i64| (i as f64 * 0.19).cos() as f32;
+            let to_model = StereoResampler::new(rate, MODEL_SAMPLE_RATE, rate_cutoff(rate));
+            let to_host = StereoResampler::new(MODEL_SAMPLE_RATE, rate, rate_cutoff(rate));
+            for start in [-93, 0, 100] {
+                let mut expected_l = vec![0.0; 128];
+                let mut expected_r = expected_l.clone();
+                let mut actual_l = expected_l.clone();
+                let mut actual_r = expected_l.clone();
+                resample_to_model(&geo, src, start, &mut expected_l);
+                resample_to_model(&geo, other, start, &mut expected_r);
+                to_model.process(start, |i| (src(i), other(i)), &mut actual_l, &mut actual_r);
+                for (&a, &b) in actual_l.iter().zip(&expected_l).chain(actual_r.iter().zip(&expected_r)) {
+                    assert!((a-b).abs() < 5e-5, "model rate={rate} at {start}: {a} vs {b}");
+                }
+                resample_to_host(&geo, src, start, 0, &mut expected_l);
+                resample_to_host(&geo, other, start, 0, &mut expected_r);
+                to_host.process(start, |i| (src(i), other(i)), &mut actual_l, &mut actual_r);
+                for (&a, &b) in actual_l.iter().zip(&expected_l).chain(actual_r.iter().zip(&expected_r)) {
+                    assert!((a-b).abs() < 5e-5, "host rate={rate} at {start}: {a} vs {b}");
+                }
+            }
+            // Exactly periodic coordinates even many hours into playback.
+            let kernel = &to_host;
+            let cycle = 100_000_000i64;
+            let offset = kernel.phase_count * cycle;
+            let source_offset = kernel.source_step * cycle;
+            let early = kernel.sample(17, &|i| (src(i), other(i)));
+            let late = kernel.sample(17 + offset, &|i| (src(i-source_offset), other(i-source_offset)));
+            assert_eq!(early, late, "phase drift at {rate}");
+            assert!(kernel.table.len() <= MAX_CACHED_PHASES as usize * (MAX_KERNEL_TAPS+1));
+        }
+    }
+
+    /// Synthetic real-model benchmark, deliberately excluded from ordinary tests.
+    /// Run with --release --ignored --nocapture --test-threads=1.
+    #[test]
+    #[ignore = "manual performance measurement"]
+    fn benchmark_neural_window_hot_path() {
+        let path = model_path();
+        assert!(path.is_file());
+        for rate in [44_100u32, 48_000, 96_000, 192_000] {
+            let mut p = WindowProcessor::new(rate, &path, 1).unwrap();
+            let input = noise(p.geo.window * 4, 12345);
+            let get = |i: i64, ch: usize| {
+                input[(i.rem_euclid((input.len() / 2) as i64) as usize) * 2 + ch] * 0.1
+            };
+            let mut prepare = Vec::new();
+            let mut model = Vec::new();
+            let mut total = Vec::new();
+            for step in 0..112 {
+                let start = step * p.geo.hop as i64;
+                let g = p.g_start_for(start);
+                let begin = Instant::now();
+                p.prepare_input(start, |i| get(i, 0), |i| get(i, 1));
+                let prep = begin.elapsed().as_secs_f64() * 1e3;
+                let infer_start = Instant::now();
+                p.infer(start, g).unwrap();
+                let infer = infer_start.elapsed().as_secs_f64() * 1e3;
+                if step >= 12 {
+                    prepare.push(prep);
+                    model.push(infer);
+                    total.push(begin.elapsed().as_secs_f64() * 1e3);
+                }
+                std::hint::black_box(&p.host_out_l);
+            }
+            let pct = |values: &mut Vec<f64>, p: usize| {
+                values.sort_by(|a, b| a.total_cmp(b));
+                values[(values.len() - 1) * p / 100]
+            };
+            println!("HF_BENCH rate={rate} prepare_p50={:.3} infer_resample_p50={:.3} total_p50={:.3} total_p90={:.3} total_p99={:.3} ms",
+                pct(&mut prepare, 50), pct(&mut model, 50), pct(&mut total, 50),
+                pct(&mut total, 90), pct(&mut total, 99));
+            let (_, p90) = p.calibrate().unwrap();
+            match stream_timing(&p.geo, p90) {
+                Ok((_, delay)) => println!("HF_CALIBRATION rate={rate} p90={:.3} ms delay={:.3} ms", p90*1e3, delay as f64 / rate as f64 * 1e3),
+                Err(error) => println!("HF_CALIBRATION rate={rate} fallback: {error}"),
+            }
         }
     }
 
