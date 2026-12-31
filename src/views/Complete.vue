@@ -343,6 +343,15 @@
                       <input v-model="config.upmixLfeEnabled" type="checkbox">
                       <span>生成保守 LFE（默认由功放 bass management 处理）</span>
                     </label>
+                    <label class="lfe-option" :title="config.upmixMode !== 'cinema' ? '音乐、氛围模式可启用高频修复' : '电影模式禁用高频修复，音乐、氛围偏好保留'">
+                      <input
+                        type="checkbox"
+                        :checked="config.upmixMode !== 'cinema' && config.upmixHfRestoreEnabled"
+                        :disabled="config.upmixMode === 'cinema'"
+                        @change="setUpmixHfRestorePreference"
+                      >
+                      <span>{{ config.upmixMode !== 'cinema' ? '按需高频修复' : '高频修复（音乐、氛围可用）' }}</span>
+                    </label>
                   </div>
                   <div class="upmix-validation">
                     <button
@@ -939,6 +948,11 @@ async function apply() {
   } finally {
     busy.value = false
   }
+}
+
+function setUpmixHfRestorePreference(event: Event) {
+  if (config.upmixMode === 'cinema') return
+  config.upmixHfRestoreEnabled = (event.target as HTMLInputElement).checked
 }
 
 function selectUpmixMode(mode: UpmixMode) {

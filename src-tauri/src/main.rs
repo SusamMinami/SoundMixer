@@ -1896,7 +1896,7 @@ async fn preview_upmix(
         return Err("上混预览最多处理 10 秒立体声".to_string());
     }
     let mut restored: Option<Vec<f32>> = None;
-    if config.hf_restore_enabled {
+    if config.effective_hf_restore_enabled() {
         if let Some(model_path) = dsp_core::default_model_path() {
             if let Ok(mut restore) = dsp_core::NeuralHfRestore::new(config.sample_rate, &model_path, 2) {
                 let mut enhanced = vec![0.0f32; stereo_samples.len()];

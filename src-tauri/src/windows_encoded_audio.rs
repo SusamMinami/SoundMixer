@@ -222,6 +222,15 @@ impl WindowsEncodedProcessor {
         pcm_writer: RealtimePcmQueueWriter,
         counters: Arc<CaptureCounters>,
     ) -> Result<Self, String> {
+        Self::new_with_model_path(profile, pcm_writer, counters, dsp_core::default_model_path())
+    }
+
+    fn new_with_model_path(
+        profile: &EqProfile,
+        pcm_writer: RealtimePcmQueueWriter,
+        counters: Arc<CaptureCounters>,
+        model_path: Option<std::path::PathBuf>,
+    ) -> Result<Self, String> {
         let profile_channels = profile
             .peq_channels
             .len()
@@ -260,8 +269,8 @@ impl WindowsEncodedProcessor {
             .upmix_config
             .ok_or_else(|| "Windows HDMI 源码需要明确的 2.0 → 5.1 上混参数".to_string())?;
         upmix_config.sample_rate = ENCODED_SAMPLE_RATE;
-        let hf_stream = if upmix_config.hf_restore_enabled {
-            dsp_core::default_model_path().and_then(|path| {
+        let hf_stream = if upmix_config.effective_hf_restore_enabled() {
+            model_path.and_then(|path| {
                 NeuralHfStream::new(upmix_config.sample_rate, &path, 2).ok()
             })
         } else {
@@ -787,6 +796,69 @@ fn native_error(buffer: &[c_char]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Test-only sink: validates the real Windows encoded upmix processor
+    // and PCM queue with synthetic samples. No WASAPI/HDMI device is opened.
+    struct TestAc3Sink;
+    impl encoded_audio_core::SurroundEncoder for TestAc3Sink {
+        fn codec(&self) -> EncodedAudioCodec { EncodedAudioCodec::Ac3 }
+        fn input_format(&self) -> encoded_audio_core::EncoderPcmFormat {
+            encoded_audio_core::EncoderPcmFormat::default()
+        }
+        fn frame_samples(&self) -> usize { EncodedAudioCodec::Ac3.frame_samples() }
+        fn encode(
+            &mut self, _pcm: &[i32], encoded: &mut Vec<u8>,
+        ) -> Result<encoded_audio_core::EncodedFrameInfo, encoded_audio_core::EncodeError> {
+            encoded.clear();
+            encoded.resize(2_560, 0);
+            encoded[0..2].copy_from_slice(&[0x0b, 0x77]);
+            encoded[4] = 36;
+            encoded[5] = 8 << 3;
+            Ok(encoded_audio_core::EncodedFrameInfo {
+                frame_count: 1,
+                frame_sizes: vec![encoded.len()],
+                samples_per_frame: EncodedAudioCodec::Ac3.frame_samples(),
+            })
+        }
+    }
+
+    #[test]
+    fn encoded_processor_hf_scene_policy_bits_ut() {
+        use dsp_core::{UpmixConfig, UpmixMode};
+        use encoded_audio_core::realtime::{spawn_realtime_encoder, RealtimeEncoderConfig};
+        let path=std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../models/north-star-hf-44k.onnx");
+        assert!(path.is_file());
+        for mode in [UpmixMode::Music, UpmixMode::Cinema, UpmixMode::Ambient] {
+            for pref in [false,true] {
+                let mut config=UpmixConfig::preset(mode,48_000);
+                config.hf_restore_enabled=pref;
+                let profile=EqProfile{
+                    name:"synthetic encoded test".into(),output_device_id:None,preamp_db:0.0,
+                    peq_channels:vec![vec![];6],fir_channels:Vec::new(),
+                    channel_names:(0..6).map(|i|i.to_string()).collect(),
+                    level_trim_channels_db:vec![0.0;6],delay_channels_ms:vec![0.0;6],
+                    upmix_config:Some(config),
+                };
+                let (writer,_reader,_worker)=spawn_realtime_encoder(
+                    Box::new(TestAc3Sink),RealtimeEncoderConfig::for_codec(EncodedAudioCodec::Ac3),
+                ).unwrap();
+                let counters=Arc::new(CaptureCounters::default());
+                let mut processor=WindowsEncodedProcessor::new_with_model_path(
+                    &profile,writer,Arc::clone(&counters),Some(path.clone()),
+                ).unwrap();
+                let allowed=pref&&mode!=UpmixMode::Cinema;
+                assert_eq!(processor.hf_stream.is_some(),allowed);
+                assert!(!processor.upmixer.config().effective_hf_restore_enabled());
+                assert_eq!(profile.upmix_config.unwrap().hf_restore_enabled,pref);
+                let mut input=vec![0.0;4096*2];
+                input[2000]=0.1; input[2001]=0.1;
+                processor.process_stereo(&input);
+                assert!(counters.queued_frames.load(Ordering::Relaxed)>0);
+                assert_eq!(counters.dropped_frames.load(Ordering::Relaxed),0);
+            }
+        }
+    }
 
     #[test]
     fn encoded_format_uses_stereo_48khz_carrier_bits_ut() {
