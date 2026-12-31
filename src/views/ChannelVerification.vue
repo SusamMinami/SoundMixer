@@ -276,7 +276,6 @@ useSpeakerScene(() => ({
   pointer-events: none;
 }
 
-.channel-verification :deep(.first-step-header),
 .channel-verification :deep(.first-step-footer) {
   border-color: #d4deed;
   background: #f3f7fd;

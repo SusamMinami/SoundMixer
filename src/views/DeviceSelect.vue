@@ -367,7 +367,7 @@
                         || armingReceiverTest !== null || runningReceiverTest"
                       @click="router.push({ path: '/connect', query: { hdmi: config.outputDeviceId } })"
                     >
-                      5.0 手机扫频
+                      独立诊断：HDMI 5.0 扫频
                     </button>
                   </div>
                   <span
@@ -591,13 +591,12 @@ const expandedLayoutsAllowed = computed(() => {
   return device.is_hdmi || device.is_usb
 })
 const availableDeviceTypes = computed(() => deviceTypes.filter((device) => (
-  expandedLayoutsAllowed.value || (device.id !== '4.0' && device.id !== '5.1')
+  expandedLayoutsAllowed.value
+  || (device.id !== '4.0' && device.id !== '5.1')
+  // Keep an already selected multichannel system visible and blocked if the
+  // output cannot address it. Never silently change it to a stereo system.
+  || device.id === selectedType.value
 )))
-watch(availableDeviceTypes, (available) => {
-  if (selectedType.value && !available.some((device) => device.id === selectedType.value)) {
-    selectedType.value = 'wired'
-  }
-})
 const isDiscreteSurround = computed(
   () => selectedType.value === '4.0' || selectedType.value === '5.1',
 )
@@ -629,7 +628,7 @@ const requiredOutputChannels = computed(
 )
 const outputLayoutReady = computed(
   () => !isDiscreteSurround.value
-    || (selectedOutputDevice.value?.channels ?? 0) === requiredOutputChannels.value,
+    || (expandedLayoutsAllowed.value && (selectedOutputDevice.value?.channels ?? 0) === requiredOutputChannels.value),
 )
 const outputStatusTitle = computed(() => (
   platformCapabilities.platform === 'windows'
@@ -637,6 +636,9 @@ const outputStatusTitle = computed(() => (
     : 'Core Audio 当前输出'
 ))
 const outputLayoutMessage = computed(() => {
+  if (isDiscreteSurround.value && !expandedLayoutsAllowed.value) {
+    return '所选音响系统需要 HDMI 或 USB 多声道输出，当前设备无法逐声道测量。请更换输出设备或明确选择其他音响系统。'
+  }
   if (outputLayoutReady.value) {
     return `${outputStatusTitle.value}为 ${requiredOutputChannels.value} 声道 PCM 布局。正式测量会逐个播放，请确认声音来自对应音箱。`
   }

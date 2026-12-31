@@ -56,7 +56,7 @@
     </button>
   </div>
   <div
-    v-if="!isAccountPage && !isCompletePage && !isDeviceSetupPage && !isChannelVerificationPage && !isMicrophonePage && !isPlacementPage"
+    v-if="isHomePage"
     class="global-tools"
     :class="{ 'home-tools': isHomePage }"
   >
@@ -84,62 +84,36 @@
       :aria-label="updateFailed ? updateHint : undefined"
       @click="handleVersionClick"
     >
-      <template v-if="isHomePage">
-        <svg
-          v-if="updateFailed"
-          class="version-icon"
-          viewBox="0 0 24 24"
-          aria-hidden="true"
-          focusable="false"
-        >
-          <path
-            d="M12 3a1 1 0 0 1 .87.5l8.5 14.5A1 1 0 0 1 20.5 19.5h-17A1 1 0 0 1 2.63 18L11.13 3.5A1 1 0 0 1 12 3Z"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.6"
-            stroke-linejoin="round"
-          />
-          <path d="M12 9v4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-          <circle cx="12" cy="16.2" r="1" fill="currentColor" />
-        </svg>
-        <svg
-          v-else
-          class="version-icon"
-          viewBox="0 0 24 24"
-          aria-hidden="true"
-          focusable="false"
-        >
-          <path d="M12 2.5v13.2m0 0 4.3-4.3m-4.3 4.3-4.3-4.3" />
-          <path d="M2.5 16.5V22h19v-5.5" />
-        </svg>
-        <span class="version-tag">v{{ appUpdate.currentVersion || '—' }}</span>
-        <span v-if="updateAvailable" class="home-update-dot" aria-hidden="true"></span>
-        <span class="sr-only">{{ versionLabel }}</span>
-      </template>
-      <template v-else>
-        <svg
-          v-if="updateFailed"
-          class="version-icon"
-          viewBox="0 0 24 24"
-          aria-hidden="true"
-          focusable="false"
-        >
-          <path
-            d="M12 3a1 1 0 0 1 .87.5l8.5 14.5A1 1 0 0 1 20.5 19.5h-17A1 1 0 0 1 2.63 18L11.13 3.5A1 1 0 0 1 12 3Z"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.6"
-            stroke-linejoin="round"
-          />
-          <path d="M12 9v4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-          <circle cx="12" cy="16.2" r="1" fill="currentColor" />
-        </svg>
-        <template v-else>
-          <span class="version-tag">v{{ appUpdate.currentVersion || '—' }}</span>
-          <span class="version-state">{{ versionLabel }}</span>
-          <span v-if="updateAvailable" class="version-cta">更新</span>
-        </template>
-      </template>
+      <svg
+        v-if="updateFailed"
+        class="version-icon"
+        viewBox="0 0 24 24"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <path
+          d="M12 3a1 1 0 0 1 .87.5l8.5 14.5A1 1 0 0 1 20.5 19.5h-17A1 1 0 0 1 2.63 18L11.13 3.5A1 1 0 0 1 12 3Z"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.6"
+          stroke-linejoin="round"
+        />
+        <path d="M12 9v4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+        <circle cx="12" cy="16.2" r="1" fill="currentColor" />
+      </svg>
+      <svg
+        v-else
+        class="version-icon"
+        viewBox="0 0 24 24"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <path d="M12 2.5v13.2m0 0 4.3-4.3m-4.3 4.3-4.3-4.3" />
+        <path d="M2.5 16.5V22h19v-5.5" />
+      </svg>
+      <span class="version-tag">v{{ appUpdate.currentVersion || '—' }}</span>
+      <span v-if="updateAvailable" class="home-update-dot" aria-hidden="true"></span>
+      <span class="sr-only">{{ versionLabel }}</span>
     </button>
   </div>
   <UpdateNotice v-if="!isCompletePage && !isDeviceSetupPage && !isChannelVerificationPage && !isMicrophonePage && !isPlacementPage" />

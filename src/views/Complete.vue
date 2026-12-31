@@ -1,62 +1,45 @@
 <template>
   <div class="complete-page" :class="{ 'is-response-view': activeTab === 'response' }">
-    <header class="app-header">
-      <button
-        type="button"
-        class="back-button"
-        :disabled="profileSwitching"
-        @click="requestBack"
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M20 12H4" />
-          <path d="m10.5 5.5-6.5 6.5 6.5 6.5" />
-        </svg>
-        <span>{{ backLabel }}</span>
-      </button>
-
-      <div class="profile-field">
-        <span class="profile-label">当前方案</span>
-        <label class="profile-select">
-          <span class="sr-only">切换当前编辑方案</span>
-          <select
-            :value="selectedProfileValue"
-            :disabled="profileSwitching"
-            aria-label="当前方案"
-            @change="requestProfileChange"
-          >
-            <option
-              v-for="option in profileOptions"
-              :key="option.id"
-              :value="option.id"
+    <PageTopBar
+      :back-label="backLabel"
+      :back-disabled="profileSwitching"
+      :current-step="showWizardProgress ? resultStep(config.deviceType, config.listeningMode) : undefined"
+      :total-steps="showWizardProgress ? wizardTotalSteps(config.deviceType, config.listeningMode) : undefined"
+      @back="requestBack"
+    >
+      <template #title>
+        <div class="profile-field">
+          <h1 v-if="!loadedProfileId && profileOptions.length === 1" class="result-title">校正结果</h1>
+          <label v-else class="profile-select">
+            <span class="sr-only">切换当前编辑方案</span>
+            <select
+              :value="selectedProfileValue"
+              :disabled="profileSwitching"
+              aria-label="当前方案"
+              @change="requestProfileChange"
             >
-              {{ option.name }}
-            </option>
-          </select>
-          <svg class="select-chevron" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="m5 9 7 7 7-7" />
-          </svg>
-        </label>
-      </div>
+              <option
+                v-for="option in profileOptions"
+                :key="option.id"
+                :value="option.id"
+              >
+                {{ option.name }}
+              </option>
+            </select>
+            <svg class="select-chevron" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m5 9 7 7 7-7" />
+            </svg>
+          </label>
+        </div>
 
-      <div class="device-display" :title="fullDeviceLabel">
-        <span>{{ deviceLabel }}</span>
-      </div>
-    </header>
+      </template>
+      <template #trailing>
+        <div class="device-display" :title="fullDeviceLabel">{{ deviceLabel }}</div>
+      </template>
+    </PageTopBar>
 
     <nav class="view-tabs" aria-label="方案视图">
       <div class="tab-list" role="tablist" aria-label="调整方案">
-        <button
-          id="equalizer-tab"
-          type="button"
-          role="tab"
-          class="tab-button"
-          :class="{ active: activeTab === 'equalizer' }"
-          :aria-selected="activeTab === 'equalizer'"
-          aria-controls="equalizer-panel"
-          @click="activateTab('equalizer')"
-        >
-          均衡器
-        </button>
         <button
           id="response-tab"
           type="button"
@@ -68,6 +51,18 @@
           @click="activateTab('response')"
         >
           频响曲线
+        </button>
+        <button
+          id="equalizer-tab"
+          type="button"
+          role="tab"
+          class="tab-button"
+          :class="{ active: activeTab === 'equalizer' }"
+          :aria-selected="activeTab === 'equalizer'"
+          aria-controls="equalizer-panel"
+          @click="activateTab('equalizer')"
+        >
+          均衡器
         </button>
       </div>
 
@@ -230,9 +225,10 @@
             </div>
           </div>
 
-          <div class="response-more">
+          <div ref="responseTools" class="response-more">
             <div class="tools-surface">
               <div class="tools-head">
+                <h2 ref="responseToolsHeading" class="tools-title" tabindex="-1">校正工具</h2>
                 <div class="tools-actions">
                   <button
                     type="button"
@@ -398,14 +394,24 @@
           </div>
         </div>
 
-        <button
-          type="button"
-          class="save-button floating-save"
-          :disabled="saveDisabled"
-          @click="openSaveDialog"
-        >
-          保存
-        </button>
+        <footer class="response-dock" aria-label="校正结果操作">
+          <button
+            type="button"
+            class="response-tools-link"
+            @click="showResponseTools"
+          >
+            校正工具
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 9 5 5 5-5" /></svg>
+          </button>
+          <button
+            type="button"
+            class="save-button"
+            :disabled="saveDisabled"
+            @click="openSaveDialog"
+          >
+            保存
+          </button>
+        </footer>
       </div>
     </section>
 
@@ -460,7 +466,9 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import { resultStep, wizardTotalSteps } from '../models/workflow'
+import PageTopBar from '../components/PageTopBar.vue'
 import AcousticResultChart from '../components/AcousticResultChart.vue'
 import GraphicEqualizer from '../components/GraphicEqualizer.vue'
 import ProfileSaveDialog from '../components/ProfileSaveDialog.vue'
@@ -518,8 +526,14 @@ interface EqualizerExpose {
 
 const DRAFT_PROFILE_ID = '__current__'
 const router = useRouter()
-const activeTab = ref<CompleteTab>('equalizer')
+const route = useRoute()
+const showWizardProgress = computed(() => (
+  route.query.wizard === '1' && !loadedProfileId.value && !!calibrationResult.value
+))
+const activeTab = ref<CompleteTab>(loadedProfileId.value ? 'equalizer' : 'response')
 const responseView = ref<ResponseView>('response')
+const responseTools = ref<HTMLElement | null>(null)
+const responseToolsHeading = ref<HTMLElement | null>(null)
 const selectedChannelId = ref('all')
 const equalizer = ref<EqualizerExpose | null>(null)
 const equalizerKeySeed = ref(0)
@@ -558,7 +572,7 @@ const profileOptions = computed(() => {
   } else {
     options.unshift({
       id: DRAFT_PROFILE_ID,
-      name: loadedProfileName.value || '当前校正',
+      name: '校正结果',
     })
   }
   return options
@@ -874,6 +888,11 @@ async function activateTab(tab: CompleteTab) {
   requestAnimationFrame(() => window.dispatchEvent(new Event('resize')))
 }
 
+function showResponseTools() {
+  responseTools.value?.scrollIntoView({ block: 'start' })
+  responseToolsHeading.value?.focus({ preventScroll: true })
+}
+
 function adjustCurrentGain(delta: number) {
   equalizer.value?.adjust(delta)
 }
@@ -1103,115 +1122,55 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
-.app-header {
-  position: relative;
-  z-index: 4;
-  display: flex;
-  flex: none;
-  align-items: center;
-  height: 64px;
-  padding: 0 24px;
-  border-bottom: 1px solid var(--line);
-  background: #f8fbff;
-}
-
-.back-button {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 148px;
-  height: 40px;
-  gap: 9px;
-  padding: 0 12px 0 8px;
-  border: 1px solid #d1d9e5;
-  border-radius: 8px;
-  background: #f8fbff;
-  color: #050a12;
-  font-size: 18px;
-  font-weight: 600;
-  letter-spacing: 0;
-  transition: border-color .15s ease, background-color .15s ease, color .15s ease;
-}
-
-.back-button svg {
-  width: 22px;
-  height: 22px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.back-button:hover:not(:disabled) {
-  border-color: #9db4cf;
-  background: #f7faff;
-  color: #004bd6;
-}
-
-.back-button:disabled {
-  cursor: wait;
-  opacity: .55;
-}
-
 .profile-field {
   display: flex;
   align-items: center;
   min-width: 0;
-  gap: 16px;
-  margin-left: 36px;
 }
-
-.profile-label {
-  flex: none;
-  color: #30364a;
-  font-size: 16px;
-  font-weight: 500;
-  line-height: 1.2;
+.result-title {
+  margin: 0;
+  color: inherit;
+  font: inherit;
 }
-
 .profile-select {
   position: relative;
   display: flex;
   align-items: center;
-  width: 140px;
+  width: min(180px, 100%);
   min-width: 0;
 }
-
 .profile-select select {
   appearance: none;
-  -webkit-appearance: none;
   width: 100%;
-  height: 40px;
-  min-height: 40px;
-  padding: 0 28px 0 0;
+  min-height: 32px;
+  padding: 0 24px 0 0;
   overflow: hidden;
   border: 0;
-  border-radius: 0;
+  border-radius: 4px;
   background: transparent;
   box-shadow: none;
-  color: #050a12;
+  color: inherit;
   cursor: pointer;
   font: inherit;
-  font-size: 20px;
-  font-weight: 700;
-  letter-spacing: 0;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
 html[data-platform] .complete-page .profile-select select {
   border: 0;
-  border-radius: 0;
+  border-radius: 4px;
   background: transparent;
   box-shadow: none;
-  color: #050a12;
+  color: inherit;
 }
-
 .profile-select select:disabled {
   cursor: wait;
   opacity: .62;
+}
+.profile-select .select-chevron {
+  right: 4px;
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
 }
 
 .select-chevron {
@@ -1231,13 +1190,9 @@ html[data-platform] .complete-page .profile-select select {
 
 .device-display {
   min-width: 0;
-  max-width: 280px;
-  margin-left: auto;
   overflow: hidden;
-  color: #3a4055;
-  font-size: 18px;
-  font-weight: 500;
-  line-height: 1.3;
+  color: inherit;
+  font: inherit;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1280,7 +1235,7 @@ html[data-platform] .complete-page .profile-select select {
   transition: color .15s ease;
 }
 
-.tab-button:nth-child(2) {
+#response-tab {
   width: 112px;
 }
 
@@ -1604,13 +1559,14 @@ html[data-platform] .complete-page .tab-select select {
   position: relative;
   display: flex;
   flex: 1;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
 }
 
 .response-scroll {
+  flex: 1 1 auto;
   width: 100%;
-  height: 100%;
   min-width: 0;
   min-height: 0;
   overflow-x: hidden;
@@ -1636,12 +1592,58 @@ html[data-platform] .complete-page .tab-select select {
   min-height: 0;
 }
 
-.floating-save {
-  position: absolute;
-  z-index: 6;
-  right: 23px;
-  bottom: 31px;
-  margin-left: 0;
+.response-dock {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 64px;
+  padding: 8px 24px;
+  box-sizing: border-box;
+  border-top: 1px solid var(--line);
+  background: #f8fbff;
+}
+
+.response-tools-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.response-tools-link:hover {
+  color: var(--accent);
+}
+
+.response-tools-link svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tools-title {
+  flex: none;
+  margin: 0;
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 650;
+}
+
+.tools-title:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .response-more {
@@ -1660,7 +1662,7 @@ html[data-platform] .complete-page .tab-select select {
 .tools-head {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   gap: 20px;
   padding: 0 0 14px;
   border-bottom: 1px solid #cfdbeb;
@@ -1953,37 +1955,6 @@ html[data-platform] .complete-page .tab-select select {
 }
 
 @media (max-width: 900px) {
-  .app-header {
-    padding: 0 18px;
-  }
-
-  .back-button {
-    width: 136px;
-    font-size: 17px;
-  }
-
-  .profile-field {
-    gap: 12px;
-    margin-left: 24px;
-  }
-
-  .profile-label {
-    font-size: 15px;
-  }
-
-  .profile-select {
-    width: 128px;
-  }
-
-  .profile-select select {
-    font-size: 18px;
-  }
-
-  .device-display {
-    max-width: 180px;
-    font-size: 16px;
-  }
-
   .view-tabs {
     padding: 0 18px;
   }
@@ -2053,10 +2024,9 @@ html[data-platform] .complete-page .tab-select select {
     font-size: 18px;
   }
 
-  .floating-save {
-    right: 16px;
-    bottom: 20px;
-    margin-left: 0;
+  .response-dock {
+    min-height: 60px;
+    padding: 6px 16px;
   }
 
   .response-more {
@@ -2074,19 +2044,6 @@ html[data-platform] .complete-page .tab-select select {
 }
 
 @media (max-height: 760px) {
-  .app-header {
-    height: 56px;
-  }
-
-  .back-button {
-    height: 36px;
-  }
-
-  .profile-select select {
-    height: 36px;
-    min-height: 36px;
-  }
-
   .view-tabs {
     height: 52px;
   }
@@ -2113,13 +2070,12 @@ html[data-platform] .complete-page .tab-select select {
     font-size: 18px;
   }
 
-  .floating-save {
-    bottom: 18px;
+  .response-dock {
+    min-height: 58px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .back-button,
   .tab-button,
   .tab-select select,
   .stepper-button,

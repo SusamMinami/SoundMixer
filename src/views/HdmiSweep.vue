@@ -1,5 +1,5 @@
 <template>
-  <WizardLayout :title="'HDMI 5.0 · ' + point.label" :current-step="2" :total-steps="2"
+  <WizardLayout :title="'独立诊断 · HDMI 5.0 · ' + point.label" :current-step="2" :total-steps="2" :show-progress="false"
     :can-proceed="!!path || ready" :next-text="path ? '完成并断开手机' : busy ? '测量中…' : '录音并开始扫频'"
     @back="back" @next="path ? router.push('/') : start()">
     <div class="sweep">

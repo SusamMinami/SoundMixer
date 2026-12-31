@@ -882,7 +882,6 @@ useSpeakerScene(placementSceneState)
   pointer-events: none;
 }
 
-.placement-guide :deep(.first-step-header),
 .placement-guide :deep(.first-step-footer) {
   border-color: #d2deed;
   background: #f6f9ff;

@@ -1,17 +1,111 @@
 <template>
   <WizardLayout
-    title="目标曲线"
+    class="curve-layout"
+    variant="device-first"
+    title="新建测量"
     :current-step="curveStep(config.deviceType, config.listeningMode)"
     :total-steps="wizardTotalSteps(config.deviceType, config.listeningMode)"
-    :can-proceed="!generating"
+    :can-proceed="!generating && !hardwareAdjusting"
     :next-text="generating ? '正在生成…' : isPro ? '生成校正' : '生成结果预览'"
     @next="next"
     @back="back"
   >
     <div class="curve-page">
-      <section v-if="measurementSummary" class="measurement-overview">
+      <h1>目标曲线</h1>
+      <div class="curve-presets" role="radiogroup" aria-label="目标听感（名称表示听感方向，并非认证标准）">
+        <button v-for="preset in presets" :key="preset.id" type="button" role="radio"
+          :aria-checked="config.targetCurve === preset.id" :class="{ active: config.targetCurve === preset.id }"
+          :title="`${preset.desc}；听感方向，并非认证标准`" :disabled="generating || hardwareAdjusting"
+          @click="selectPreset(preset.id)">
+          <span class="preset-name"><i class="choice-dot" aria-hidden="true"></i><strong>{{ preset.name }}</strong></span>
+          <svg viewBox="0 0 220 36" preserveAspectRatio="none" aria-hidden="true" class="preset-preview">
+            <path :d="`${previewPath(preset.id)} L220,36 L0,36 Z`" class="preset-fill" />
+            <path :d="previewPath(preset.id)" class="preset-line" />
+          </svg>
+        </button>
+      </div>
+      <section class="curve-stage">
+        <div class="graph-toolbar">
+          <span class="drag-hint">拖动蓝色控制点调整听感</span>
+          <div class="legend" aria-label="曲线图例">
+            <span v-if="measuredPath"><i class="measured"></i>{{ measuredLabel }}</span>
+            <span v-else class="unavailable">暂无校正前测量</span>
+            <span><i class="target"></i>目标曲线</span>
+            <button type="button" class="reset-preferences" :disabled="generating || hardwareAdjusting" @click="resetPreferences">重置偏好</button>
+          </div>
+        </div>
+        <svg ref="curveSvg" class="target-graph" :viewBox="`0 0 ${chartSize.width} ${chartSize.height}`"
+          aria-label="目标曲线，可拖动低频和高频节点，方向键调整，每次 0.5 dB">
+          <defs><clipPath id="curve-edit-plot-clip"><rect :x="plot.left" :y="plot.top" :width="plot.right-plot.left" :height="plot.bottom-plot.top" /></clipPath></defs>
+          <rect class="graph-border" :x="plot.left" :y="plot.top" :width="plot.right-plot.left" :height="plot.bottom-plot.top" rx="4" />
+          <text x="8" y="10" class="axis-unit">dB</text>
+          <g v-for="db in dbTicks" :key="db">
+            <line :x1="plot.left" :x2="plot.right" :y1="yForDb(db)" :y2="yForDb(db)" :class="['gridline', { zero: db === 0 }]" />
+            <text :x="plot.left-7" :y="yForDb(db)+4" text-anchor="end" class="axis-label">{{ db > 0 ? '+' : '' }}{{ db }}</text>
+          </g>
+          <g v-for="frequency in frequencyTicks" :key="frequency">
+            <line :x1="xForFrequency(frequency)" :x2="xForFrequency(frequency)" :y1="plot.top" :y2="plot.bottom" class="gridline" />
+            <text :x="xForFrequency(frequency)" :y="chartSize.height-6" :text-anchor="frequency === 20 ? 'start' : frequency === 20000 ? 'middle' : 'middle'" class="axis-label">{{ frequency === 20000 ? '20k Hz' : frequencyLabel(frequency) }}</text>
+          </g>
+          <g clip-path="url(#curve-edit-plot-clip)">
+            <path v-if="targetPath" :d="`${targetPath} L${plot.right},${plot.bottom} L${plot.left},${plot.bottom} Z`" class="target-fill" />
+            <path v-if="measuredPath" :d="measuredPath" class="measured-line" />
+            <path :d="targetPath" class="target-line" />
+          </g>
+          <g v-for="band in handleBands" :key="band" class="curve-node" :class="{ dragging: dragBand === band }"
+            role="slider" tabindex="0" :aria-label="preferenceLabel(band)" aria-orientation="vertical"
+            :aria-valuemin="-3" :aria-valuemax="3" :aria-valuenow="preferenceValue(band)"
+            :aria-valuetext="formatDb(preferenceValue(band)) + '（相对预设）'" :aria-disabled="generating || hardwareAdjusting"
+            :transform="`translate(${xForFrequency(handleFrequency(band))} ${yForDb(handleGain(band))})`"
+            @pointerdown="startDrag(band,$event)" @pointermove="moveDrag" @pointerup="endDrag"
+            @pointercancel="endDrag" @lostpointercapture="endDrag" @keydown="keyPreference(band,$event)">
+            <circle r="19" class="node-hit" />
+            <circle r="6" class="node-dot" />
+            <path :d="band === 'bass' ? 'M5,-7 L17,-24' : 'M-5,-7 L-17,-24'" class="node-leader" />
+            <rect :x="band === 'bass' ? 16 : -110" y="-42" width="94" height="21" rx="4" class="node-label-bg" />
+            <text :x="band === 'bass' ? 63 : -63" y="-27.5" class="node-label" text-anchor="middle">{{ band === 'bass' ? '低频' : '高频' }} {{ formatDb(preferenceValue(band)) }}</text>
+          </g>
+        </svg>
+      </section>
+        <div class="curve-mode-row">
+        <strong>校正模式</strong>
+        <div class="curve-modes" role="group" aria-label="校正方式">
+          <button
+            type="button"
+            :class="{ active: config.useMixedPhase, locked: !isPro || wholeRoom }"
+            :aria-pressed="config.useMixedPhase"
+            :aria-disabled="!isPro || wholeRoom"
+            :disabled="generating || hardwareAdjusting"
+            @click="selectMixedPhase"
+          >
+            <i class="choice-dot" aria-hidden="true"></i>
+            <span>
+              <strong>混合相位 FIR</strong>
+              <small>{{ wholeRoom ? '全屋移动测量没有固定相位参考' : isPro ? '幅度与群延迟校正，约 15 ms 预延迟' : '专业版功能' }}</small>
+            </span>
+          </button>
+          <button
+            type="button"
+            :class="{ active: !config.useMixedPhase }"
+            :aria-pressed="!config.useMixedPhase"
+            :disabled="generating || hardwareAdjusting"
+            @click="config.useMixedPhase = false"
+          >
+            <i class="choice-dot" aria-hidden="true"></i>
+            <span>
+              <strong>低延迟 PEQ</strong>
+              <small>只校正幅度，适合游戏与实时监听</small>
+            </span>
+          </button>
+        </div>
+        </div>
+        <p v-if="!isPro || wholeRoom" class="plan-note">
+          {{ wholeRoom ? '全屋模式只用空间平均 PEQ，避免过度校正随位置变化的相位。' : '免费版仅生成结果预览，不保存或应用配置。' }}
+        </p>
+        <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
+      <details v-if="measurementSummary" class="measurement-overview" :open="hasMeasurementFinding || undefined">
+        <summary>校正前测量详情</summary>
         <div class="section-heading">
-          <h2>校正前测量</h2>
           <span>{{ measurementSummary.pointCount }} 个位置 · 相对 300–1,000 Hz 中频</span>
         </div>
         <dl class="summary-strip">
@@ -35,7 +129,7 @@
         <p class="finding-line" :class="{ attention: hasMeasurementFinding }">
           <span>听感提示</span>{{ measurementHypothesis }} 不构成故障诊断。
         </p>
-      </section>
+      </details>
 
       <section
         v-if="config.hasKnobs"
@@ -56,91 +150,15 @@
         </button>
       </section>
 
-      <section class="target-section">
-        <div class="section-heading">
-          <h2>目标听感</h2>
-          <span>名称表示听感方向，并非认证标准</span>
-        </div>
-        <div class="curve-presets" role="radiogroup" aria-label="目标听感">
-          <button
-            v-for="preset in presets"
-            :key="preset.id"
-            type="button"
-            role="radio"
-            :aria-checked="config.targetCurve === preset.id"
-            :class="{ active: config.targetCurve === preset.id }"
-            @click="selectPreset(preset.id)"
-          >
-            <i class="choice-dot" aria-hidden="true"></i>
-            <span>
-              <strong>{{ preset.name }}</strong>
-              <small>{{ preset.desc }}</small>
-            </span>
-          </button>
-        </div>
-      </section>
-
-      <section class="curve-stage">
-        <canvas
-          ref="curveCanvas"
-          width="760"
-          height="300"
-          aria-label="实测频响与目标曲线对比"
-        ></canvas>
-        <div class="legend">
-          <span><i class="measured"></i>{{ wholeRoom ? '全屋空间平均' : '三维多点平均' }}</span>
-          <span><i class="target"></i>目标曲线</span>
-        </div>
-
-        <div class="curve-controls">
-          <label>
-            <span>低频偏好 <strong>{{ formatDb(config.bassAdjust) }}</strong></span>
-            <input v-model.number="config.bassAdjust" type="range" min="-3" max="3" step="0.5">
-          </label>
-          <label>
-            <span>高频偏好 <strong>{{ formatDb(config.trebleAdjust) }}</strong></span>
-            <input v-model.number="config.trebleAdjust" type="range" min="-3" max="3" step="0.5">
-          </label>
-        </div>
-
-        <div class="curve-modes" role="group" aria-label="校正方式">
-          <button
-            type="button"
-            :class="{ active: config.useMixedPhase, locked: !isPro || wholeRoom }"
-            :aria-pressed="config.useMixedPhase"
-            :aria-disabled="!isPro || wholeRoom"
-            @click="selectMixedPhase"
-          >
-            <i class="choice-dot" aria-hidden="true"></i>
-            <span>
-              <strong>混合相位 FIR</strong>
-              <small>{{ wholeRoom ? '全屋移动测量没有固定相位参考' : isPro ? '幅度与群延迟校正，约 15 ms 预延迟' : '专业版功能' }}</small>
-            </span>
-          </button>
-          <button
-            type="button"
-            :class="{ active: !config.useMixedPhase }"
-            :aria-pressed="!config.useMixedPhase"
-            @click="config.useMixedPhase = false"
-          >
-            <i class="choice-dot" aria-hidden="true"></i>
-            <span>
-              <strong>低延迟 PEQ</strong>
-              <small>只校正幅度，适合游戏与实时监听</small>
-            </span>
-          </button>
-        </div>
-        <p v-if="!isPro || wholeRoom" class="plan-note">
-          {{ wholeRoom ? '全屋模式只用空间平均 PEQ，避免过度校正随位置变化的相位。' : '免费版仅生成结果预览，不保存或应用配置。' }}
-        </p>
-        <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
-      </section>
     </div>
+    <template #footer-leading>
+      <span class="measurement-state" :class="{ ready: measurementComplete }">{{ measurementComplete ? '测量已完成' : measuredPath ? '测量数据可用' : '暂无可用测量曲线' }}</span>
+    </template>
   </WizardLayout>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onBeforeUnmount, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import WizardLayout from '../components/WizardLayout.vue'
 import { curveStep, wizardTotalSteps } from '../models/workflow'
@@ -150,6 +168,8 @@ import { isPro } from '../stores/account'
 import {
   calibrationResult,
   config,
+  failedMeasurements,
+  measurementRecordResults,
   measurementResults,
   measurementSession,
   resetFormalMeasurements,
@@ -160,16 +180,18 @@ import {
 } from '../stores/tuning'
 
 const router = useRouter()
-const curveCanvas = ref<HTMLCanvasElement | null>(null)
+const curveSvg = ref<SVGSVGElement | null>(null)
+const chartSize = ref({ width: 760, height: 300 })
+let chartObserver: ResizeObserver | null = null
 const generating = ref(false)
 const hardwareAdjusting = ref(false)
 const errorMessage = ref('')
 const wholeRoom = computed(() => config.listeningMode === 'whole-room')
 
 const presets: Array<{ id: TargetCurve; name: string; desc: string }> = [
-  { id: 'harman', name: 'Harman 风格房间目标', desc: '温和低频架与高频滚降' },
-  { id: 'bk', name: 'B&K 风格中性目标', desc: '低频克制，高频柔和' },
-  { id: 'flat', name: 'Flat 平直参考', desc: '尽量不额外改变整体音色' },
+  { id: 'harman', name: 'Harman 风格', desc: '温和低频架与高频滚降' },
+  { id: 'bk', name: 'B&K 风格', desc: '低频克制，高频柔和' },
+  { id: 'flat', name: 'Flat 平直', desc: '尽量不额外改变整体音色' },
 ]
 const measurementSummary = computed(() => summarizeMeasurements(measurementResults.value))
 const measurementFindings = computed(() => {
@@ -230,6 +252,10 @@ function selectMixedPhase() {
 
 function selectPreset(preset: TargetCurve) {
   config.targetCurve = preset
+  resetPreferences()
+}
+
+function resetPreferences() {
   config.bassAdjust = 0
   config.trebleAdjust = 0
 }
@@ -266,7 +292,7 @@ async function next() {
       use_mixed_phase: config.useMixedPhase,
       fir_length_ms: 120,
     })
-    router.push('/complete')
+    router.push({ path: '/complete', query: { wizard: '1' } })
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : String(error)
   } finally {
@@ -274,112 +300,140 @@ async function next() {
   }
 }
 
-function drawCurve() {
-  const canvas = curveCanvas.value
-  const first = measurementResults.value[0]
-  if (!canvas || !first) return
-  const context = canvas.getContext('2d')
-  if (!context) return
-  const width = canvas.width
-  const height = canvas.height
-  context.clearRect(0, 0, width, height)
-  context.strokeStyle = '#e1ebf4'
-  context.fillStyle = '#60788f'
-  context.font = '11px -apple-system'
-  context.lineWidth = 1
-  for (let db = -12; db <= 12; db += 6) {
-    const y = yForDb(db, height)
-    context.beginPath()
-    context.moveTo(46, y)
-    context.lineTo(width - 12, y)
-    context.stroke()
-    context.fillText(`${db > 0 ? '+' : ''}${db}`, 10, y + 4)
-  }
-  for (const frequency of [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]) {
-    const x = xForFrequency(frequency, width)
-    context.beginPath()
-    context.moveTo(x, yForDb(12, height))
-    context.lineTo(x, yForDb(-12, height))
-    context.stroke()
-  }
-  const frequencyLabels: Array<[number, string]> = [
-    [20, '20'],
-    [100, '100'],
-    [1000, '1k'],
-    [10000, '10k'],
-    [20000, '20k'],
-  ]
-  for (const [frequency, label] of frequencyLabels) {
-    const x = xForFrequency(frequency, width)
-    context.textAlign = frequency === 20 ? 'left' : frequency === 20000 ? 'right' : 'center'
-    context.fillText(label, x, height - 4)
-  }
-  context.textAlign = 'left'
-
-  const average = weightedMeasurementAverage(
-    measurementResults.value,
-    wholeRoom.value ? [] : measurementSession.value?.measurement_points,
-  )
-  const mid = average.filter((_, index) => {
-    const frequency = first.frequencies_hz[index]
-    return frequency >= 300 && frequency <= 1000
-  })
-  const reference = mid.reduce((sum, value) => sum + value, 0) / mid.length
-  drawLine(context, first.frequencies_hz, average.map((value) => value - reference), '#c24b5a', 2, width, height)
-  drawLine(context, first.frequencies_hz, targetValues(first.frequencies_hz), '#0a64c8', 3, width, height)
-}
-
-function targetValues(frequencies: number[]): number[] {
-  const base = config.targetCurve === 'harman'
-    ? { bass: 3, treble: -2 }
-    : config.targetCurve === 'bk'
-      ? { bass: 1.5, treble: -4 }
-      : { bass: 0, treble: 0 }
-  return frequencies.map((frequency) => {
-    let gain = 0
-    if (frequency <= 200) {
-      const t = clamp((Math.log10(Math.max(20, frequency)) - Math.log10(20))
-        / (Math.log10(200) - Math.log10(20)))
-      gain += (base.bass + config.bassAdjust) * (1 - t ** 1.5)
-    }
-    if (frequency >= 2000) {
-      const t = clamp((Math.log10(Math.min(20000, frequency)) - Math.log10(2000))
-        / (Math.log10(20000) - Math.log10(2000)))
-      gain += (base.treble + config.trebleAdjust) * t
-    }
-    return gain
-  })
-}
-
-function drawLine(
-  context: CanvasRenderingContext2D,
-  frequencies: number[],
-  values: number[],
-  color: string,
-  lineWidth: number,
-  width: number,
-  height: number,
-) {
-  context.beginPath()
-  context.strokeStyle = color
-  context.lineWidth = lineWidth
-  frequencies.forEach((frequency, index) => {
-    const x = xForFrequency(frequency, width)
-    const y = yForDb(values[index], height)
-    if (index === 0) context.moveTo(x, y)
-    else context.lineTo(x, y)
-  })
-  context.stroke()
-}
-
-const yForDb = (db: number, height: number) => 18 + (12 - db) / 24 * (height - 36)
-const xForFrequency = (frequency: number, width: number) => (
-  46 + (Math.log10(frequency) - Math.log10(20))
-    / (Math.log10(20000) - Math.log10(20)) * (width - 58)
-)
+// The preference is a broadband offset, not the absolute value at the handle.
+// Keep the same log-frequency taper used by the original targetValues.
 const clamp = (value: number) => Math.max(0, Math.min(1, value))
+function baseForPreset(preset: TargetCurve) {
+  return preset === 'harman' ? { bass: 3, treble: -2 }
+    : preset === 'bk' ? { bass: 1.5, treble: -4 }
+    : { bass: 0, treble: 0 }
+}
+function bassWeight(frequency: number) {
+  const t = clamp(Math.log10(Math.max(20, frequency) / 20) / Math.log10(200 / 20))
+  return frequency <= 200 ? 1 - t ** 1.5 : 0
+}
+function trebleWeight(frequency: number) {
+  const t = clamp(Math.log10(Math.min(20000, frequency) / 2000) / Math.log10(20000 / 2000))
+  return frequency >= 2000 ? t : 0
+}
+function targetValues(frequencies: number[], preset = config.targetCurve, bass = config.bassAdjust, treble = config.trebleAdjust): number[] {
+  const base = baseForPreset(preset)
+  return frequencies.map(frequency => (base.bass + bass) * bassWeight(frequency) + (base.treble + treble) * trebleWeight(frequency))
+}
+const dbTicks = [12, 9, 6, 3, 0, -3, -6, -9, -12]
+const frequencyTicks = [20, 40, 80, 160, 315, 630, 1000, 2000, 4000, 8000, 20000]
+const frequencyLabel = (frequency: number) => frequency >= 1000 ? `${frequency / 1000}k` : String(frequency)
+const plot = computed(() => ({ left: 38, right: chartSize.value.width - 24, top: 18, bottom: chartSize.value.height - 24 }))
+function xForFrequency(frequency: number) {
+  return plot.value.left + Math.log10(frequency / 20) / 3 * (plot.value.right - plot.value.left)
+}
+function yForDb(db: number) {
+  return plot.value.top + (12 - db) / 24 * (plot.value.bottom - plot.value.top)
+}
+const targetFrequencies = [...new Set([...Array.from({ length: 201 }, (_, i) => 20 * 10 ** (3 * i / 200)), 40, 200, 2000, 10000, 20000])].sort((a,b) => a - b)
+function linePath(frequencies: number[], values: number[], x = xForFrequency, y = yForDb) {
+  let path = ''
+  let started = false
+  frequencies.forEach((frequency, index) => {
+    const value = values[index]
+    if (!Number.isFinite(frequency) || frequency < 20 || frequency > 20000 || !Number.isFinite(value)) {
+      started = false
+      return
+    }
+    path += `${started ? 'L' : 'M'}${x(frequency).toFixed(2)},${y(value).toFixed(2)} `
+    started = true
+  })
+  return path.trim()
+}
+const targetPath = computed(() => linePath(targetFrequencies, targetValues(targetFrequencies)))
+const measuredPath = computed(() => {
+  const first = measurementResults.value[0]
+  if (!first) return ''
+  const average = weightedMeasurementAverage(measurementResults.value, wholeRoom.value ? [] : measurementSession.value?.measurement_points)
+  const mid = average.filter((value, index) => Number.isFinite(value) && first.frequencies_hz[index] >= 300 && first.frequencies_hz[index] <= 1000)
+  if (!mid.length) return ''
+  const reference = mid.reduce((sum, value) => sum + value, 0) / mid.length
+  return linePath(first.frequencies_hz, average.map(value => value - reference))
+})
+const measurementComplete = computed(() => {
+  const session = measurementSession.value
+  if (!session || !measuredPath.value || failedMeasurements.value.length) return false
+  const count = session.channels.length * (session.listening_mode === 'whole-room' ? 1 : session.measurement_points.length || config.measurementPoints)
+  return count > 0 && Array.from({ length: count }, (_, index) => index + 1).every(key => !!measurementRecordResults.value[key])
+})
+const measuredLabel = computed(() => wholeRoom.value ? '全屋空间平均' : measurementSummary.value?.pointCount === 1 ? '校正前测量' : '三维多点平均')
+function previewPath(preset: TargetCurve) {
+  return linePath(targetFrequencies, targetValues(targetFrequencies, preset, 0, 0), f => Math.log10(f / 20) / 3 * 220, db => 18 - db * 2.6)
+}
+
+type PreferenceBand = 'bass' | 'treble'
+const handleBands = ['bass', 'treble'] as const
+const dragBand = ref<PreferenceBand | null>(null)
+let activePointer: number | null = null
+let dragOffsetY = 0
+function preferenceValue(band: PreferenceBand) { return band === 'bass' ? config.bassAdjust : config.trebleAdjust }
+function handleFrequency(band: PreferenceBand) { return band === 'bass' ? 40 : 10000 }
+function preferenceLabel(band: PreferenceBand) { return band === 'bass' ? '低频偏好' : '高频偏好' }
+function handleGain(band: PreferenceBand) { return targetValues([handleFrequency(band)])[0] }
+function setPreference(band: PreferenceBand, value: number) {
+  if (!Number.isFinite(value)) return
+  const rounded = Math.max(-3, Math.min(3, Math.round(value * 2) / 2)) || 0
+  if (band === 'bass') config.bassAdjust = rounded
+  else config.trebleAdjust = rounded
+}
+function graphY(event: PointerEvent) {
+  const svg = curveSvg.value
+  const matrix = svg?.getScreenCTM()
+  if (!svg || !matrix) return null
+  const point = svg.createSVGPoint()
+  point.x = event.clientX
+  point.y = event.clientY
+  return point.matrixTransform(matrix.inverse()).y
+}
+function startDrag(band: PreferenceBand, event: PointerEvent) {
+  if (generating.value || hardwareAdjusting.value || activePointer !== null || event.button !== 0) return
+  const y = graphY(event)
+  if (y === null) return
+  const element = event.currentTarget as SVGGElement
+  element.focus()
+  element.setPointerCapture(event.pointerId)
+  dragBand.value = band
+  activePointer = event.pointerId
+  dragOffsetY = y - yForDb(handleGain(band))
+  event.preventDefault()
+}
+function moveDrag(event: PointerEvent) {
+  if (activePointer !== event.pointerId || !dragBand.value) return
+  const y = graphY(event)
+  if (y === null) return
+  const band = dragBand.value
+  const db = 12 - (y - dragOffsetY - plot.value.top) / (plot.value.bottom - plot.value.top) * 24
+  const base = baseForPreset(config.targetCurve)
+  const weight = band === 'bass' ? bassWeight(handleFrequency(band)) : trebleWeight(handleFrequency(band))
+  setPreference(band, db / weight - base[band])
+  event.preventDefault()
+}
+function endDrag(event: PointerEvent) {
+  if (activePointer !== event.pointerId) return
+  activePointer = null
+  dragBand.value = null
+  const element = event.currentTarget as SVGGElement
+  if (element.hasPointerCapture(event.pointerId)) element.releasePointerCapture(event.pointerId)
+}
+function keyPreference(band: PreferenceBand, event: KeyboardEvent) {
+  if (generating.value || hardwareAdjusting.value) return
+  const value = preferenceValue(band)
+  if (['ArrowUp', 'ArrowRight'].includes(event.key)) setPreference(band, value + .5)
+  else if (['ArrowDown', 'ArrowLeft'].includes(event.key)) setPreference(band, value - .5)
+  else if (event.key === 'Home') setPreference(band, -3)
+  else if (event.key === 'End') setPreference(band, 3)
+  else if (event.key === 'PageUp') setPreference(band, value + 1)
+  else if (event.key === 'PageDown') setPreference(band, value - 1)
+  else return
+  event.preventDefault()
+}
 const formatDb = (value: number) => (
-  Number.isFinite(value) ? `${value > 0 ? '+' : ''}${value.toFixed(1)} dB` : '—'
+  Number.isFinite(value) ? `${value >= 0 ? '+' : ''}${value.toFixed(1)} dB` : '—'
 )
 const formatSignedDb = formatDb
 const formatSpreadDb = (value: number) => (
@@ -387,24 +441,22 @@ const formatSpreadDb = (value: number) => (
 )
 const back = () => router.push('/measure')
 
-watch(
-  () => [config.targetCurve, config.bassAdjust, config.trebleAdjust],
-  () => nextTick(drawCurve),
-)
-onMounted(drawCurve)
 onMounted(() => {
   if (!isPro.value || wholeRoom.value) config.useMixedPhase = false
+  const svg = curveSvg.value
+  if (!svg) return
+  const resize = () => {
+    const { width, height } = svg.getBoundingClientRect()
+    if (width > 100 && height > 80) chartSize.value = { width, height }
+  }
+  resize()
+  chartObserver = new ResizeObserver(resize)
+  chartObserver.observe(svg)
 })
+onBeforeUnmount(() => chartObserver?.disconnect())
 </script>
 
 <style scoped>
-.curve-page {
-  width: 780px;
-  max-width: 100%;
-  display: grid;
-  gap: 14px;
-  color: var(--metro-text, #102a43);
-}
 .section-heading {
   display: flex;
   align-items: baseline;
@@ -532,10 +584,6 @@ onMounted(() => {
   font-size: 12px;
   white-space: nowrap;
 }
-.target-section {
-  display: grid;
-  gap: 9px;
-}
 .curve-presets {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -602,68 +650,6 @@ button.active .choice-dot {
 .curve-modes button.locked {
   opacity: .62;
 }
-.curve-stage {
-  display: grid;
-  gap: 12px;
-  padding: 15px;
-  border: 1px solid #d5e2f0;
-  border-radius: 8px;
-  background: #f5faff;
-}
-.curve-stage canvas {
-  display: block;
-  width: 100%;
-  height: auto;
-  border: 1px solid #d9e6f2;
-  border-radius: 6px;
-  background: #f9fcff;
-}
-.legend {
-  display: flex;
-  justify-content: flex-start;
-  gap: 20px;
-  margin: 0;
-  color: #60788f;
-  font-size: 11px;
-}
-.legend i {
-  display: inline-block;
-  width: 18px;
-  height: 2px;
-  margin-right: 6px;
-  vertical-align: middle;
-  border-radius: 2px;
-}
-.legend .measured {
-  background: #c24b5a;
-}
-.legend .target {
-  background: #0a64c8;
-}
-.curve-controls {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 22px;
-  padding: 12px 0;
-  border-top: 1px solid #d9e6f2;
-  border-bottom: 1px solid #d9e6f2;
-}
-.curve-controls label > span {
-  display: flex;
-  justify-content: space-between;
-  margin-bottom: 8px;
-  color: var(--metro-muted, #526a82);
-  font-size: 12px;
-}
-.curve-controls strong {
-  color: var(--metro-text, #102a43);
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-}
-.curve-controls input {
-  width: 100%;
-  accent-color: #0a64c8;
-}
 .curve-modes {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -687,35 +673,63 @@ button.active .choice-dot {
   outline: 2px solid #0a64c8;
   outline-offset: 2px;
 }
-@media (max-width: 640px) {
-  .curve-presets,
-  .curve-controls,
-  .curve-modes,
-  .summary-strip {
-    grid-template-columns: 1fr;
-  }
-  .section-heading,
-  .hardware-advisory {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .section-heading span {
-    text-align: left;
-  }
-  .hardware-advisory .btn {
-    width: 100%;
-  }
-  .summary-strip > div {
-    padding: 8px 0;
-    border-top: 1px solid #d9e6f2;
-    border-left: 0;
-  }
-  .summary-strip > div:first-child {
-    padding-top: 0;
-    border-top: 0;
-  }
-  .summary-strip > div:last-child {
-    padding-bottom: 0;
-  }
+/* The chosen design is a full-width chart; the scene remains inspectable. */
+.curve-layout.wizard-container { background: var(--scene-canvas, #eff4fc); pointer-events: auto; }
+.curve-layout :deep(.device-first-pane) {
+  width: 100%; padding: 16px clamp(18px, 4vw, 46px) 16px;
+  border: 0; background: transparent;
+}
+.curve-layout :deep(.device-first-scene-caption) { display: none; }
+:global(.workspace.scene-chart:not(.inspecting):has(.curve-layout) .inspect-toggle) { top: 64px; left: 20px; height: 32px; min-height: 32px; border-radius: 5px; }
+:global(.workspace.scene-chart:not(.inspecting):has(.curve-layout) .scan-toggle) { top: 60px; right: 20px; border-radius: 5px; }
+.curve-page { width: min(1100px, 100%); margin-inline: auto; display: grid; gap: 13px; color: var(--metro-text, #102a43); }
+.curve-page h1 { margin: 0; font-size: 25px; text-align: center; font-weight: 650; line-height: 1.2; }
+.curve-presets button { flex-direction: column; gap: 4px; padding: 8px 12px; border-radius: 6px; background: transparent; }
+.curve-presets button.active { background: #edf5fe; border-color: var(--metro-accent); }
+.preset-name { display: flex; align-items: center; gap: 7px; }
+.preset-preview { width: 100%; height: 31px; overflow: hidden; }
+.preset-fill { fill: #dce9f9; }
+.preset-line { stroke: var(--metro-accent); stroke-width: 1.6; fill: none; vector-effect: non-scaling-stroke; }
+.curve-stage { display: grid; gap: 5px; }
+.graph-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--metro-muted); }
+.drag-hint { font-weight: 600; }
+.legend { display: flex; align-items: center; gap: 13px; flex-wrap: wrap; }
+.legend i { display: inline-block; width: 18px; height: 2px; margin-right: 5px; vertical-align: middle; }
+.legend .measured { background: #e98d00; }
+.legend .target { background: var(--metro-accent); }
+.reset-preferences { border: 0; border-left: 1px solid #c5d2e0; background: none; color: var(--metro-accent); padding: 2px 0 2px 12px; font-size: 12px; font-weight: 650; }
+.target-graph { display: block; width: 100%; height: clamp(250px, calc(100vh - 370px), 480px); overflow: visible; }
+.graph-border { fill: #f1f6fd; stroke: #afc2d7; stroke-width: 1; }
+.gridline { stroke: #cddbeb; stroke-width: .8; }
+.gridline.zero { stroke: #97adc6; stroke-width: 1; }
+.axis-label, .axis-unit { fill: #526a82; font-size: 11px; font-variant-numeric: tabular-nums; }
+.axis-unit { font-weight: 650; font-size: 9px; }
+.target-fill { fill: #dce9f9; opacity: .72; }
+.measured-line { stroke: #e98d00; stroke-width: 1.8; fill: none; }
+.target-line { stroke: var(--metro-accent); stroke-width: 2.5; fill: none; stroke-linejoin: round; stroke-linecap: round; }
+.curve-node { cursor: ns-resize; touch-action: none; outline: none; }
+.curve-node[aria-disabled="true"] { cursor: default; }
+.node-hit { fill: transparent; }
+.node-dot { fill: #fff; stroke: var(--metro-accent); stroke-width: 1.8; }
+.node-leader { fill: none; stroke: #7892ac; stroke-width: 1; }
+.node-label-bg { fill: #f4f8fd; stroke: #b5c7db; }
+.node-label { fill: var(--metro-text); font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.curve-node:is(:focus-visible,.dragging) .node-dot { stroke-width: 3; fill: #e3efff; }
+.curve-node:focus-visible .node-label-bg { stroke: var(--metro-accent); stroke-width: 2; }
+.curve-mode-row { display: flex; align-items: center; gap: 14px; }
+.curve-mode-row > strong { flex: none; font-size: 13px; }
+.curve-modes { flex: 1; }
+.curve-modes button { padding: 8px 10px; border-radius: 6px; background: transparent; }
+.curve-modes button.active { background: #edf5fe; }
+.measurement-overview { font-size: 12px; }
+.measurement-overview > summary { cursor: pointer; color: var(--metro-muted); font-weight: 600; }
+.measurement-overview[open] > summary { margin-bottom: 8px; }
+.measurement-state { font-size: 12px; color: var(--metro-muted); }
+.measurement-state.ready { color: var(--metro-success); font-weight: 650; }
+.measurement-state::before { display: inline-block; content: ''; width: 8px; height: 8px; border-radius: 50%; background: currentColor; margin-right: 7px; }
+@media (max-width: 820px) {
+  .curve-layout :deep(.device-first-pane) { padding-inline: 22px; }
+  .curve-page { gap: 10px; }
+  .target-graph { height: clamp(245px, calc(100vh - 370px), 410px); }
 }
 </style>

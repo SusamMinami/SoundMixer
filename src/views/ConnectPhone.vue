@@ -2,8 +2,10 @@
   <WizardLayout
     class="connect-wizard"
     variant="device-first"
-    :title="hdmi ? '5.0 扫频 · 连接手机' : '新建测量'"
-    :current-step="hdmi ? 1 : connectStep()"
+    :title="hdmi ? '独立诊断 · HDMI 5.0' : isResume ? '恢复测量 · 重新连接' : '新建测量'"
+    :current-step="hdmi ? 1 : isResume ? measurementStep(config.deviceType, config.listeningMode) : connectStep()"
+    :show-progress="!hdmi"
+    :back-label="isResume || hdmi ? '返回首页' : undefined"
     :total-steps="hdmi ? 2 : wizardTotalSteps(config.deviceType, config.listeningMode)"
     :can-proceed="canProceed"
     :next-text="hdmi ? '进入 5.0 扫频准备' : isResume ? '继续上次测量' : '下一步'"
@@ -366,7 +368,7 @@ import QRCode from 'qrcode'
 import AudioWaveform from '../components/AudioWaveform.vue'
 import WizardLayout from '../components/WizardLayout.vue'
 import { layoutForDeviceType, type SpeakerLayoutId } from '../models/speakerLayouts'
-import { connectStep, wizardTotalSteps } from '../models/workflow'
+import { connectStep, measurementStep, wizardTotalSteps } from '../models/workflow'
 import {
   acceptPairedAuth,
   getAuthClientConfig,
@@ -974,7 +976,7 @@ const next = () => {
         : '/ambient',
   )
 }
-const back = () => router.push(hdmi ? '/' : '/channels')
+const back = () => router.push(hdmi || isResume.value ? '/' : '/channels')
 const formatChannels = (channels: number | null | undefined) => (
   Number.isFinite(channels) && (channels as number) >= 0
     ? `${channels} 声道`
@@ -1057,7 +1059,6 @@ if (hdmi) useLocalControl({
   pointer-events: none;
 }
 
-.connect-wizard :deep(.first-step-header),
 .connect-wizard :deep(.first-step-footer) {
   border-color: var(--connect-line);
   background: #f6f9ff;

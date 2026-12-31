@@ -1,15 +1,17 @@
 <template>
   <section v-if="compact" class="analysis-panel is-compact">
-    <div class="compact-toolbar">
+    <div v-if="activeView === 'response'" class="compact-toolbar">
       <div
-        v-if="activeView === 'response'"
         class="compact-source-switch"
         role="tablist"
         aria-label="频率响应数据来源"
+        @keydown="handleCompactSourceKeydown"
       >
         <button
+          ref="predictionTab"
           type="button"
           role="tab"
+          :tabindex="responseMode === 'prediction' ? 0 : -1"
           :aria-selected="responseMode === 'prediction'"
           :class="{ active: responseMode === 'prediction' }"
           @click="responseMode = 'prediction'"
@@ -17,34 +19,77 @@
           设计预测
         </button>
         <button
+          ref="verificationTab"
           type="button"
           role="tab"
+          :tabindex="responseMode === 'verification' ? 0 : -1"
           :aria-selected="responseMode === 'verification'"
           :class="{ active: responseMode === 'verification' }"
           :disabled="!selectedChannelVerificationAvailable"
           :title="selectedChannelVerificationAvailable ? undefined : '当前声道暂无真实复测数据'"
           @click="selectedChannelVerificationAvailable && (responseMode = 'verification')"
         >
+          <svg v-if="!selectedChannelVerificationAvailable" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M5 6V4.5a3 3 0 0 1 6 0V6M4 6h8a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1ZM8 9v2" />
+          </svg>
           真实复测
         </button>
       </div>
-      <div
-        v-if="activeView === 'response'"
-        class="compact-legend"
-        aria-label="频率响应图例"
-      >
-        <span><i class="compact-line measured"></i>{{ beforeSeriesLabel }}</span>
-        <span><i class="compact-line target"></i>目标</span>
-        <span>
-          <i :class="['compact-line', responseMode === 'verification' ? 'verified' : 'predicted']"></i>
-          {{ afterSeriesLabel }}
-        </span>
+    </div>
+    <div
+      v-if="activeView === 'response'"
+      class="compact-comparison"
+      role="group"
+      aria-label="校正误差对比（越低越好）"
+      :class="{ 'is-verified': verificationMetricsActive }"
+    >
+      <div class="comparison-bars" :title="`两条柱形使用相同的 0–${compactBarMaximum} dB 刻度`">
+        <div class="comparison-row">
+          <span>{{ verificationMetricsActive ? '主位校正前误差' : '校正前误差' }}</span>
+          <strong>{{ formatCompactMetric(compactMetrics.before) }}</strong>
+          <span class="comparison-track" :class="{ 'is-unavailable': !Number.isFinite(compactMetrics.before) }" aria-hidden="true">
+            <i
+              v-if="Number.isFinite(compactMetrics.before)"
+              class="comparison-fill comparison-before"
+              :style="{ width: `${compactBarWidth(compactMetrics.before)}%` }"
+            ></i>
+          </span>
+        </div>
+        <div class="comparison-row">
+          <span>{{ verificationMetricsActive ? '主位实测后误差' : '预测后误差' }}</span>
+          <strong>{{ formatCompactMetric(compactMetrics.after) }}</strong>
+          <span class="comparison-track" :class="{ 'is-unavailable': !Number.isFinite(compactMetrics.after) }" aria-hidden="true">
+            <i
+              v-if="Number.isFinite(compactMetrics.after)"
+              class="comparison-fill comparison-after"
+              :style="{ width: `${compactBarWidth(compactMetrics.after)}%` }"
+            ></i>
+          </span>
+        </div>
       </div>
-      <div v-else class="compact-legend compact-waterfall-legend" aria-label="时间衰减图例">
-        <span><i class="compact-line early"></i>早期响应</span>
-        <span><i class="compact-line late"></i>后期衰减</span>
-        <span class="compact-range">30 Hz–12 kHz / 0–300 ms</span>
+      <div class="comparison-improvement">
+        <span>{{ verificationMetricsActive ? '真实改善' : '预测改善' }}</span>
+        <strong
+          :class="{ 'has-increased-error': compactMetrics.improvement < 0 }"
+        >{{ formatCompactSigned(compactMetrics.improvement) }}</strong>
       </div>
+    </div>
+    <div
+      v-if="activeView === 'response'"
+      class="compact-legend compact-plot-legend"
+      aria-label="频率响应图例"
+    >
+      <span><i class="compact-line measured"></i>{{ beforeSeriesLabel }}</span>
+      <span><i class="compact-line target"></i>目标</span>
+      <span>
+        <i :class="['compact-line', responseMode === 'verification' ? 'verified' : 'predicted']"></i>
+        {{ afterSeriesLabel }}
+      </span>
+    </div>
+    <div v-else class="compact-legend compact-waterfall-legend compact-plot-legend" aria-label="时间衰减图例">
+      <span><i class="compact-line early"></i>早期响应</span>
+      <span><i class="compact-line late"></i>后期衰减</span>
+      <span class="compact-range">30 Hz–12 kHz / 0–300 ms</span>
     </div>
 
     <div class="chart-stage compact-stage">
@@ -80,23 +125,6 @@
     </div>
 
     <p class="method-note compact-note">{{ methodNote }}</p>
-    <div class="compact-rule" aria-hidden="true"></div>
-
-    <div class="analysis-metrics compact-metrics">
-      <div class="compact-metric">
-        <span>{{ verificationMetricsActive ? '主位校正前误差' : '校正前误差' }}</span>
-        <strong>{{ formatCompactMetric(compactMetrics.before) }}</strong>
-      </div>
-      <div class="compact-metric">
-        <span>{{ verificationMetricsActive ? '主位实测后误差' : '预测后误差' }}</span>
-        <strong>{{ formatCompactMetric(compactMetrics.after) }}</strong>
-      </div>
-      <div class="compact-metric">
-        <span>{{ verificationMetricsActive ? '真实改善' : '预测改善' }}</span>
-        <strong>{{ formatCompactSigned(compactMetrics.improvement) }}</strong>
-      </div>
-      <span class="compact-save-slot" aria-hidden="true"></span>
-    </div>
   </section>
 
   <section v-else class="analysis-panel">
@@ -280,6 +308,8 @@ const activeView = computed<'response' | 'waterfall'>({
   },
 })
 const responseMode = ref<'prediction' | 'verification'>('prediction')
+const predictionTab = ref<HTMLButtonElement | null>(null)
+const verificationTab = ref<HTMLButtonElement | null>(null)
 const internalChannelId = ref('all')
 const selectedChannelId = computed<string>({
   get: () => {
@@ -403,7 +433,7 @@ const displayAfterError = computed(() => (
 const verificationMetricsActive = computed(() => (
   activeView.value === 'response'
   && responseMode.value === 'verification'
-  && hasVerification.value
+  && selectedChannelVerificationAvailable.value
 ))
 const metricBeforeError = computed(() => (
   verificationMetricsActive.value ? verifiedBeforeError.value : predictedBeforeError.value
@@ -415,14 +445,46 @@ const metricImprovement = computed(
   () => metricBeforeError.value - metricAfterError.value,
 )
 const compactMetrics = computed(() => {
-  const before = roundMetric(metricBeforeError.value)
-  const after = roundMetric(metricAfterError.value)
+  // Errors are RMS magnitudes; do not treat missing or invalid data as zeros.
+  const before = validError(metricBeforeError.value)
+  const after = validError(metricAfterError.value)
   return {
     before,
     after,
-    improvement: roundMetric(before - after),
+    // Keep the established display precision: the visible difference equals
+    // the subtraction of the two displayed RMS values.
+    improvement: roundMetric(roundMetric(before) - roundMetric(after)),
   }
 })
+const compactBarMaximum = computed(() => Math.max(
+  1,
+  ...[compactMetrics.value.before, compactMetrics.value.after]
+    .filter(Number.isFinite)
+    .map(Math.ceil),
+))
+
+function validError(value: number) {
+  return Number.isFinite(value) && value >= 0 ? value : Number.NaN
+}
+
+function compactBarWidth(value: number) {
+  return Number.isFinite(value)
+    ? clamp(value / compactBarMaximum.value * 100, 0, 100)
+    : 0
+}
+
+function handleCompactSourceKeydown(event: KeyboardEvent) {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  const next = selectedChannelVerificationAvailable.value
+    && (event.key === 'End'
+      || (event.key !== 'Home' && responseMode.value === 'prediction'))
+    ? 'verification'
+    : 'prediction'
+  responseMode.value = next
+  const activeTab = next === 'prediction' ? predictionTab.value : verificationTab.value
+  activeTab?.focus()
+}
 const beforeSeriesLabel = computed(() => {
   if (props.compact) {
     return responseMode.value === 'verification' ? '主位校正前' : '校正前'
@@ -440,6 +502,9 @@ const methodNote = computed(() => {
     return '由主听音位 0.5 秒脉冲响应计算，用于观察各频段随时间的衰减。'
   }
   if (responseMode.value === 'verification') {
+    if (props.compact && selectedChannelId.value === 'all') {
+      return `实测曲线为 ${verificationRows.value.length} 个已复测声道平均；左右绝对电平差请查看复测面板。`
+    }
     return '实际校正后曲线来自真实复测；左右绝对电平差请查看复测面板。'
   }
   return '校正后曲线为设计预测，实际效果以同位置复测为准。'
@@ -1430,10 +1495,11 @@ const formatDb = (value: number) => (
 const formatSigned = (value: number) => (
   Number.isFinite(value) ? `${value > 0 ? '+' : ''}${value.toFixed(1)} dB` : '—'
 )
-const formatCompactMetric = (value: number) => formatDbValue(value, 2)
-const formatCompactSigned = (value: number) => (
-  Number.isFinite(value) ? `${value > 0 ? '+' : ''}${value.toFixed(2)} dB` : '—'
-)
+const formatCompactMetric = (value: number) => formatDbValue(roundMetric(value), 2)
+const formatCompactSigned = (value: number) => {
+  const rounded = roundMetric(value)
+  return Number.isFinite(rounded) ? `${rounded > 0 ? '+' : ''}${rounded.toFixed(2)} dB` : '—'
+}
 function roundMetric(value: number) {
   if (!Number.isFinite(value)) return Number.NaN
   const rounded = Number(value.toFixed(2))
@@ -1619,7 +1685,7 @@ canvas { display: block; width: 100%; height: auto; background: #f6faff; cursor:
   height: 100%;
   min-width: 0;
   min-height: 0;
-  padding-top: 14px;
+  padding-top: 16px;
   overflow: visible;
   border: 0;
   border-radius: 0;
@@ -1649,7 +1715,7 @@ canvas { display: block; width: 100%; height: auto; background: #f6faff; cursor:
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 2px;
+  gap: 8px;
 }
 
 .compact-source-switch button {
@@ -1660,10 +1726,11 @@ canvas { display: block; width: 100%; height: auto; background: #f6faff; cursor:
   align-items: center;
   justify-content: center;
   min-width: 96px;
-  height: 28px;
-  padding: 0 17px;
-  border: 1px solid rgba(191, 206, 227, .74);
-  border-radius: 8px;
+  height: 30px;
+  gap: 5px;
+  padding: 0 13px;
+  border: 1px solid rgba(191, 206, 227, .85);
+  border-radius: 6px;
   background: #f7faff;
   color: #34475e;
   cursor: pointer;
@@ -1676,6 +1743,16 @@ canvas { display: block; width: 100%; height: auto; background: #f6faff; cursor:
     background-color .16s ease,
     border-color .16s ease,
     color .16s ease;
+}
+
+.compact-source-switch button svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .compact-source-switch button:hover:not(:disabled):not(.active) {
@@ -1701,7 +1778,8 @@ canvas { display: block; width: 100%; height: auto; background: #f6faff; cursor:
 
 .compact-source-switch button:disabled {
   cursor: not-allowed;
-  opacity: .43;
+  color: #7c8ca2;
+  background: #eff4fa;
 }
 
 .compact-legend {
@@ -1723,6 +1801,12 @@ canvas { display: block; width: 100%; height: auto; background: #f6faff; cursor:
   display: inline-flex;
   align-items: center;
   white-space: nowrap;
+}
+
+.compact-plot-legend {
+  flex: none;
+  min-height: 20px;
+  margin: 14px 24px 0;
 }
 
 .compact-line {
@@ -1773,7 +1857,7 @@ canvas { display: block; width: 100%; height: auto; background: #f6faff; cursor:
   flex: 1 1 auto;
   min-width: 0;
   min-height: 150px;
-  margin: 14px 0 0;
+  margin: 0;
   overflow: visible;
   border: 0;
   border-radius: 0;
@@ -1874,7 +1958,7 @@ canvas { display: block; width: 100%; height: auto; background: #f6faff; cursor:
 .method-note.compact-note {
   box-sizing: border-box;
   flex: none;
-  margin: 8px 24px 0;
+  margin: 5px 24px 12px;
   padding: 0;
   color: #596e85;
   font-size: 13.5px;
@@ -1884,87 +1968,124 @@ canvas { display: block; width: 100%; height: auto; background: #f6faff; cursor:
   text-align: center;
 }
 
-.compact-rule {
-  flex: none;
-  width: 100%;
-  height: 1px;
-  margin: 19px 0 0;
-  background: rgba(180, 198, 222, .62);
-}
-
-.analysis-metrics.compact-metrics {
+.compact-comparison {
   box-sizing: border-box;
   display: grid;
   flex: none;
-  grid-template-columns: minmax(0, 244fr) minmax(0, 228fr) minmax(0, 260fr) 120px;
+  grid-template-columns: minmax(0, 2.2fr) minmax(165px, 1fr);
   align-items: center;
-  gap: 0;
-  width: 100%;
-  height: 60px;
-  min-height: 60px;
-  margin: 2px 0 10px;
-  padding: 0 24px;
-  border: 0;
-  background: transparent;
+  gap: 22px;
+  margin: 16px 24px 0;
+  padding: 12px 16px;
+  border: 1px solid #c6d5e8;
+  border-radius: 6px;
 }
 
-.compact-metrics .compact-metric {
-  display: flex;
-  align-items: baseline;
-  justify-content: flex-start;
-  gap: 14px;
+.comparison-bars {
+  display: grid;
+  grid-template-columns: minmax(105px, max-content) minmax(72px, max-content) minmax(32px, 1fr);
+  align-items: center;
+  gap: 9px 10px;
   min-width: 0;
-  padding: 0;
-  overflow: hidden;
-  background: transparent;
+}
+
+/* Both rows share precisely the same grid columns, even with wider values. */
+.comparison-row {
+  display: contents;
+}
+
+.comparison-row > span:first-child,
+.comparison-improvement > span {
+  color: #405269;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.3;
   white-space: nowrap;
 }
 
-.compact-metrics .compact-metric > span {
-  display: inline-block;
-  flex: none;
-  padding: 0;
-  color: #607087;
-  font-size: 15px;
-  font-weight: 500;
-  letter-spacing: 0;
-  line-height: 1.3;
-  text-transform: none;
-}
-
-.compact-metrics .compact-metric > strong {
-  display: inline-block;
-  flex: none;
-  margin: 0;
-  color: #192c44;
-  font-size: 18px;
+.comparison-row > strong,
+.comparison-improvement > strong {
+  color: #142741;
+  font-size: 17px;
   font-weight: 700;
-  letter-spacing: -.15px;
-  line-height: 1.2;
+  line-height: 1.15;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
-.compact-metrics .compact-save-slot {
+.comparison-track {
   display: block;
-  justify-self: end;
-  width: 120px;
-  height: 60px;
-  margin: 0;
-  padding: 0;
+  height: 11px;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 3px;
+  background: #d5dfed;
+}
+
+.comparison-track.is-unavailable {
   background: transparent;
+  box-shadow: inset 0 0 0 1px #cbd7e5;
+}
+
+.comparison-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  transition-property: none;
+}
+
+.comparison-before {
+  background: #ea8b09;
+}
+
+.comparison-after {
+  background: #005df5;
+}
+
+.is-verified .comparison-after {
+  background: #0c9b6e;
+}
+
+.comparison-improvement {
+  display: flex;
+  align-self: stretch;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  min-width: 0;
+  padding-left: 18px;
+  border-left: 1px solid #c6d5e8;
+}
+
+.comparison-improvement > strong.has-increased-error {
+  color: #a64a1d;
 }
 
 @media (max-width: 820px) {
-  .compact-metrics .compact-metric {
+  .compact-comparison {
+    gap: 15px;
+    margin: 12px 18px 0;
+    padding: 10px 12px;
+  }
+
+  .comparison-bars {
+    grid-template-columns: minmax(95px, max-content) minmax(72px, max-content) minmax(28px, 1fr);
+    gap: 9px 8px;
+  }
+
+  .comparison-row > span:first-child,
+  .comparison-improvement > span {
+    font-size: 13px;
+  }
+
+  .comparison-row > strong,
+  .comparison-improvement > strong {
+    font-size: 16px;
+  }
+
+  .comparison-improvement {
+    padding-left: 12px;
     gap: 10px;
-  }
-
-  .compact-metrics .compact-metric > span {
-    font-size: 14px;
-  }
-
-  .compact-metrics .compact-metric > strong {
-    font-size: 17px;
   }
 }
 
@@ -1979,6 +2100,10 @@ canvas { display: block; width: 100%; height: auto; background: #f6faff; cursor:
     font-size: 13px;
   }
 
+  .compact-plot-legend {
+    margin: 12px 18px 0;
+  }
+
   .compact-line {
     width: 26px;
     margin-right: 8px;
@@ -1989,31 +2114,19 @@ canvas { display: block; width: 100%; height: auto; background: #f6faff; cursor:
     margin-left: 18px;
     font-size: 13px;
   }
-
-  .analysis-metrics.compact-metrics {
-    gap: 0;
-    padding: 0 18px;
-  }
-
-  .compact-metrics .compact-metric {
-    gap: 7px;
-  }
-
-  .compact-metrics .compact-metric > span {
-    font-size: 12px;
-  }
-
-  .compact-metrics .compact-metric > strong {
-    font-size: 16px;
-  }
 }
 
-@media (max-width: 640px) {
-  .compact-metrics .compact-metric {
-    flex-direction: column;
-    align-items: flex-start;
-    justify-content: center;
-    gap: 1px;
+@media (max-width: 590px) {
+  .compact-comparison {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 9px;
+  }
+
+  .comparison-improvement {
+    justify-content: flex-end;
+    padding: 8px 0 0;
+    border-top: 1px solid #c6d5e8;
+    border-left: 0;
   }
 }
 

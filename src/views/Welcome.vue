@@ -183,20 +183,23 @@
             >
               调整方案
             </button>
-            <button type="button" class="btn btn-primary" :disabled="dashboardBusy || !!profileBusy || upmixSessionActive" @click="startMeasurement">
+            <button type="button" class="btn btn-primary"
+              :disabled="dashboardBusy || !!profileBusy || upmixSessionActive || measurementDeviceType === null"
+              :title="measurementDeviceType === null ? '5.0 暂不支持正式校正，可使用独立诊断扫频' : undefined"
+              @click="startMeasurement">
               <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                 <path d="M12 2.8v18.4M2.8 12h18.4" />
               </svg>
-              <span>新建测量</span>
+              <span>{{ measurementDeviceType === null ? '5.0 正式校正暂不支持' : '新建测量' }}</span>
             </button>
             <button
-              v-if="platformCapabilities.platform === 'macos' && selectedOutput?.is_hdmi && layoutChoice === '5.0'"
+              v-if="platformCapabilities.platform === 'macos' && selectedOutput?.is_hdmi && displayedLayout === '5.0'"
               type="button"
               class="btn btn-secondary"
               :disabled="upmixSessionActive || dashboardBusy"
               @click="openHdmiSweep"
             >
-              HDMI 5.0 扫频
+              HDMI 5.0 独立扫频
             </button>
           </div>
         </section>
@@ -207,6 +210,7 @@
 
 <script setup lang="ts">
 import { useLocalControl } from '../services/localControl'
+import { formalMeasurementDeviceType } from '../models/workflow'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import UpmixControlPanel from '../components/UpmixControlPanel.vue'
@@ -352,14 +356,13 @@ watch([selectedOutputId, expandedLayoutsAvailable], ([id]) => {
   previewLayout.value = null
 }, { flush: 'sync' })
 watch(selectedProfileId, () => { previewLayout.value = null })
-const measurementDeviceType = computed(() => {
-  const channels = selectedOutput.value?.channels
-  if (channels === 4) return '4.0'
-  if (channels === 6) return '5.1'
-  if (displayedLayout.value === '2.1') return '2.1'
-  if (sceneProfile.value?.device_type === 'bluetooth-pc') return 'bluetooth-pc'
-  return selectedOutput.value ? 'wired' : ''
-})
+const measurementDeviceType = computed(() => formalMeasurementDeviceType(
+  layoutChoice.value,
+  displayedLayout.value,
+  selectedOutput.value?.channels,
+  sceneProfile.value?.device_type === 'bluetooth-pc',
+  !!selectedOutput.value,
+))
 const recoveredRecordCount = computed(
   () => Object.keys(measurementRecordResults.value).length,
 )
@@ -794,13 +797,16 @@ watch(selectedOutputId, async () => {
   }
 })
 
-const startMeasurement = () => router.push({
-  path: '/device',
-  query: {
-    output: selectedOutputId.value,
-    type: measurementDeviceType.value,
-  },
-})
+const startMeasurement = () => {
+  if (measurementDeviceType.value === null) return
+  return router.push({
+    path: '/device',
+    query: {
+      output: selectedOutputId.value,
+      type: measurementDeviceType.value,
+    },
+  })
+}
 const openHdmiSweep = () => router.push({
   path: '/connect',
   query: { hdmi: selectedOutputId.value },

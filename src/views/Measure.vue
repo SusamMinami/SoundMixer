@@ -1,130 +1,46 @@
 <template>
   <WizardLayout
-    title="声学测量"
+    class="formal-measurement"
+    :class="{
+      'is-running': measuring,
+      'is-review': showResponse,
+      'has-selector': hasSelector,
+      'has-failures': Boolean(errorMessage || visibleFailures.length),
+    }"
+    title="新建测量"
+    variant="device-first"
     :current-step="measurementStep(config.deviceType, config.listeningMode)"
     :total-steps="wizardTotalSteps(config.deviceType, config.listeningMode)"
-    :can-proceed="allComplete"
+    :can-proceed="allComplete && !measuring"
     next-text="选择目标曲线"
     @next="next"
     @back="back"
   >
+    <template #footer-leading>
+      <span class="mic-status" :class="{ ready: microphoneReady }" role="status">
+        <i aria-hidden="true"></i>{{ microphoneStatus }}
+      </span>
+      <button
+        v-if="rawRecordingDirectory"
+        class="recording-info"
+        type="button"
+        :aria-expanded="showRecordingDetails"
+        @click="showRecordingDetails = !showRecordingDetails"
+      >原始录音 {{ showRecordingDetails ? '收起' : '详情' }}</button>
+    </template>
+
     <div class="measure-page">
-      <section class="panel work-area">
-        <div v-if="!allComplete && !wholeRoom" class="instruction">
-          <h3>
-            {{
-              measuring
-                ? phaseText
-                : currentLfeOnlySupplement
-                  ? '主听音位已完成'
-                  : currentPointIsPartial
-                    ? `补测${currentPointName}`
-                    : currentPoint === 1
-                      ? '手机保持在主听音位'
-                      : `将手机移至${currentPointName}`
-            }}
-          </h3>
-          <p v-if="measuring">保持安静，不要移动手机。</p>
-          <p v-else-if="currentLfeOnlySupplement">
-            本次只补测低频效果声道，已有记录会保留。
-          </p>
-          <p v-else-if="currentPointIsPartial">
-            保留已有记录，本次只补测{{ currentMissingChannelLabels }}。
-          </p>
-          <p v-else>
-            点击开始后保持安静，不要移动手机。
-          </p>
-          <p class="position-hint">{{ currentPointHint }}</p>
-          <AudioWaveform
-            v-if="measuring"
-            class="measurement-waveform"
-            title="当前扫频实时输入"
-            compact
-          />
-          <div v-if="currentPointFailures.length" class="failed-channel-list">
-            <button
-              v-for="failure in currentPointFailures"
-              :key="failure.measurement_key"
-              type="button"
-              :disabled="measuring"
-              @click="retryFailedMeasurement(failure)"
-            >
-              <span>{{ failure.channel_label }}</span>
-              <small>{{ failure.error }}</small>
-              <strong>只重测此声道</strong>
-            </button>
-          </div>
-          <button class="btn btn-primary" :disabled="measuring" @click="measurePoint">
-            {{ measureButtonLabel }}
-          </button>
-          <p v-if="nextPointNotice" class="next-point-notice" aria-live="polite">
-            {{ nextPointNotice }}
-          </p>
-          <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
-        </div>
+      <header class="measure-intro">
+        <h1>正式测量</h1>
+        <p role="status" aria-live="polite">{{ introText }}</p>
+      </header>
 
-        <div v-else-if="!allComplete" class="instruction">
-          <h3>{{ measuring ? phaseText : `扫描${currentRoomChannelLabel}` }}</h3>
-          <p>播放时不要靠近音箱、遮挡麦克风或调整音量。</p>
-          <p class="scan-guidance">
-            <span><strong>12 秒</strong>每个声道</span>
-            <span><strong>头部到腰部</strong>缓慢移动</span>
-            <span><strong>常用区域</strong>覆盖全屋</span>
-          </p>
-          <AudioWaveform
-            v-if="measuring"
-            class="measurement-waveform"
-            title="移动麦克风实时输入"
-            compact
-          />
-          <div v-if="currentRoomFailure" class="failed-channel-list">
-            <button
-              type="button"
-              :disabled="measuring"
-              @click="retryFailedMeasurement(currentRoomFailure)"
-            >
-              <span>{{ currentRoomFailure.channel_label }}</span>
-              <small>{{ currentRoomFailure.error }}</small>
-              <strong>只重测此声道</strong>
-            </button>
-          </div>
-          <button class="btn btn-primary" :disabled="measuring" @click="measureWholeRoomChannel">
-            {{ measuring ? '正在扫描房间…' : roomScanResults[currentRoomChannel] ? '重新扫描此声道' : '开始扫描此声道' }}
-          </button>
-          <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
-        </div>
-
-        <div v-else class="result-area">
-          <h3>{{ wholeRoom ? '全屋扫描完成' : '定点测量完成' }}</h3>
-          <p>
-            {{
-              wholeRoom
-                ? '所有声道已完成空间扫描。'
-                : `已完成 ${measurementPoints.length} 个位置、共 ${measurementPoints.length * roomChannels.length} 次逐声道扫频。`
-            }}
-          </p>
-        </div>
-      </section>
-
-      <section class="panel measure-progress">
-        <div class="progress-row">
-          <span>测量进度</span>
-          <strong>{{ completedCount }} / {{ totalMeasurements }}</strong>
-        </div>
-        <div
-          class="progress-track"
-          role="progressbar"
-          aria-label="测量进度"
-          aria-valuemin="0"
-          :aria-valuemax="totalMeasurements"
-          :aria-valuenow="completedCount"
-        >
-          <span :style="{ width: `${progressPercent}%` }"></span>
-        </div>
-        <div v-if="!wholeRoom" class="points">
+      <section v-if="hasSelector && !showResponse" class="points" aria-label="选择测量位置或声道">
+        <template v-if="!wholeRoom">
           <button
             v-for="(point, index) in measurementPoints"
             :key="point.id"
+            type="button"
             class="point"
             :class="{
               active: currentPoint === index + 1,
@@ -132,42 +48,46 @@
               partial: pointIsPartial(index + 1),
               failed: pointFailures(index + 1).length,
             }"
+            :aria-pressed="currentPoint === index + 1"
+            :title="`${pointOffsetLabel(point)} · ${pointStatus(index + 1)}`"
             :disabled="measuring"
             @click="selectPoint(index + 1)"
           >
-            <span>{{ index + 1 }}</span>
-            <div>
-              <strong>{{ point.label }}</strong>
-              <small>{{ pointOffsetLabel(point) }} · {{ pointStatus(index + 1) }}</small>
-            </div>
+            <span>{{ point.label }}</span>
+            <small>{{ pointFailures(index + 1).length ? '待重测' : pointIsComplete(index + 1) ? '已完成' : pointIsPartial(index + 1) ? '待补测' : '待测量' }}</small>
           </button>
-        </div>
-        <div v-else class="points">
+        </template>
+        <template v-else>
           <button
             v-for="(channel, index) in roomChannels"
-            :key="channel.label"
+            :key="channel.output_channel"
+            type="button"
             class="point"
             :class="{
               active: currentRoomChannel === index,
               done: roomScanResults[index],
               failed: roomFailure(index),
             }"
+            :aria-pressed="currentRoomChannel === index"
             :disabled="measuring"
             @click="selectRoomChannel(index)"
           >
-            <span>{{ index + 1 }}</span>
-            <div>
-              <strong>{{ channel.label }}</strong>
-              <small>
-                {{ roomFailure(index) ? '待重测' : roomScanResults[index] ? '已完成' : '待扫描' }}
-              </small>
-            </div>
+            <span>{{ channel.label }}</span>
+            <small>{{ roomFailure(index) ? '待重测' : roomScanResults[index] ? '已完成' : '待扫描' }}</small>
           </button>
-        </div>
+        </template>
       </section>
 
-      <section v-if="hasMeasuredResponse" class="panel measurement-feedback">
-        <h3>{{ wholeRoom ? '全屋空间响应' : '位置曲线与空间平均' }}</h3>
+      <section v-if="showResponse" class="measurement-feedback" aria-label="测量结果">
+        <div class="feedback-heading">
+          <h2>{{ wholeRoom ? '全屋空间响应' : '位置曲线与空间平均' }}</h2>
+          <button
+            v-if="!allComplete"
+            type="button"
+            class="text-action"
+            @click="reviewingResponse = false"
+          >返回测量</button>
+        </div>
         <canvas
           ref="chartCanvas"
           width="720"
@@ -189,19 +109,91 @@
         </div>
       </section>
 
-      <p v-if="rawRecordingDirectory" class="recovery-banner">
+      <p v-else-if="allComplete && !measuring" class="position-hint">所有声道测量完成。</p>
+      <template v-else>
+        <div class="scene-space" aria-hidden="true"></div>
+        <!-- These labels provide the same measured/pending information as the scene's
+             projected speaker markers, including the non-WebGL fallback. -->
+        <ul class="sr-only" aria-label="当前测量声道状态">
+          <li v-for="channel in channelStatuses" :key="channel.output">
+            {{ channel.label }}：{{ channel.failed ? '待重测' : channel.done ? '已完成' : '待测量' }}
+          </li>
+        </ul>
+        <section class="measure-controls" aria-label="测量操作">
+          <template v-if="measuring">
+            <AudioWaveform
+              class="measurement-waveform"
+              :title="wholeRoom ? '移动麦克风实时输入' : '当前扫频实时输入'"
+              compact
+            />
+            <div v-if="runTotal > 0" class="measure-progress">
+              <div class="progress-row">
+                <span>本次已完成声道</span>
+                <strong>{{ runCompleted }} / {{ runTotal }}</strong>
+              </div>
+              <div
+                class="progress-track"
+                role="progressbar"
+                aria-label="本次测量进度"
+                aria-valuemin="0"
+                :aria-valuemax="runTotal"
+                :aria-valuenow="runCompleted"
+              >
+                <span :style="{ width: `${runProgressPercent}%` }"></span>
+              </div>
+            </div>
+            <p class="safety-hint">{{ safetyHint }}</p>
+          </template>
+          <template v-else>
+            <div v-if="visibleFailures.length" class="failed-channel-list" aria-label="待重测声道">
+              <button
+                v-for="failure in visibleFailures"
+                :key="failure.measurement_key"
+                type="button"
+                @click="retryFailedMeasurement(failure)"
+              >
+                <span>{{ failure.channel_label }}</span>
+                <small>{{ failure.error }}</small>
+                <strong>只重测此声道</strong>
+              </button>
+            </div>
+            <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
+            <p v-if="!wholeRoom && currentPointIsPartial" class="pending-summary">
+              {{ currentPointFailures.length ? '待完成' : '待补测' }} {{ currentMissingChannels.length }} 个声道
+              <small>已有测量记录将保留</small>
+            </p>
+            <p v-if="!wholeRoom && !currentLfeOnlySupplement" class="position-hint">{{ currentPointHint }}</p>
+            <p v-if="wholeRoom" class="scan-guidance">
+              <span><strong>12 秒</strong>每个声道</span>
+              <span><strong>头部到腰部</strong>缓慢移动</span>
+              <span><strong>常用区域</strong>覆盖全屋</span>
+            </p>
+            <button
+              type="button"
+              class="btn btn-primary measure-start"
+              @click="wholeRoom ? measureWholeRoomChannel() : measurePoint()"
+            >{{ wholeRoom ? roomScanResults[currentRoomChannel] ? '重新扫描此声道' : '开始扫描此声道' : measureButtonLabel }}</button>
+            <p class="safety-hint">{{ safetyHint }}</p>
+            <button
+              v-if="hasMeasuredResponse"
+              type="button"
+              class="text-action"
+              @click="reviewingResponse = true"
+            >查看已测曲线</button>
+            <p v-if="nextPointNotice" class="next-point-notice" aria-live="polite">{{ nextPointNotice }}</p>
+          </template>
+        </section>
+      </template>
+      <p v-if="rawRecordingDirectory && showRecordingDetails" class="recovery-banner">
         <span>原始录音自动保存（Float32 WAV）</span>
         <small>{{ rawRecordingDirectory }}</small>
-        <span v-if="failedMeasurements.length" class="failure-count">
-          {{ failedMeasurements.length }} 个声道待单独重测
-        </span>
+        <span v-if="failedMeasurements.length" class="failure-count">{{ failedMeasurements.length }} 个声道待单独重测</span>
       </p>
     </div>
   </WizardLayout>
 </template>
-
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import AudioWaveform from '../components/AudioWaveform.vue'
 import { useSpeakerScene } from '../stores/speakerScene'
@@ -210,6 +202,7 @@ import {
   activeChannelsForSweep,
   channelLayoutForDeviceType,
   layoutForDeviceType,
+  speakerLayouts,
   type SpeakerChannelId,
 } from '../models/speakerLayouts'
 import type { MeasurementMarker } from '../models/measurementMarkers'
@@ -254,6 +247,20 @@ const phaseText = ref('')
 const errorMessage = ref('')
 const nextPointNotice = ref('')
 const chartCanvas = ref<HTMLCanvasElement | null>(null)
+const reviewingResponse = ref(false)
+const showRecordingDetails = ref(false)
+const peerConnected = ref(false)
+const microphoneReady = ref(false)
+const microphoneStatus = computed(() => microphoneReady.value
+  ? '麦克风已就绪'
+  : peerConnected.value
+    ? '请在手机上允许麦克风'
+    : '等待麦克风连接')
+const runTotal = ref(0)
+const runCompleted = ref(0)
+const runProgressPercent = computed(() => (
+  Math.min(100, runCompleted.value / Math.max(1, runTotal.value) * 100)
+))
 const latestCompletedPoint = ref<number | null>(null)
 const activeChannels = ref<SpeakerChannelId[]>([])
 const captured: number[] = []
@@ -327,8 +334,8 @@ const measureButtonLabel = computed(() => {
   if (measuring.value) {
     return wholeRoom.value ? '正在扫描房间…' : '正在测量…'
   }
-  if (currentLfeOnlySupplement.value) return '开始补测'
   if (currentPointFailures.value.length) return '重测失败声道'
+  if (currentLfeOnlySupplement.value) return '开始补测'
   if (pointIsComplete(currentPoint.value)) return '重新测量此位置'
   if (currentPointIsPartial.value) {
     return `补测剩余 ${currentMissingChannels.value.length} 个声道`
@@ -345,9 +352,6 @@ const completedCount = computed(() => (
   wholeRoom.value
     ? roomScanResults.value.filter(Boolean).length
     : measurementPoints.value.filter((_, index) => pointIsComplete(index + 1)).length
-))
-const progressPercent = computed(() => (
-  Math.min(100, completedCount.value / Math.max(1, totalMeasurements.value) * 100)
 ))
 const allComplete = computed(() => (
   wholeRoom.value
@@ -409,6 +413,65 @@ const currentRoomFailure = computed(
       && failure.channel_index === currentRoomChannel.value,
   ) ?? null,
 )
+
+const hasSelector = computed(() => wholeRoom.value || measurementPoints.value.length > 1)
+const showResponse = computed(() => (
+  !measuring.value && hasMeasuredResponse.value && (allComplete.value || reviewingResponse.value)
+))
+const visibleFailures = computed(() => (
+  wholeRoom.value ? currentRoomFailure.value ? [currentRoomFailure.value] : [] : currentPointFailures.value
+))
+const safetyHint = computed(() => (
+  wholeRoom.value ? '播放时不要靠近音箱、遮挡麦克风或调整音量。' : '测量时请保持安静，不要移动手机。'
+))
+const introText = computed(() => {
+  if (measuring.value) return phaseText.value || '正在准备测量…'
+  if (allComplete.value) return wholeRoom.value
+    ? '全屋扫描完成，所有声道已完成空间扫描。'
+    : `测量完成 · ${measurementPoints.value.length} 个位置，共 ${measurementPoints.value.length * roomChannels.value.length} 次逐声道扫频。`
+  if (showResponse.value) return '已测位置的频率响应与空间平均。'
+  if (wholeRoom.value) return currentRoomFailure.value ? `重测${currentRoomChannelLabel.value}` : `扫描${currentRoomChannelLabel.value}`
+  if (currentPointFailures.value.length) return `当前音位有 ${currentPointFailures.value.length} 个声道待重测。`
+  if (currentLfeOnlySupplement.value) return '主听音位其余声道已完成，只需补测低音炮。'
+  if (currentPointIsPartial.value) return `补测${currentPointName.value} · ${currentMissingChannelLabels.value}`
+  return currentPoint.value === 1 ? '手机保持在主听音位。' : `将手机移至${currentPointName.value}。`
+})
+const channelStatuses = computed(() => {
+  const channels = roomChannels.value
+  const failedKeys = new Set(currentPointFailures.value.map(failure => failure.measurement_key))
+  return channels.map((channel, index) => {
+    const key = measurementKey(currentPoint.value, index, channels.length)
+    const failed = wholeRoom.value ? roomFailure(index) : failedKeys.has(key)
+    return {
+      output: channel.output_channel,
+      label: channel.label,
+      failed,
+      done: !failed && (wholeRoom.value ? Boolean(roomScanResults.value[index]) : Boolean(measurementRecordResults.value[key])),
+    }
+  })
+})
+const measuredSpeakerIds = computed(() => {
+  const measuredOutputs = new Set(channelStatuses.value.filter(channel => channel.done).map(channel => channel.output))
+  return speakerLayouts[layoutId.value].speakers
+    .filter(speaker => speaker.outputChannel !== null && measuredOutputs.has(speaker.outputChannel))
+    .map(speaker => speaker.id)
+})
+const selectedSpeakerId = computed<SpeakerChannelId | null>(() => {
+  const speakers = speakerLayouts[layoutId.value].speakers
+  if (measuring.value) {
+    return activeChannels.value.find(id => speakers.some(speaker => speaker.id === id && speaker.outputChannel !== null)) ?? null
+  }
+  const pending = channelStatuses.value.filter(channel => !channel.done)
+  const output = wholeRoom.value ? roomChannels.value[currentRoomChannel.value]?.output_channel
+    : pending.length === 1 ? pending[0].output : undefined
+  return speakers.find(speaker => speaker.outputChannel !== null && speaker.outputChannel === output)?.id ?? null
+})
+watch(showResponse, async (visible) => {
+  if (visible) {
+    await nextTick()
+    drawChart()
+  }
+}, { flush: 'post' })
 
 function placementHint(point?: MeasurementPoint) {
   if (!point) return '手机位于日常听音时的耳朵高度，麦克风朝上。'
@@ -513,6 +576,10 @@ async function measurePoint() {
   const measuredPointIndex = currentPoint.value - 1
   errorMessage.value = ''
   nextPointNotice.value = ''
+  reviewingResponse.value = false
+  runTotal.value = 0
+  runCompleted.value = 0
+  phaseText.value = '正在准备测量…'
   measuring.value = true
   captured.length = 0
   publishMobileWorkflow()
@@ -554,6 +621,7 @@ async function measurePoint() {
               return !measurementRecordResults.value[key] || failedKeys.has(key)
             })
     forcedRetryChannelIndex = null
+    runTotal.value = targetChannelIndices.length
     const failures: string[] = []
     for (const channelIndex of targetChannelIndices) {
       const channel = channels[channelIndex]
@@ -565,6 +633,7 @@ async function measurePoint() {
           `播放${channel.label}扫频`,
         )
         updateMeasurementRecord(key, result)
+        runCompleted.value += 1
       } catch (error) {
         if (activeCaptureId !== null) {
           try { await measurementPeer.stopMeasurement(activeCaptureId) } catch {}
@@ -605,6 +674,10 @@ async function measurePoint() {
 
 async function measureWholeRoomChannel() {
   errorMessage.value = ''
+  reviewingResponse.value = false
+  runTotal.value = 0
+  runCompleted.value = 0
+  phaseText.value = '正在准备测量…'
   measuring.value = true
   captured.length = 0
   publishMobileWorkflow()
@@ -623,6 +696,7 @@ async function measureWholeRoomChannel() {
     const channel = session.channels[currentRoomChannel.value]
     if (!channel) throw new Error('找不到要扫描的输出声道')
     attemptedKey = currentRoomChannel.value + 1
+    runTotal.value = 1
     const captureId = ++captureSequence
     activeCaptureId = captureId
     activeChannels.value = activeChannelsForSweep(layoutId.value, channel.output_channel)
@@ -644,6 +718,7 @@ async function measureWholeRoomChannel() {
       [...captured],
     )
     updateMeasurementRecord(attemptedKey, result)
+    runCompleted.value = 1
     const nextIncomplete = session.channels.findIndex(
       (_, index) => !roomScanResults.value[index],
     )
@@ -854,11 +929,11 @@ function publishMobileWorkflow() {
       : currentPointHint.value,
     levelMode: 'signal',
     busy: measuring.value,
-    progress: {
-      current: completedCount.value,
-      total: totalMeasurements.value,
-      label: wholeRoom.value ? '已完成声道' : '已完成位置',
-    },
+    progress: measuring.value && runTotal.value > 0 ? {
+      current: runCompleted.value,
+      total: runTotal.value,
+      label: '本次已完成声道',
+    } : undefined,
     actions: [
       {
         id: 'primary',
@@ -904,6 +979,8 @@ onMounted(() => {
     if (action === 'back' && !measuring.value) back()
   })
   disposeStatus = measurementPeer.onStatus((status) => {
+    peerConnected.value = status.connected
+    microphoneReady.value = status.connected && status.microphoneReady
     if (status.connected) publishMobileWorkflow()
   })
   if (hasMeasuredResponse.value) nextTick(drawChart)
@@ -925,100 +1002,315 @@ function selectFirstIncompletePoint() {
   ))
   if (index >= 0) currentPoint.value = index + 1
 }
-const next = () => router.push('/curve')
-const back = () => router.push(routeBeforeMeasurement(
-  config.deviceType,
-  config.listeningMode,
-))
+const next = () => {
+  if (!measuring.value && allComplete.value) void router.push('/curve')
+}
+const back = () => {
+  if (!measuring.value) void router.push(routeBeforeMeasurement(
+    config.deviceType,
+    config.listeningMode,
+  ))
+}
 useSpeakerScene(() => ({
   layout: layoutId.value,
   activeChannels: measuring.value ? activeChannels.value : [],
   measurementMarkers: allComplete.value ? [] : measurementMarkers.value,
+  // Reuse the existing projected status markers without enabling试听: no
+  // scene speaker action is allowed to interrupt a formal sweep.
+  verificationMode: true,
+  verifiedSpeakerIds: measuredSpeakerIds.value,
+  verificationSpeakerId: selectedSpeakerId.value,
+  verificationBusy: true,
 }))
 </script>
 
 <style scoped>
-.measure-page {
-  --m-accent: var(--metro-accent, #0078d4);
-  --m-text: var(--metro-text, #1a1a1a);
-  --m-muted: var(--metro-muted, #5d5d5d);
-  --m-border: var(--metro-border, #d2d2d7);
-  --m-warning: var(--metro-warning, #8a4b08);
-  --m-error: var(--metro-error, #c42b1c);
+.formal-measurement {
+  --m-accent: #0164fc;
+  --m-text: #102a43;
+  --m-muted: #526a82;
+  --m-border: #d2deed;
+  --m-error: #c42b1c;
+  --metro-accent: var(--m-accent);
+}
+.formal-measurement :deep(.device-first-pane) {
   width: 100%;
-  max-width: 760px;
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-  padding-bottom: 2px;
-  color: var(--m-text);
-  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
-}
-.panel {
-  min-width: 0;
+  max-width: none;
+  height: 100%;
   padding: 0;
-  border: 0;
+  overflow: visible;
+  border-right: 0;
   background: transparent;
+  pointer-events: none;
 }
-.work-area {
+.formal-measurement :deep(.first-step-footer) {
+  border-color: var(--m-border);
+  background: #f6f9ff;
+}
+.formal-measurement :deep(.first-step-footer .next-btn) {
+  min-height: 36px;
+  border-radius: 6px;
+  background: var(--m-accent);
+  color: white;
+}
+.formal-measurement :deep(.first-step-footer .next-btn:disabled) {
+  background: #afc5e9;
+  opacity: 1;
+}
+.formal-measurement.is-running :deep(.page-back-button) {
+  cursor: default;
+  opacity: .55;
+  pointer-events: none;
+}
+/* App.vue positions a shared 3D scene in the docked rail layout. Scope the
+   full-scene layout to this page instead of altering the other routes. */
+:global(.workspace.scene-wizard:has(.formal-measurement)) {
+  background: var(--scene-canvas, #edf3fb);
+}
+:global(.workspace.scene-wizard:has(.formal-measurement) > .scene.embedded) {
+  --callout-bottom: 0px;
+  left: 0;
+  right: 0;
+  top: 54px;
+  bottom: 172px;
+  transform: none;
+  pointer-events: none;
+}
+:global(.workspace.scene-wizard:has(.formal-measurement.has-selector) > .scene.embedded) {
+  top: 136px;
+}
+:global(.workspace.scene-wizard:has(.formal-measurement.is-running) > .scene.embedded) {
+  top: 124px;
+  bottom: 230px;
+}
+:global(.workspace.scene-wizard:has(.formal-measurement.has-failures) > .scene.embedded) {
+  bottom: 278px;
+}
+:global(.workspace.scene-wizard:has(.formal-measurement) > .scene .verification-bubble) {
+  padding: 6px 12px;
+  transform: translate(-50%, calc(-100% - 7px));
+  border-radius: 6px;
+  box-shadow: none;
+  font-size: 14px;
+}
+:global(.workspace.scene-wizard:has(.formal-measurement) > .scene .verification-bubble::after) {
+  border-top-width: 8px;
+  border-left-width: 6px;
+  border-right-width: 6px;
+}
+:global(.workspace.scene-wizard:has(.formal-measurement) > .scene .verification-check) {
+  width: 20px;
+  height: 20px;
+  transform: translate(8px, 14px);
+  box-shadow: 0 0 0 1px #fff;
+}
+:global(.workspace.scene-wizard:has(.formal-measurement) > .scene .verification-check svg) {
+  width: 20px;
+  height: 20px;
+}
+:global(.workspace.scene-wizard:has(.formal-measurement) > .scene.embedded:has(.fallback)) {
+  top: 147px;
+}
+:global(.workspace.scene-wizard:has(.formal-measurement.has-selector) > .scene.embedded:has(.fallback)) {
+  top: 199px;
+}
+:global(.workspace.scene-wizard:has(.formal-measurement) > .scene .fallback-bubble) {
+  box-shadow: none;
+  border-radius: 6px;
+}
+:global(.workspace.scene-wizard:has(.formal-measurement.is-review) > .scene.embedded) {
+  visibility: hidden;
+}
+:global(.workspace.scene-wizard:has(.formal-measurement) > .scene .scene-hotspots),
+:global(.workspace.scene-wizard:has(.formal-measurement) > .scene .scene-caption),
+:global(.workspace.scene-wizard:has(.formal-measurement) > .scene .scan-readout),
+:global(.workspace.scene-wizard:has(.formal-measurement) > .scene .placement-note) {
+  display: none;
+}
+:global(.workspace.scene-wizard:has(.formal-measurement) > .scan-toggle) {
+  top: auto;
+  bottom: 65px;
+  right: 18px;
+  padding: 5px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+}
+:global(.workspace.scene-wizard:has(.formal-measurement.is-review) > .scan-toggle) { display: none; }
+.measure-page {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 4px 4px 2px;
-}
-.instruction, .result-area { width: 100%; text-align: center; }
-.instruction h3, .result-area h3 {
-  margin: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  padding: 14px 24px 12px;
+  overflow-y: auto;
   color: var(--m-text);
-  font-size: 22px;
-  font-weight: 600;
-  line-height: 1.3;
-  letter-spacing: 0;
+  pointer-events: auto;
+  scrollbar-width: thin;
 }
-.instruction > p:not([class]), .result-area > p {
-  max-width: 520px;
-  margin: 8px auto 0;
-  color: var(--m-muted);
-  font-size: 12px;
-  line-height: 1.55;
-}
-.position-hint {
-  max-width: 460px;
-  margin: 8px auto 0;
-  color: #6a8094;
-  font-size: 11px;
-  line-height: 1.5;
+.measure-intro {
+  flex: none;
+  width: 100%;
   text-align: center;
 }
-.instruction .btn-primary {
-  width: 100%;
-  max-width: 240px;
-  min-height: 42px;
-  margin-top: 14px;
-  padding: 9px 18px;
-  border: 0;
-  border-radius: 8px;
-  font-size: 14px;
-  font-weight: 600;
+.measure-intro h1 {
+  margin: 0;
+  font-size: clamp(26px, 3.05vw, 32px);
+  font-weight: 650;
+  line-height: 1.2;
 }
-.instruction .btn-primary:focus-visible {
+.measure-intro p {
+  margin: 5px 0 0;
+  color: var(--m-muted);
+  font-size: clamp(14px, 1.75vw, 17px);
+  line-height: 1.45;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+.scene-space { min-height: 110px; flex: 1; pointer-events: none; }
+.measure-controls {
+  width: min(610px, 100%);
+  flex: none;
+  text-align: center;
+  pointer-events: auto;
+}
+.measure-controls .measure-start {
+  width: min(244px, 100%);
+  min-height: 43px;
+  margin-top: 8px;
+  padding: 8px 16px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--m-accent);
+  color: #fff;
+  font-size: 16px;
+  font-weight: 650;
+}
+.measure-controls .measure-start:hover:not(:disabled) { background: #0758df; }
+.measure-start:focus-visible, .text-action:focus-visible, .recording-info:focus-visible,
+.point:focus-visible, .failed-channel-list button:focus-visible {
   outline: 2px solid var(--m-accent);
   outline-offset: 3px;
 }
-.instruction .btn-primary:disabled {
-  background: #b9d3ee;
-  color: #fff;
-  opacity: 1;
+.pending-summary {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 1.25;
 }
-.measurement-waveform { width: 100%; max-width: 520px; margin: 12px auto 0; }
-.failed-channel-list { display: grid; gap: 6px; width: 100%; max-width: 560px; margin: 12px auto 0; }
+.pending-summary small {
+  display: block;
+  margin-top: 4px;
+  color: var(--m-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+.position-hint, .safety-hint, .scan-guidance {
+  margin: 0;
+  color: var(--m-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.safety-hint { margin: 8px 0 0; }
+.scan-guidance { display: flex; flex-wrap: wrap; gap: 4px 14px; justify-content: center; }
+.scan-guidance strong { margin-right: 4px; color: var(--m-text); }
+.text-action, .recording-info {
+  display: inline-block;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #0758df;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.text-action { margin-top: 6px; }
+.mic-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: 12px;
+  color: #93600f;
+  font-size: 13px;
+  font-weight: 600;
+}
+.mic-status i {
+  display: block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #c38b18;
+}
+.mic-status.ready { color: #167d35; }
+.mic-status.ready i { background: #168f35; }
+.points {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 6px;
+  width: min(820px, 100%);
+  margin-top: 8px;
+  flex: none;
+}
+.points .point {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 5px 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--m-text);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: center;
+}
+.point span { font-weight: 550; white-space: nowrap; }
+.point small { color: var(--m-muted); font-size: 10px; }
+.point:hover:not(:disabled), .point.active { background: #e5effe; border-color: #a6c4f5; }
+.point.active { color: #0758df; }
+.point.done small { color: #167d35; }
+.point.partial small { color: #0758df; }
+.point.failed { background: #fff4f2; border-color: #efc8c2; }
+.point.failed small { color: var(--m-error); }
+.point:disabled { cursor: default; }
+.measurement-waveform {
+  width: min(440px, 100%);
+  margin: 0 auto 8px;
+}
+.measurement-waveform :deep(canvas) { max-height: 64px; }
+.measure-progress { display: flex; flex-direction: column; gap: 4px; width: min(460px, 100%); margin: 0 auto; }
+.progress-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; color: var(--m-muted); font-size: 12px; }
+.progress-row strong { color: var(--m-text); font-weight: 650; font-variant-numeric: tabular-nums; }
+.progress-track { height: 5px; overflow: hidden; border-radius: 4px; background: #d6e2f0; }
+.progress-track span { display: block; height: 100%; border-radius: inherit; background: var(--m-accent); transition: width .15s ease; }
+.failed-channel-list {
+  display: grid;
+  gap: 5px;
+  width: 100%;
+  max-height: 128px;
+  margin-bottom: 8px;
+  overflow-y: auto;
+}
 .failed-channel-list button {
   display: grid;
   grid-template-columns: minmax(96px, auto) minmax(0, 1fr) auto;
   gap: 8px;
   align-items: center;
   width: 100%;
-  padding: 8px 10px;
+  padding: 7px 10px;
   border: 1px solid #efc8c2;
   border-radius: 6px;
   background: #fff5f3;
@@ -1026,203 +1318,77 @@ useSpeakerScene(() => ({
   text-align: left;
   cursor: pointer;
 }
-.failed-channel-list button:hover:not(:disabled) { background: #fcebe8; }
-.failed-channel-list button:focus-visible { outline: 2px solid var(--m-accent); outline-offset: 2px; }
-.failed-channel-list button:disabled { cursor: default; opacity: .65; }
-.failed-channel-list small {
-  min-width: 0;
-  overflow: hidden;
-  color: #8f3028;
-  font-size: 10px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.failed-channel-list strong {
-  color: var(--m-accent);
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.scan-guidance {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 4px 14px;
-  max-width: 560px;
-  margin: 10px auto 0;
-  color: var(--m-muted);
-  font-size: 11px;
-  line-height: 1.5;
-}
-.scan-guidance span { white-space: nowrap; }
-.scan-guidance strong { margin-right: 4px; color: var(--m-text); font-weight: 600; }
-.next-point-notice {
-  margin: 10px auto 0;
-  color: #255f96;
-  font-size: 11px;
-  font-weight: 500;
-  text-align: center;
-}
+.failed-channel-list button:hover { background: #fcebe8; }
+.failed-channel-list small { min-width: 0; color: #8f3028; font-size: 11px; overflow-wrap: anywhere; }
+.failed-channel-list strong { color: var(--m-accent); font-size: 11px; font-weight: 600; white-space: nowrap; }
 .error {
-  box-sizing: border-box;
-  width: min(560px, 100%);
-  margin: 10px auto 0;
+  margin: 0 0 8px;
   padding: 8px 10px;
   border-left: 3px solid var(--m-error);
-  border-radius: 6px;
   background: #fff4f2;
   color: var(--m-error);
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.5;
   text-align: left;
+  overflow-wrap: anywhere;
 }
-.measure-progress {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-top: 16px;
-  border-top: 1px solid var(--m-border);
-}
-.progress-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  color: var(--m-muted);
-  font-size: 12px;
-}
-.progress-row strong {
-  color: var(--m-text);
-  font-size: 13px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.progress-track {
-  height: 4px;
-  overflow: hidden;
-  border-radius: 4px;
-  background: #dce7f2;
-}
-.progress-track span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--m-accent);
-  transition: width .2s ease;
-}
-.points { display: flex; flex-direction: column; gap: 4px; }
-.point {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-width: 0;
-  padding: 8px 10px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--m-text);
-  text-align: left;
-  cursor: pointer;
-  transition: background-color .16s ease, border-color .16s ease;
-}
-.point:hover:not(:disabled) { background: #f0f6fc; }
-.point:focus-visible { outline: 2px solid var(--m-accent); outline-offset: 2px; }
-.point:disabled { cursor: default; opacity: .68; }
-.point > span {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  background: #e1ebf5;
-  color: #31506d;
-  font-size: 12px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-.point strong, .point small { display: block; }
-.point strong { overflow: hidden; font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
-.point small { margin-top: 1px; overflow: hidden; color: var(--m-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
-.point.active { border-color: #9bc5ef; background: #e7f2fd; }
-.point.active > span { background: var(--m-accent); color: #fff; }
-.point.done:not(.active):not(.failed) { color: #344d63; }
-.point.done:not(.active):not(.failed) > span { background: #e1ebf5; color: #31506d; }
-.point.partial:not(.active):not(.failed) { background: #f4f9fe; }
-.point.partial:not(.active):not(.failed) > span { background: #d7e9fa; color: #075c9c; }
-.point.failed,
-.point.failed.active { border-color: #efc8c2; background: #fff5f3; }
-.point.failed > span,
-.point.failed.active > span { background: #f9dcd7; color: var(--m-error); }
+.next-point-notice { margin: 4px 0 0; color: #255f96; font-size: 11px; }
 .measurement-feedback {
-  padding-top: 16px;
-  border-top: 1px solid var(--m-border);
+  width: min(840px, 100%);
+  margin: 14px auto auto;
+  min-height: 0;
 }
-.measurement-feedback h3 {
-  margin: 0 0 10px;
-  color: var(--m-text);
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.35;
-}
+.feedback-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.feedback-heading h2 { margin: 0; color: var(--m-text); font-size: 14px; font-weight: 600; }
+.feedback-heading .text-action { margin: 0; }
 .measurement-feedback canvas {
   display: block;
   width: 100%;
   height: auto;
+  max-height: calc(100vh - 245px);
   border: 1px solid #d3e0ed;
-  border-radius: 8px;
+  border-radius: 6px;
   background: #f7fbff;
 }
-.result-legend {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-start;
-  gap: 6px 14px;
-  margin-top: 8px;
-  color: var(--m-muted);
-  font-size: 11px;
-  line-height: 1.4;
-}
+.result-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 8px; color: var(--m-muted); font-size: 11px; line-height: 1.4; }
 .result-legend span.latest { color: var(--m-text); font-weight: 600; }
-.result-legend i {
-  display: inline-block;
-  width: 16px;
-  height: 3px;
-  margin-right: 6px;
-  border-radius: 2px;
-  vertical-align: middle;
-}
+.result-legend i { display: inline-block; width: 16px; height: 3px; margin-right: 6px; border-radius: 2px; vertical-align: middle; }
 .result-legend .average { background: #0164fc; }
 .recovery-banner {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
   gap: 4px 10px;
-  margin: 0;
+  width: min(840px, 100%);
+  flex: none;
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border-top: 1px solid var(--m-border);
+  background: #f6f9ff;
   color: var(--m-muted);
   font-size: 11px;
   line-height: 1.45;
 }
-.recovery-banner small {
-  min-width: 0;
-  max-width: 100%;
+.recovery-banner small { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.failure-count { color: #8a4b08; font-weight: 600; }
+@media (max-height: 680px) {
+  .measure-page { padding-top: 10px; padding-bottom: 8px; }
+  .measure-intro h1 { font-size: 26px; }
+  .measure-intro p { margin-top: 3px; font-size: 14px; }
+  .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
   overflow: hidden;
-  color: #73879a;
-  font-size: 10px;
-  text-overflow: ellipsis;
+  clip-path: inset(50%);
   white-space: nowrap;
+  border: 0;
 }
-.failure-count {
-  color: var(--m-warning);
-  font-size: 11px;
-  font-weight: 600;
-}
-@container (max-width: 340px) {
-  .scan-guidance { flex-direction: column; align-items: center; }
-  .failed-channel-list button { grid-template-columns: 1fr; }
+.scene-space { min-height: 70px; }
+  .measure-controls .measure-start { min-height: 38px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .point, .progress-track span { transition: none; }
+  .progress-track span { transition: none; }
 }
 </style>
