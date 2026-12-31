@@ -9,7 +9,8 @@ export function wizardTotalSteps(
   deviceType: DeviceType | null,
   listeningMode: ListeningMode,
 ): number {
-  const baseSteps = listeningMode === 'whole-room' ? 8 : 10
+  // Fixed-position placement and distance now share step 6.
+  const baseSteps = listeningMode === 'whole-room' ? 8 : 9
   return baseSteps + (usesSubwooferSetup(deviceType) ? 1 : 0)
 }
 
@@ -33,7 +34,7 @@ export function subwooferStep(
   _deviceType: DeviceType | null,
   listeningMode: ListeningMode,
 ): number {
-  return listeningMode === 'whole-room' ? 6 : 8
+  return listeningMode === 'whole-room' ? 6 : 7
 }
 
 export function placementStep(
@@ -45,14 +46,15 @@ export function placementStep(
 export function distanceStep(
   _deviceType: DeviceType | null,
 ): number {
-  return 7
+  // Kept for the legacy /distance route, which now opens the joint step.
+  return 6
 }
 
 export function measurementStep(
   deviceType: DeviceType | null,
   listeningMode: ListeningMode,
 ): number {
-  const baseStep = listeningMode === 'whole-room' ? 6 : 8
+  const baseStep = listeningMode === 'whole-room' ? 6 : 7
   return baseStep + stepOffset(deviceType)
 }
 
@@ -60,7 +62,7 @@ export function curveStep(
   deviceType: DeviceType | null,
   listeningMode: ListeningMode,
 ): number {
-  const baseStep = listeningMode === 'whole-room' ? 7 : 9
+  const baseStep = listeningMode === 'whole-room' ? 7 : 8
   return baseStep + stepOffset(deviceType)
 }
 
@@ -88,6 +90,10 @@ export function routeAfterDistance(
   return usesSubwooferSetup(deviceType) ? '/subwoofer' : '/measure'
 }
 
+export function legacyDistanceRoute(listeningMode: ListeningMode): string {
+  return listeningMode === 'whole-room' ? '/measure' : '/placement'
+}
+
 export function routeBeforePlacement(_deviceType: DeviceType | null): string {
   return '/level'
 }
@@ -97,7 +103,7 @@ export function routeBeforeSubwoofer(
   listeningMode: ListeningMode,
 ): string {
   if (listeningMode === 'whole-room') return '/level'
-  return usesSubwooferSetup(deviceType) ? '/distance' : '/level'
+  return usesSubwooferSetup(deviceType) ? '/placement' : '/level'
 }
 
 export function routeBeforeMeasurement(
@@ -105,7 +111,7 @@ export function routeBeforeMeasurement(
   listeningMode: ListeningMode,
 ): string {
   if (listeningMode !== 'whole-room') {
-    return usesSubwooferSetup(deviceType) ? '/subwoofer' : '/distance'
+    return usesSubwooferSetup(deviceType) ? '/subwoofer' : '/placement'
   }
   return usesSubwooferSetup(deviceType) ? '/subwoofer' : '/level'
 }

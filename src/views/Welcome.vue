@@ -3,8 +3,7 @@
     <header class="top-layer">
       <section class="panel-surface output-panel top-field" aria-label="输出设备" :title="outputDetailTitle">
         <svg class="field-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-          <rect x="3.5" y="4.5" width="17" height="12" rx="1.4" />
-          <path d="M8 20h8M12 16.5V20" />
+          <path d="M3 7.5h5L17 2a1.5 1.5 0 0 1 2.3 1.3v17.4A1.5 1.5 0 0 1 17 22l-9-5.5H3Z" />
         </svg>
         <label class="sr-only" for="welcome-output">输出设备</label>
         <div class="inline-select">
@@ -21,7 +20,9 @@
               {{ output.name }}
             </option>
           </select>
-          <span class="select-arrow" aria-hidden="true"></span>
+          <svg class="select-arrow" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+            <path d="M2.2 4.9 8 11.8l5.8-6.9" />
+          </svg>
         </div>
         <button
           v-if="!selectedOutput && !dashboardBusy"
@@ -46,13 +47,18 @@
             <option value="auto">自动 · {{ automaticLayout }}</option>
             <option v-for="layout in availableLayouts" :key="layout.id" :value="layout.id">{{ layout.label }}</option>
           </select>
-          <span class="select-arrow" aria-hidden="true"></span>
+          <svg class="select-arrow" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+            <path d="M2.2 4.9 8 11.8l5.8-6.9" />
+          </svg>
         </div>
       </div>
 
       <section class="panel-surface status-panel top-field" aria-label="当前状态" :title="correctionDetailTitle">
         <span class="state-pill" :class="correctionStateTone">
-          <i aria-hidden="true"></i><span>{{ correctionStateLabel }}</span>
+          <svg class="state-dot" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+            <circle cx="6" cy="6" r="5.5" />
+          </svg>
+          <span>{{ correctionStateLabel }}</span>
         </span>
         <button
           type="button"
@@ -76,7 +82,9 @@
         @click="toggleUpmix"
       >
         <span class="upmix-label">上混</span>
-        <span class="chevron" :class="{ open: upmixExpanded }" aria-hidden="true"></span>
+        <svg class="chevron" :class="{ open: upmixExpanded }" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <path d="M2.2 4.9 8 11.8l5.8-6.9" />
+        </svg>
       </button>
     </header>
 
@@ -106,7 +114,7 @@
     </aside>
 
     <footer class="bottom-layer">
-      <div v-if="selectedOutput && !dashboardError" class="scene-caption" role="status" :title="sceneCaption">
+      <div v-if="selectedOutput && !dashboardError && sceneCaption" class="scene-caption" role="status" :title="sceneCaption">
         {{ sceneCaption }}
       </div>
       <div v-if="dashboardError" class="panel-surface error-banner" role="alert" :title="dashboardError">
@@ -143,7 +151,9 @@
                   {{ profile.name }}
                 </option>
               </select>
-              <span class="select-arrow" aria-hidden="true"></span>
+              <svg class="select-arrow" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                <path d="M2.2 4.9 8 11.8l5.8-6.9" />
+              </svg>
             </div>
             <span v-if="selectedProfile" class="listening-mode">
               {{ selectedProfile.listening_mode === 'whole-room' ? '全屋覆盖' : '固定听音位' }}
@@ -175,7 +185,7 @@
             </button>
             <button type="button" class="btn btn-primary" :disabled="dashboardBusy || !!profileBusy || upmixSessionActive" @click="startMeasurement">
               <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                <path d="M12 5v14M5 12h14" />
+                <path d="M12 2.8v18.4M2.8 12h18.4" />
               </svg>
               <span>新建测量</span>
             </button>
@@ -329,8 +339,7 @@ const sceneCaption = computed(() => {
   }
   if (playingLayout.value) return layout + ' 上混已开启' + (layout === '5.1' && !panel?.lfeEnabled ? ' · 未单独提取 LFE' : '')
   if (inactiveChannels.value.length) return layout + ' 布局 · 立体声输入 · 半透明音箱待启用'
-  if (layout === '5.0') return '5.0 布局 · 无独立低音炮'
-  return layout === '2.1' ? '2.1 布局 · 低音炮由设备分频' : '2.0 立体声'
+  return ''
 })
 function saveLayout() {
   rememberLayout(selectedOutputId.value, layoutChoice.value)
@@ -904,11 +913,11 @@ useLocalControl({
 }
 .field-icon {
   flex: none;
-  width: clamp(18px, 1.65vw, 22px);
-  height: clamp(18px, 1.65vw, 22px);
+  width: clamp(20px, 1.8vw, 24px);
+  height: clamp(20px, 1.8vw, 24px);
   fill: none;
   stroke: #45617d;
-  stroke-width: 1.65;
+  stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -970,12 +979,15 @@ useLocalControl({
   top: 50%;
   right: 5px;
   flex: none;
-  width: clamp(6px, .52vw, 7px);
-  height: clamp(6px, .52vw, 7px);
-  border: solid #46627e;
-  border-width: 0 1.6px 1.6px 0;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: #46627e;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
   pointer-events: none;
-  transform: translateY(-64%) rotate(45deg);
+  transform: translateY(-50%);
 }
 .inline-select:has(select:disabled) .select-arrow { opacity: .45; }
 
@@ -1015,18 +1027,16 @@ useLocalControl({
   line-height: 1.2;
   white-space: nowrap;
 }
-.state-pill i {
+.state-pill .state-dot {
   display: block;
   flex: none;
-  width: clamp(6px, .52vw, 7px);
-  height: clamp(6px, .52vw, 7px);
-  border-radius: 50%;
-  background: currentColor;
+  width: clamp(12px, .98vw, 14px);
+  height: clamp(12px, .98vw, 14px);
+  fill: currentColor;
 }
 .state-pill.active { color: var(--accent); }
-.state-pill.active i {
-  background: var(--success);
-  box-shadow: 0 0 0 2px rgba(21, 153, 87, .12);
+.state-pill.active .state-dot {
+  color: var(--success);
 }
 .state-pill.bypassed { color: var(--ink-soft); }
 .state-pill.unavailable { color: var(--warning); }
@@ -1086,20 +1096,22 @@ useLocalControl({
 .top-layer > .upmix-trigger.active {
   background: var(--accent-soft);
   color: var(--accent);
-  box-shadow: inset 0 -2px 0 var(--accent);
 }
 .upmix-label { display: block; }
 .chevron {
   display: block;
   flex: none;
-  width: 7px;
-  height: 7px;
-  border: solid currentColor;
-  border-width: 0 1.6px 1.6px 0;
-  transform: translateY(-2px) rotate(45deg);
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transform: rotate(-90deg);
   transition: transform .2s ease;
 }
-.chevron.open { transform: translateY(2px) rotate(225deg); }
+.chevron.open { transform: rotate(0deg); }
 
 .upmix-drawer {
   position: absolute;
@@ -1117,7 +1129,6 @@ useLocalControl({
   border-left: 1px solid rgba(199, 214, 232, .9);
   border-radius: 0;
   background: #fbfcff;
-  box-shadow: -12px 0 28px rgba(53, 84, 120, .08);
   scrollbar-width: thin;
   scrollbar-color: #c3d2e2 transparent;
   pointer-events: none;
@@ -1167,10 +1178,10 @@ useLocalControl({
   width: fit-content;
   max-width: calc(100% - 32px);
   margin: 0;
-  padding: 1px 10px;
+  padding: 1px 0;
   overflow: hidden;
   border-radius: 0;
-  background: rgba(247, 250, 255, .62);
+  background: transparent;
   color: #315579;
   font-size: clamp(16px, 1.46vw, 20px);
   font-weight: 500;
@@ -1274,12 +1285,13 @@ useLocalControl({
 }
 .btn-icon {
   flex: none;
-  width: clamp(14px, 1.25vw, 18px);
-  height: clamp(14px, 1.25vw, 18px);
+  width: clamp(16px, 1.3vw, 18px);
+  height: clamp(16px, 1.3vw, 18px);
   fill: none;
   stroke: currentColor;
   stroke-width: 1.9;
   stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .bottom-layer .btn-primary {
   border-color: var(--accent);

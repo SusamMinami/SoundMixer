@@ -28,15 +28,15 @@
       </p>
 
       <p
-        v-if="errorMessage || mismatchMessage"
+        v-if="errorMessage || mismatchMessage || setupIssue"
         class="verification-alert"
         :class="{
-          error: Boolean(errorMessage),
-          'with-bar': Boolean(mismatchMessage) && !errorMessage,
+          error: Boolean(errorMessage || setupIssue),
+          'with-bar': Boolean(mismatchMessage) && !errorMessage && !setupIssue,
         }"
         role="alert"
       >
-        {{ errorMessage || mismatchMessage }}
+        {{ errorMessage || setupIssue || mismatchMessage }}
       </p>
 
       <section
@@ -51,8 +51,7 @@
         <div class="verification-actions">
           <button type="button" class="verification-button replay-button" @click="replaySelected">
             <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M20 11.2a8.2 8.2 0 1 0-2 6.6" />
-              <path d="M20 4.8v6h-6" />
+              <path d="M4.5 2.5 21 12 4.5 21.5Z" />
             </svg>
             <span>重播</span>
           </button>
@@ -127,18 +126,27 @@ const allVerified = computed(() => (
   channels.value.length > 0
   && channels.value.every((channel) => isVerified(channel.outputChannel))
 ))
+const setupIssue = computed(() => (
+  config.outputDeviceId ? '' : '请先返回上一步选择 PCM 输出设备。'
+))
 const decisionReady = computed(() => (
   !playing.value
   && Boolean(selectedSpeaker.value)
   && playedSpeakerId.value === selectedSpeaker.value?.id
 ))
 const introTitle = computed(() => (
-  allVerified.value ? '全部声道已确认' : '点击音箱试听'
+  !channels.value.length
+    ? '没有可试听的声道'
+    : allVerified.value
+      ? '全部声道已确认'
+      : '点击音箱试听'
 ))
 const introDescription = computed(() => (
-  allVerified.value
-    ? '点击“下一步”继续连接测量麦克风。'
-    : '请先调低音量，再逐个确认发声位置。'
+  !channels.value.length
+    ? '请返回上一步检查音响类型与输出设备。'
+    : allVerified.value
+      ? '点击“下一步”继续连接测量麦克风。'
+      : '请先调低音量，再逐个确认发声位置。'
 ))
 
 function isVerified(outputChannel: number | null) {
@@ -254,7 +262,7 @@ useSpeakerScene(() => ({
   --metro-accent-hover: #0757df;
   --metro-accent-pressed: #0649bd;
   --verification-blue: #0162fe;
-  --verification-bar-height: 88px;
+  --verification-bar-height: 62px;
 }
 
 .channel-verification :deep(.device-first-pane) {
@@ -271,11 +279,11 @@ useSpeakerScene(() => ({
 .channel-verification :deep(.first-step-header),
 .channel-verification :deep(.first-step-footer) {
   border-color: #d4deed;
-  background: rgba(240, 244, 253, 0.96);
+  background: #f3f7fd;
 }
 
 .channel-verification :deep(.first-step-footer .next-btn) {
-  border-radius: 8px;
+  border-radius: 6px;
 }
 
 .verification-count {
@@ -297,7 +305,7 @@ useSpeakerScene(() => ({
 
 .verification-intro {
   position: absolute;
-  top: 34px;
+  top: 26px;
   left: 50%;
   width: min(720px, calc(100% - 32px));
   transform: translateX(-50%);
@@ -308,35 +316,35 @@ useSpeakerScene(() => ({
 .verification-intro h1 {
   margin: 0;
   color: var(--metro-text, #102a43);
-  font-size: 42px;
+  font-size: 27px;
   font-weight: 650;
   letter-spacing: 0;
   line-height: 1.25;
 }
 
 .verification-intro p {
-  margin: 8px 0 0;
+  margin: 6px 0 0;
   color: var(--metro-muted, #526a82);
-  font-size: 24px;
+  font-size: 14.5px;
   font-weight: 400;
   line-height: 1.45;
 }
 
 .verification-bar {
   position: absolute;
-  bottom: 30px;
+  bottom: 20px;
   left: 50%;
   display: flex;
   align-items: center;
-  gap: 24px;
-  width: min(850px, calc(100vw - 48px));
+  gap: 16px;
+  width: min(760px, calc(100vw - 32px));
   min-height: var(--verification-bar-height);
-  padding: 0 30px;
+  box-sizing: border-box;
+  padding: 10px 14px;
   transform: translateX(-50%);
-  border: 1px solid rgba(181, 192, 214, 0.72);
-  border-radius: 26px;
-  background: rgba(253, 253, 255, 0.98);
-  box-shadow: 0 10px 30px rgba(29, 51, 91, 0.12);
+  border: 1px solid #cbd9e9;
+  border-radius: 8px;
+  background: rgba(249, 252, 255, 0.97);
   pointer-events: auto;
 }
 
@@ -346,9 +354,9 @@ useSpeakerScene(() => ({
   margin: 0;
   overflow: hidden;
   color: var(--metro-text, #102a43);
-  font-size: 26px;
-  font-weight: 650;
-  line-height: 1.3;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -357,22 +365,22 @@ useSpeakerScene(() => ({
   display: flex;
   flex: none;
   align-items: center;
-  gap: 24px;
+  gap: 8px;
 }
 
 .verification-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  height: 48px;
-  padding: 0 30px;
-  border: 1px solid #d5dce9;
-  border-radius: 10px;
+  gap: 6px;
+  height: 38px;
+  padding: 0 15px;
+  border: 1px solid #cbd7e4;
+  border-radius: 6px;
   background: #fff;
-  color: #1e2734;
+  color: #294761;
   font-family: inherit;
-  font-size: 20px;
+  font-size: 14px;
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
@@ -384,8 +392,8 @@ useSpeakerScene(() => ({
 }
 
 .verification-button:hover {
-  border-color: #a9bee8;
-  background: #f2f6ff;
+  border-color: #9ab5d4;
+  background: #f1f7fd;
   color: var(--verification-blue);
 }
 
@@ -396,21 +404,34 @@ useSpeakerScene(() => ({
 
 .verification-button svg {
   flex: none;
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   fill: none;
   stroke: currentColor;
   stroke-linecap: round;
   stroke-linejoin: round;
-  stroke-width: 1.9;
+  stroke-width: 1.8;
 }
 
 .replay-button {
-  padding-inline: 28px;
+  padding-inline: 14px;
+}
+
+.mismatch-button {
+  padding-inline: 10px;
+  border-color: transparent;
+  background: transparent;
+  color: #5d7188;
+}
+
+.mismatch-button:hover {
+  border-color: #e6d2ad;
+  background: #fff7e8;
+  color: #80550a;
 }
 
 .confirm-button {
-  padding-inline: 45px;
+  padding-inline: 21px;
   border-color: var(--verification-blue);
   background: var(--verification-blue);
   color: #fff;
@@ -425,21 +446,20 @@ useSpeakerScene(() => ({
 
 .playback-status {
   position: absolute;
-  bottom: 24px;
+  bottom: 20px;
   left: 50%;
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  min-height: 52px;
+  gap: 9px;
+  min-height: 44px;
   margin: 0;
-  padding: 0 20px;
+  padding: 0 15px;
   transform: translateX(-50%);
-  border: 1px solid rgba(181, 192, 214, 0.72);
-  border-radius: 26px;
-  background: rgba(253, 253, 255, 0.98);
-  box-shadow: 0 8px 24px rgba(29, 51, 91, 0.1);
-  color: #30435c;
-  font-size: 16px;
+  border: 1px solid #cbd9e9;
+  border-radius: 7px;
+  background: rgba(249, 252, 255, 0.97);
+  color: #294761;
+  font-size: 13.5px;
   font-weight: 600;
   white-space: nowrap;
   pointer-events: none;
@@ -449,7 +469,7 @@ useSpeakerScene(() => ({
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  height: 17px;
+  height: 15px;
 }
 
 .playing-bars i {
@@ -481,31 +501,31 @@ useSpeakerScene(() => ({
 
 .verification-alert {
   position: absolute;
-  bottom: 24px;
+  bottom: 20px;
   left: 50%;
   width: fit-content;
-  max-width: min(780px, calc(100vw - 48px));
+  max-width: min(720px, calc(100vw - 32px));
+  box-sizing: border-box;
   margin: 0;
-  padding: 10px 16px;
+  padding: 8px 12px;
   transform: translateX(-50%);
-  border: 1px solid #dfbd7e;
-  border-radius: 12px;
-  background: rgba(255, 249, 235, 0.98);
-  box-shadow: 0 8px 24px rgba(63, 49, 23, 0.1);
+  border: 1px solid #e0c28a;
+  border-radius: 6px;
+  background: #fff8ea;
   color: #795207;
-  font-size: 14px;
+  font-size: 12.5px;
   line-height: 1.5;
   text-align: center;
   pointer-events: none;
 }
 
 .verification-alert.with-bar {
-  bottom: calc(24px + var(--verification-bar-height) + 12px);
+  bottom: calc(20px + var(--verification-bar-height) + 10px);
 }
 
 .verification-alert.error {
-  border-color: #e2b1aa;
-  background: rgba(255, 245, 243, 0.98);
+  border-color: #e4b6af;
+  background: #fff3f1;
   color: #a1231b;
 }
 
@@ -522,81 +542,76 @@ useSpeakerScene(() => ({
 
 @media (max-width: 900px), (max-height: 760px) {
   .channel-verification {
-    --verification-bar-height: 74px;
+    --verification-bar-height: 58px;
   }
 
   .verification-count {
-    font-size: 12px;
+    font-size: 13px;
   }
 
   .verification-intro {
-    top: 22px;
+    top: 18px;
   }
 
   .verification-intro h1 {
-    font-size: 28px;
+    font-size: 24px;
   }
 
   .verification-intro p {
-    margin-top: 7px;
-    font-size: 15px;
+    margin-top: 5px;
+    font-size: 13.5px;
   }
 
   .verification-bar {
-    bottom: 18px;
-    gap: 14px;
-    width: min(860px, calc(100vw - 32px));
-    padding: 0 18px;
-    border-radius: 20px;
+    bottom: 16px;
+    gap: 12px;
+    width: min(820px, calc(100vw - 32px));
+    padding: 9px 12px;
   }
 
   .verification-question {
-    font-size: 17px;
-  }
-
-  .verification-actions {
-    gap: 12px;
-  }
-
-  .verification-button {
-    gap: 6px;
-    height: 40px;
-    padding: 0 18px;
-    border-radius: 8px;
     font-size: 15px;
   }
 
+  .verification-actions {
+    gap: 7px;
+  }
+
+  .verification-button {
+    height: 36px;
+    padding: 0 13px;
+    font-size: 13.5px;
+  }
+
   .verification-button svg {
-    width: 17px;
-    height: 17px;
+    width: 15px;
+    height: 15px;
   }
 
   .replay-button {
-    padding-inline: 16px;
+    padding-inline: 12px;
   }
 
   .confirm-button {
-    padding-inline: 24px;
+    padding-inline: 18px;
   }
 
   .playback-status {
-    bottom: 18px;
-    min-height: 44px;
-    padding: 0 16px;
-    border-radius: 20px;
-    font-size: 14px;
+    bottom: 16px;
+    min-height: 40px;
+    padding: 0 13px;
+    font-size: 13px;
   }
 
   .verification-alert {
-    bottom: 18px;
+    bottom: 16px;
     max-width: calc(100vw - 32px);
-    padding: 8px 12px;
-    border-radius: 10px;
-    font-size: 12.5px;
+    padding: 7px 10px;
+    font-size: 12px;
   }
 
   .verification-alert.with-bar {
-    bottom: calc(18px + var(--verification-bar-height) + 9px);
+    bottom: calc(16px + var(--verification-bar-height) + 9px);
   }
 }
 </style>

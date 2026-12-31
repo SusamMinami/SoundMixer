@@ -3,7 +3,12 @@
     title="调节模拟 2.1 低音炮"
     :current-step="subwooferStep(config.deviceType, config.listeningMode)"
     :total-steps="wizardTotalSteps(config.deviceType, config.listeningMode)"
-    :can-proceed="!!subwooferIntegration && subwooferHardwareValidated && !testing"
+    :can-proceed="
+      !!subwooferIntegration
+      && subwooferHardwareValidated
+      && !testing
+      && !clearingFormalMeasurements
+    "
     :next-text="subwooferIntegration ? nextLabel : '完成三次测试后继续'"
     :show-skip="canSkip"
     @next="next"
@@ -11,38 +16,46 @@
     @skip="next"
   >
     <div class="subwoofer-page">
-      <section class="topology-card">
-        <div>
-          <span class="eyebrow">共享立体声输入</span>
-          <h2>低音炮不能被电脑单独静音或扫频</h2>
+      <section class="intro-section">
+        <div class="intro-copy">
+          <h2>三次测试，确定低音炮分频与相位</h2>
           <p>
-            你的 3.5 mm 信号先进入低音炮，再由莲花线送往左右音箱。软件会用三次相同的双声道扫频，
-            由你切换低音炮电源与相位，比较分频附近的真实响应。
+            3.5 mm 信号先经过低音炮，再到左右音箱。按提示切换电源与相位，
+            软件会对比分频附近的真实响应。
           </p>
         </div>
-        <div class="safety-note">
+        <div class="fixed-note">
           <strong>保持不变</strong>
-          <span>电脑系统音量、音响总音量、手机位置</span>
+          <span>电脑系统音量 · 音响总音量 · 手机位置</span>
         </div>
       </section>
 
-      <section class="test-card" :class="{ running: testing, complete: !!subwooferIntegration }">
-        <div class="test-heading">
-          <div>
-            <span class="eyebrow">{{ stageEyebrow }}</span>
-            <h3>{{ stageTitle }}</h3>
-          </div>
-          <span class="stage-pill">{{ completedTests }} / 3</span>
+      <section class="test-section" :class="{ running: testing, complete: !!subwooferIntegration }">
+        <div class="stage-head">
+          <h3>{{ stageTitle }}</h3>
+          <span class="stage-count">{{ completedTests }} / 3</span>
         </div>
-        <p>{{ stageInstruction }}</p>
+        <ol class="test-steps" aria-label="三轮测试进度">
+          <li
+            v-for="(item, index) in testSteps"
+            :key="item"
+            :class="{
+              done: index < completedTests,
+              current: index === completedTests && stage !== 'complete',
+            }"
+          >
+            <span class="step-mark" aria-hidden="true"></span>{{ item }}
+          </li>
+        </ol>
+        <p class="stage-instruction">{{ stageInstruction }}</p>
 
-        <div v-if="!subwooferIntegration" class="control-grid">
+        <dl v-if="!subwooferIntegration" class="control-strip">
           <div v-for="item in physicalSettings" :key="item.label">
-            <span>{{ item.label }}</span>
-            <strong>{{ item.value }}</strong>
+            <dt>{{ item.label }}</dt>
+            <dd>{{ item.value }}</dd>
           </div>
-        </div>
-        <label v-if="stage === 'baseline'" class="center-gate">
+        </dl>
+        <label v-if="stage === 'baseline'" class="test-confirm">
           <input v-model="centerConfirmed" type="checkbox" @change="publishMobileWorkflow">
           <span>{{ baselineConfirmation }}</span>
         </label>
@@ -55,37 +68,53 @@
           compact
         />
 
-        <div v-if="subwooferIntegration" class="result-grid">
-          <div>
-            <span>分频旋钮建议</span>
-            <strong>约 {{ Math.round(subwooferIntegration.recommended_crossover_hz) }} Hz</strong>
-          </div>
-          <div>
-            <span>相位按钮建议</span>
-            <strong>{{ subwooferIntegration.recommended_phase_deg }}°</strong>
-          </div>
-          <div>
-            <span>相位优势</span>
-            <strong>{{ subwooferIntegration.phase_advantage_db.toFixed(1) }} dB</strong>
-          </div>
-          <div>
-            <span>低音炮音量</span>
-            <strong>{{ levelRecommendation }}</strong>
-          </div>
-        </div>
+        <template v-if="subwooferIntegration">
+          <dl class="result-grid">
+            <div>
+              <dt>分频旋钮建议</dt>
+              <dd>{{ formatCrossover(subwooferIntegration.recommended_crossover_hz) }}</dd>
+            </div>
+            <div>
+              <dt>相位按钮建议</dt>
+              <dd>{{ formatPhase(subwooferIntegration.recommended_phase_deg) }}</dd>
+            </div>
+            <div>
+              <dt>相位优势</dt>
+              <dd>{{ formatDb(subwooferIntegration.phase_advantage_db) }}</dd>
+            </div>
+            <div>
+              <dt>低音炮音量</dt>
+              <dd>{{ levelRecommendation }}</dd>
+            </div>
+          </dl>
 
-        <div v-if="subwooferIntegration" class="result-note">
-          <strong>{{ confidenceTitle }}</strong>
-          <p>{{ confidenceMessage }}</p>
-          <p v-if="!verificationComplete" class="verification-required">
-            请按建议实际调整低音炮旋钮，再运行一次完整三轮测试；验证通过后才会进入后续校正。
-          </p>
-          <p v-else-if="!subwooferHardwareValidated" class="verification-required">
-            第二轮实测已完成。请把测试中切换过的相位恢复到最终建议值，并确认旋钮已经固定。
-          </p>
-        </div>
+          <div class="result-note">
+            <strong>{{ confidenceTitle }}</strong>
+            <p>{{ confidenceMessage }}</p>
+            <p v-if="!verificationComplete" class="verification-required">
+              请按建议实际调整低音炮旋钮，再运行一次完整三轮测试；验证通过后才会进入后续校正。
+            </p>
+            <p v-else-if="!subwooferHardwareValidated" class="verification-required">
+              第二轮实测已完成。请把测试中切换过的相位恢复到最终建议值，并确认旋钮已经固定。
+            </p>
+          </div>
+        </template>
+        <p
+          v-if="config.deviceType === '2.1' && hasFormalMeasurements && !measurementsInvalidated"
+          class="remeasure-note"
+          role="status"
+        >
+          调整并开始低音炮测试后，当前正式测量记录会失效，后续需要重新完成正式测量。
+        </p>
+        <p
+          v-if="measurementsInvalidated"
+          class="remeasure-note cleared"
+          role="status"
+        >
+          低音炮设置已调整：此前的正式测量记录已清空，完成本步骤后需要重新测量。
+        </p>
 
-        <label v-if="subwooferIntegration && verificationComplete" class="final-gate">
+        <label v-if="subwooferIntegration && verificationComplete" class="test-confirm final">
           <input
             v-model="subwooferHardwareValidated"
             type="checkbox"
@@ -99,16 +128,22 @@
 
         <button
           type="button"
-          class="btn btn-primary"
-          :disabled="testing || (stage === 'baseline' && !centerConfirmed)"
+          :class="subwooferHardwareValidated ? 'btn btn-secondary' : 'btn btn-primary'"
+          :disabled="
+            testing
+            || clearingFormalMeasurements
+            || (stage === 'baseline' && !centerConfirmed)
+          "
           @click="subwooferIntegration ? startVerification() : runCurrentTest()"
         >
           {{
             testing
               ? phaseText
-              : subwooferIntegration
-                ? verificationComplete ? '重新运行验证' : '按建议调整后重新验证'
-                : stageButtonLabel
+              : clearingFormalMeasurements
+                ? '正在清理旧正式测量记录…'
+                : subwooferIntegration
+                  ? verificationComplete ? '重新运行验证' : '按建议调整后重新验证'
+                  : stageButtonLabel
           }}
         </button>
         <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
@@ -131,6 +166,7 @@ import {
 } from '../models/workflow'
 import {
   analyzeSubwooferIntegration,
+  clearFormalMeasurements,
   estimateSubwooferCrossover,
   playSubwooferTestSignal,
   submitAuxiliaryMeasurementRecording,
@@ -140,7 +176,10 @@ import {
 import { measurementPeer } from '../services/webrtc'
 import {
   config,
+  failedMeasurements,
+  measurementRecordResults,
   measurementSession,
+  resetFormalMeasurements,
   subwooferHardwareValidated,
   subwooferIntegration,
 } from '../stores/tuning'
@@ -155,6 +194,8 @@ const errorMessage = ref('')
 const centerConfirmed = ref(false)
 const verificationRound = ref(false)
 const verificationComplete = ref(subwooferHardwareValidated.value)
+const measurementsInvalidated = ref(false)
+const clearingFormalMeasurements = ref(false)
 const initialRecommendation = ref<SubwooferIntegrationResult | null>(null)
 const suggestedCrossover = ref<number | null>(
   subwooferIntegration.value?.recommended_crossover_hz ?? null,
@@ -186,12 +227,11 @@ const canSkip = computed(() => (
   && !subwooferIntegration.value
   && completedTests.value === 0
 ))
-const stageEyebrow = computed(() => ({
-  baseline: '测试 1 · 主音箱基线',
-  'phase-zero': '测试 2 · 相位 0°',
-  'phase-inverted': '测试 3 · 相位 180°',
-  complete: verificationComplete.value ? '第二轮验证已完成' : '旋钮建议已生成',
-}[stage.value]))
+const hasFormalMeasurements = computed(() => (
+  Object.keys(measurementRecordResults.value).length > 0
+  || failedMeasurements.value.length > 0
+))
+const testSteps = ['主音箱基线', '相位 0°', '相位 180°']
 const stageTitle = computed(() => ({
   baseline: '关闭低音炮，测量左右音箱的低频下潜',
   'phase-zero': '开启低音炮并将相位设为 0°',
@@ -257,15 +297,29 @@ const stageButtonLabel = computed(() => ({
   complete: '重新测试',
 }[stage.value]))
 const nextLabel = computed(() => (
-  config.listeningMode === 'whole-room' ? '继续全屋覆盖扫描' : '继续正式测量'
+  config.listeningMode === 'whole-room'
+    ? '继续全屋覆盖扫描'
+    : measurementsInvalidated.value
+      ? '继续重新测量'
+      : '继续正式测量'
 ))
 const levelRecommendation = computed(() => {
-  const adjustment = subwooferIntegration.value?.level_adjustment_db ?? 0
+  const adjustment = subwooferIntegration.value?.level_adjustment_db
+  if (adjustment === undefined || !Number.isFinite(adjustment)) return '—'
   if (Math.abs(adjustment) < 1) return '保持当前'
   return adjustment > 0
     ? `小幅调高（约 +${adjustment.toFixed(1)} dB）`
     : `小幅调低（约 ${adjustment.toFixed(1)} dB）`
 })
+const formatCrossover = (value: number) => (
+  Number.isFinite(value) ? `约 ${Math.round(value)} Hz` : '—'
+)
+const formatPhase = (value: number) => (
+  Number.isFinite(value) ? `${value}°` : '—'
+)
+const formatDb = (value: number) => (
+  Number.isFinite(value) ? `${value.toFixed(1)} dB` : '—'
+)
 const confidenceTitle = computed(() => (
   (subwooferIntegration.value?.phase_advantage_db ?? 0) >= 1
     ? `${subwooferIntegration.value?.recommended_phase_deg}° 在分频区衔接更好`
@@ -283,8 +337,15 @@ const confidenceMessage = computed(() => {
     : `${integrationText} 当前两档相位接近，先采用建议值；移动低音炮后应重新测试。`
 })
 
+async function invalidateFormalMeasurementsForSetupChange() {
+  if (!hasFormalMeasurements.value) return
+  await clearFormalMeasurements()
+  resetFormalMeasurements()
+  measurementsInvalidated.value = true
+}
+
 async function runCurrentTest() {
-  if (testing.value) return
+  if (testing.value || clearingFormalMeasurements.value) return
   if (stage.value === 'baseline' && !centerConfirmed.value) {
     errorMessage.value = verificationRound.value
       ? '请先确认已经保持上一轮建议设置并关闭低音炮'
@@ -303,6 +364,7 @@ async function runCurrentTest() {
     : ['front-left', 'front-right', 'subwoofer']
   publishMobileWorkflow()
   try {
+    await invalidateFormalMeasurementsForSetupChange()
     const captureId = ++captureSequence
     activeCaptureId = captureId
     measurementPeer.send({
@@ -366,7 +428,23 @@ function resetTests(preserveRecommendation = false) {
   publishMobileWorkflow()
 }
 
-function startVerification() {
+async function startVerification() {
+  if (testing.value || clearingFormalMeasurements.value) return
+  errorMessage.value = ''
+  const needsClearing = hasFormalMeasurements.value
+  if (needsClearing) {
+    clearingFormalMeasurements.value = true
+    publishMobileWorkflow()
+  }
+  try {
+    await invalidateFormalMeasurementsForSetupChange()
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : String(error)
+    clearingFormalMeasurements.value = false
+    publishMobileWorkflow()
+    return
+  }
+  clearingFormalMeasurements.value = false
   initialRecommendation.value = subwooferIntegration.value
   verificationRound.value = true
   verificationComplete.value = false
@@ -381,6 +459,7 @@ function setPhase(value: string) {
 }
 
 function publishMobileWorkflow() {
+  const busy = testing.value || clearingFormalMeasurements.value
   measurementPeer.publishWorkflow({
     stage: 'subwoofer',
     eyebrow: `步骤 ${subwooferStep(config.deviceType, config.listeningMode)} · 模拟 2.1 低音炮`,
@@ -390,11 +469,13 @@ function publishMobileWorkflow() {
       ? verificationComplete.value
         ? `第二轮实测完成：请恢复分频约 ${Math.round(subwooferIntegration.value.recommended_crossover_hz)} Hz、相位 ${subwooferIntegration.value.recommended_phase_deg}°；${levelRecommendation.value}，然后确认。`
         : `先按建议调整分频约 ${Math.round(subwooferIntegration.value.recommended_crossover_hz)} Hz、相位 ${subwooferIntegration.value.recommended_phase_deg}°，${levelRecommendation.value}，然后重新验证。`
-      : centerConfirmed.value
-        ? '基线测试前关闭低音炮；其他旋钮保持页面要求的值。'
-        : baselineConfirmation.value,
+      : measurementsInvalidated.value
+        ? '低音炮设置已调整，原有正式测量记录已失效；完成本步骤后需要重新测量。'
+        : centerConfirmed.value
+          ? '基线测试前关闭低音炮；其他旋钮保持页面要求的值。'
+          : baselineConfirmation.value,
     levelMode: 'signal',
-    busy: testing.value,
+    busy,
     progress: {
       current: completedTests.value,
       total: 3,
@@ -404,17 +485,17 @@ function publishMobileWorkflow() {
       {
         id: 'primary',
         label: subwooferIntegration.value ? '重新验证低音炮' : stageButtonLabel.value,
-        enabled: !testing.value && (stage.value !== 'baseline' || centerConfirmed.value),
+        enabled: !busy && (stage.value !== 'baseline' || centerConfirmed.value),
       },
       {
         id: 'next',
         label: canSkip.value ? '暂时跳过此步骤' : nextLabel.value,
-        enabled: !testing.value && (canSkip.value || subwooferHardwareValidated.value),
+        enabled: !busy && (canSkip.value || subwooferHardwareValidated.value),
       },
       {
         id: 'back',
-        label: config.listeningMode === 'whole-room' ? '返回音量测试' : '返回距离补偿',
-        enabled: !testing.value,
+        label: config.listeningMode === 'whole-room' ? '返回音量测试' : '返回摆位与距离',
+        enabled: !busy,
         kind: 'secondary',
       },
     ],
@@ -438,16 +519,17 @@ onMounted(() => {
     captured.push(...frame.samples)
   })
   disposeRemoteAction = measurementPeer.onRemoteAction((action) => {
-    if (action === 'primary' && !testing.value) {
-      if (subwooferIntegration.value) startVerification()
+    if (action === 'primary' && !testing.value && !clearingFormalMeasurements.value) {
+      if (subwooferIntegration.value) void startVerification()
       else void runCurrentTest()
     }
     if (
       action === 'next'
       && !testing.value
+      && !clearingFormalMeasurements.value
       && (canSkip.value || subwooferHardwareValidated.value)
     ) next()
-    if (action === 'back' && !testing.value) back()
+    if (action === 'back' && !testing.value && !clearingFormalMeasurements.value) back()
   })
   disposeStatus = measurementPeer.onStatus((status) => {
     if (status.connected) publishMobileWorkflow()
@@ -467,39 +549,262 @@ useSpeakerScene(() => ({ layout: '2.1', activeChannels: activeChannels.value }))
 </script>
 
 <style scoped>
-.subwoofer-page { width: 760px; max-width: 100%; display: grid; gap: 14px; }
-.topology-card, .test-card { padding: 20px; border: 1px solid #e5e5e7; border-radius: 16px; background: #fff; }
-.topology-card { display: grid; grid-template-columns: minmax(0, 1fr) 190px; gap: 18px; align-items: center; }
-.eyebrow { color: #0066cc; font-size: 10px; font-weight: 700; letter-spacing: .65px; text-transform: uppercase; }
-h2, h3 { margin: 7px 0; color: #1d1d1f; }
-h2 { font-size: 21px; }
-h3 { font-size: 19px; }
-p { margin: 0; color: #6e6e73; line-height: 1.5; }
-.safety-note { padding: 12px; background: #f5f5f7; }
-.safety-note strong, .safety-note span { display: block; }
-.safety-note strong { color: #1d1d1f; font-size: 12px; }
-.safety-note span { margin-top: 4px; color: #6e6e73; font-size: 10px; line-height: 1.45; }
-.test-card.running { border-color: #9bc5ee; background: #f5f9fe; }
-.test-card.complete { border-color: #80c990; background: #f7fcf8; }
-.test-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.stage-pill { padding: 6px 9px; background: #f2f2f7; color: #515154; font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.control-grid, .result-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-top: 14px; }
-.control-grid div, .result-grid div { padding: 10px; background: rgba(255,255,255,.82); }
-.control-grid span, .control-grid strong, .result-grid span, .result-grid strong { display: block; }
-.control-grid span, .result-grid span { color: #6e6e73; font-size: 9px; }
-.control-grid strong, .result-grid strong { margin-top: 3px; color: #1d1d1f; font-size: 13px; }
-.result-grid { grid-template-columns: repeat(4, 1fr); }
-.test-waveform { margin-top: 14px; }
-.result-note { margin-top: 12px; padding: 11px 12px; background: rgba(255,255,255,.82); }
-.result-note strong { display: block; margin-bottom: 4px; color: #187a31; font-size: 12px; }
-.result-note p { font-size: 11px; }
-.center-gate, .final-gate { display: flex; align-items: flex-start; gap: 7px; margin-top: 12px; padding: 9px 10px; border-radius: 9px; background: #fff4df; color: #7a5200; font-size: 11px; line-height: 1.45; }
-.center-gate input, .final-gate input { flex: none; margin-top: 2px; }
-.final-gate { border: 1px solid #80c990; background: #f4fbf6; color: #187a31; }
-.verification-required { margin-top: 6px; color: #9a6700; }
-.btn { margin-top: 15px; }
-.error { margin-top: 10px; color: #b42318; font-size: 12px; }
-@container (max-width: 680px) {
-  .topology-card, .control-grid, .result-grid { grid-template-columns: 1fr; }
+.subwoofer-page {
+  width: 720px;
+  max-width: 100%;
+  display: grid;
+  gap: 14px;
+  color: var(--metro-text, #102a43);
+}
+.intro-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 210px;
+  gap: 18px;
+  align-items: start;
+}
+.intro-copy h2 {
+  margin: 0 0 6px;
+  color: var(--metro-text, #102a43);
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+.intro-copy p,
+.stage-instruction {
+  margin: 0;
+  color: var(--metro-muted, #526a82);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.fixed-note {
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid #9fc5e8;
+  color: var(--metro-muted, #526a82);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.fixed-note strong,
+.fixed-note span {
+  display: block;
+}
+.fixed-note strong {
+  margin-bottom: 2px;
+  color: var(--metro-text, #102a43);
+  font-weight: 650;
+}
+.test-section {
+  display: grid;
+  gap: 12px;
+  padding: 15px;
+  border: 1px solid #d5e2f0;
+  border-radius: 8px;
+  background: #f5faff;
+}
+.test-section.running {
+  border-left-color: #0a64c8;
+}
+.test-section.complete {
+  border-left-color: #4b9a68;
+}
+.stage-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.stage-head h3 {
+  margin: 0;
+  color: var(--metro-text, #102a43);
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.stage-count {
+  flex: none;
+  padding-top: 3px;
+  color: #0a64c8;
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.test-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: #60788f;
+  font-size: 11px;
+}
+.test-steps li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.step-mark {
+  width: 16px;
+  height: 4px;
+  border-radius: 4px;
+  background: #cbdbe9;
+}
+.test-steps li.done {
+  color: #36566f;
+}
+.test-steps li.current {
+  color: var(--metro-text, #102a43);
+  font-weight: 650;
+}
+.test-steps li.done .step-mark,
+.test-steps li.current .step-mark {
+  background: #0a64c8;
+}
+.control-strip,
+.result-grid {
+  display: grid;
+  margin: 0;
+  padding: 10px 0;
+  border-top: 1px solid #d9e6f2;
+  border-bottom: 1px solid #d9e6f2;
+}
+.control-strip {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.result-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.control-strip > div,
+.result-grid > div {
+  min-width: 0;
+  padding: 0 10px;
+  border-left: 1px solid #d9e6f2;
+}
+.control-strip > div:first-child,
+.result-grid > div:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+.control-strip dt,
+.control-strip dd,
+.result-grid dt,
+.result-grid dd {
+  margin: 0;
+}
+.control-strip dt,
+.result-grid dt {
+  color: #60788f;
+  font-size: 10px;
+  line-height: 1.35;
+}
+.control-strip dd,
+.result-grid dd {
+  margin-top: 3px;
+  color: var(--metro-text, #102a43);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.test-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: #27455e;
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.test-confirm.final {
+  padding-top: 2px;
+}
+.test-confirm input {
+  flex: none;
+  margin-top: 2px;
+  accent-color: #0a64c8;
+}
+.test-section :deep(.test-waveform) {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.test-section :deep(.test-waveform canvas) {
+  border: 1px solid #d9e6f2;
+  border-radius: 6px;
+  background: #f9fcff;
+}
+.result-note {
+  display: grid;
+  gap: 5px;
+  padding: 2px 0 2px 11px;
+  border-left: 3px solid #0a64c8;
+}
+.result-note strong {
+  color: var(--metro-text, #102a43);
+  font-size: 12px;
+  font-weight: 650;
+}
+.result-note p {
+  margin: 0;
+  color: var(--metro-muted, #526a82);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.result-note .verification-required {
+  color: #7a5200;
+}
+.remeasure-note {
+  margin: 0;
+  padding: 9px 11px;
+  border-left: 3px solid #c27a08;
+  border-radius: 0 6px 6px 0;
+  background: #fff8ec;
+  color: #6e4a00;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.remeasure-note.cleared {
+  border-left-color: #0a64c8;
+  background: #eef6fd;
+  color: #245273;
+}
+.subwoofer-page .btn {
+  width: 100%;
+  border-radius: 6px;
+}
+.error {
+  margin: 0;
+  color: var(--metro-error, #b42318);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.subwoofer-page :is(button, input):focus-visible {
+  outline: 2px solid #0a64c8;
+  outline-offset: 2px;
+}
+@media (max-width: 680px) {
+  .intro-section,
+  .control-strip,
+  .result-grid {
+    grid-template-columns: 1fr;
+  }
+  .control-strip > div,
+  .result-grid > div {
+    padding: 8px 0;
+    border-top: 1px solid #d9e6f2;
+    border-left: 0;
+  }
+  .control-strip > div:first-child,
+  .result-grid > div:first-child {
+    padding-top: 0;
+    border-top: 0;
+  }
+  .control-strip > div:last-child,
+  .result-grid > div:last-child {
+    padding-bottom: 0;
+  }
 }
 </style>

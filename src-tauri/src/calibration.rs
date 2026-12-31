@@ -612,7 +612,11 @@ impl CalibrationSession {
                 channel_count,
             ));
         }
-        let level_trim_channels_db = derive_front_level_trims(&self.channels, &self.measurements);
+        let level_trim_channels_db = if self.listening_mode == ListeningMode::FixedPosition {
+            derive_position_trims(&self.channels, &self.measurements)
+        } else {
+            derive_front_level_trims(&self.channels, &self.measurements)
+        };
         let mut designed_channels = Vec::with_capacity(channel_count);
         for (channel_index, channel) in self.channels.iter().enumerate() {
             let keys: Vec<u32> = (0..position_count)
@@ -1191,6 +1195,51 @@ fn relative_correction_db(
         .collect()
 }
 
+// Point 1 is the main listening position. Match compareResponses in placementAdvice.ts.
+fn derive_position_trims(
+    channels: &[MeasurementChannel],
+    measurements: &BTreeMap<u32, MeasurementResult>,
+) -> Vec<f32> {
+    let mut trims = vec![0.0; channels.len()];
+    let index = |id: &str| channels.iter().position(|c| !c.is_lfe && c.id == id);
+    for (left, right) in [
+        ("front-left", "front-right"),
+        ("surround-left", "surround-right"),
+    ] {
+        let (Some(l), Some(r)) = (index(left), index(right)) else {
+            continue;
+        };
+        let (Some(a), Some(b)) = (
+            measurements.get(&(l as u32 + 1)),
+            measurements.get(&(r as u32 + 1)),
+        ) else {
+            continue;
+        };
+        let mut sum = 0.0_f64;
+        let mut count = 0;
+        for ((&hz, &x), (&other_hz, &y)) in a
+            .frequencies_hz
+            .iter()
+            .zip(&a.magnitude_db)
+            .zip(b.frequencies_hz.iter().zip(&b.magnitude_db))
+        {
+            if hz == other_hz && (200.0..=4000.0).contains(&hz) && x.is_finite() && y.is_finite() {
+                sum += f64::from(x) - f64::from(y);
+                count += 1;
+            }
+        }
+        if count < 8 {
+            continue;
+        }
+        let diff = sum / f64::from(count);
+        if diff.abs() >= 0.5 {
+            let louder = if diff > 0.0 { l } else { r };
+            trims[louder] = -((diff.abs().min(6.0) * 10.0).round() / 10.0) as f32;
+        }
+    }
+    trims
+}
+
 fn derive_front_level_trims(
     channels: &[MeasurementChannel],
     measurements: &BTreeMap<u32, MeasurementResult>,
@@ -1512,8 +1561,37 @@ mod tests {
     }
 
     #[test]
+    fn placement_trims_match_pairs_and_ignore_center_and_lfe() {
+        let mut session = test_session();
+        let channels = channels_for_layout(ChannelLayout::Surround51);
+        for (key, gain) in [(1, 0.3), (2, 0.0), (3, 9.0), (4, 12.0), (5, 3.6), (6, 0.0)] {
+            let m = session.measurements.get_mut(&key).unwrap();
+            m.frequencies_hz = (1..=8).map(|i| (500 * i) as f32).collect();
+            m.magnitude_db = vec![gain; 8];
+        }
+        assert_eq!(
+            derive_position_trims(&channels, &session.measurements),
+            vec![0., 0., 0., 0., -3.6, 0.]
+        );
+        session.measurements.get_mut(&6).unwrap().magnitude_db.fill(13.0);
+        assert_eq!(
+            derive_position_trims(&channels, &session.measurements),
+            vec![0., 0., 0., 0., 0., -6.]
+        );
+        session.measurements.get_mut(&6).unwrap().magnitude_db.pop();
+        assert_eq!(derive_position_trims(&channels, &session.measurements), vec![0.; 6]);
+    }
+
+    #[test]
     fn correction_attenuates_only_the_louder_front_channel_bits_ut() {
         let mut session = test_session();
+        for measurement in session.measurements.values_mut() {
+            measurement.frequencies_hz.extend([2250.0, 2500.0, 2750.0]);
+            measurement.magnitude_db.extend([-1.0, -1.0, -1.0]);
+            let last = measurement.frequencies_hz.len() - 1;
+            measurement.frequencies_hz[7..=last].rotate_left(1);
+            measurement.magnitude_db[7..=last].rotate_left(1);
+        }
         for value in &mut session.measurements.get_mut(&1).unwrap().magnitude_db {
             *value += 4.0;
         }

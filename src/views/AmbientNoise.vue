@@ -1,49 +1,54 @@
 <template>
   <WizardLayout
-    title="记录环境噪声"
+    title="新建测量"
+    variant="device-first"
+    class="signal-step"
     :current-step="ambientStep()"
     :total-steps="wizardTotalSteps(config.deviceType, config.listeningMode)"
     :can-proceed="canProceed"
-    next-text="继续：校准测量音量"
+    next-text="下一步"
     @next="next"
     @back="back"
   >
+    <template #footer-leading>
+      <span class="microphone-state" :class="{ ready: signalAvailable }" role="status">
+        {{ signalAvailable ? '麦克风已就绪' : '等待麦克风音频' }}
+      </span>
+    </template>
     <div class="ambient-page">
-      <section class="instruction-card">
-        <span class="eyebrow">噪声画像</span>
-        <h2>保持音响静音，记录 3 秒房间环境声</h2>
+      <section class="intro">
+        <h2>记录环境噪声</h2>
         <p>
-          手机继续放在主听音位并保持麦克风朝上。关闭空调强风、说话声和系统提示音，录制期间不要触碰手机。
+          静音音响，手机放在主听音位，麦克风朝上。记录期间保持安静 3 秒。
         </p>
-        <div class="hints">
-          <span>音响不播放声音</span>
-          <span>保持主听音位</span>
-          <span>后续按频谱保守抑制</span>
-        </div>
       </section>
 
-      <AudioWaveform title="环境声实时输入" @level="handleSignalLevel" />
+      <AudioWaveform class="ambient-waveform" title="环境声实时输入" @level="handleSignalLevel" @stale="clearSignal" />
 
-      <section class="profile-card" :class="profileStatus">
-        <div>
-          <span class="eyebrow">环境噪声分析</span>
+      <section class="result-section" :class="profileStatus">
+        <div v-if="ambientNoiseProfile || recording" class="status-line" aria-live="polite">
+          <div>
           <h3>{{ statusTitle }}</h3>
           <p>{{ statusMessage }}</p>
+          </div>
+          <span v-if="recording" class="elapsed">
+            {{ elapsedSeconds.toFixed(1) }} / 3.0 s
+          </span>
         </div>
 
         <div v-if="ambientNoiseProfile" class="metrics">
-          <span>
+          <div>
+            <span>环境 RMS</span>
             <strong>{{ formatDb(ambientNoiseProfile.rms_dbfs) }}</strong>
-            环境 RMS
-          </span>
-          <span>
+          </div>
+          <div>
+            <span>最高峰值</span>
             <strong>{{ formatDb(ambientNoiseProfile.peak_dbfs) }}</strong>
-            最高峰值
-          </span>
-          <span>
-            <strong>{{ ambientNoiseProfile.duration_seconds.toFixed(1) }} s</strong>
-            画像长度
-          </span>
+          </div>
+          <div>
+            <span>记录时长</span>
+            <strong>{{ formatDuration(ambientNoiseProfile.duration_seconds) }}</strong>
+          </div>
         </div>
 
         <div v-if="recording" class="record-progress" aria-live="polite">
@@ -52,7 +57,7 @@
 
         <button
           type="button"
-          class="btn btn-primary"
+          :class="canProceed ? 'btn btn-secondary' : 'btn btn-primary'"
           :disabled="recording || !signalAvailable"
           @click="recordAmbient"
         >
@@ -69,9 +74,6 @@
           <input v-model="continueWithWarning" type="checkbox">
           <span>暂时无法进一步降低环境噪声，保留警告并继续</span>
         </label>
-        <p v-if="!signalAvailable" class="waiting-note">
-          正在等待手机实时音频，请确认手机麦克风权限和连接状态。
-        </p>
         <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
       </section>
     </div>
@@ -148,24 +150,24 @@ const canProceed = computed(() => (
 const progressPercent = computed(() => Math.min(100, elapsedSeconds.value / 3 * 100))
 const statusTitle = computed(() => (
   analyzing.value
-    ? '录音已结束 · 正在分析环境声'
+    ? '正在分析环境声'
     : {
-        idle: '准备建立房间噪声画像',
+        idle: '准备记录环境声',
         recording: '正在记录环境声',
-        passed: '环境噪声适合测量',
+        passed: '环境噪声已记录',
         warning: '环境噪声偏高',
-        failed: '环境声记录失败',
+        failed: '环境声未记录成功',
       }[profileStatus.value]
 ))
 const statusMessage = computed(() => (
   analyzing.value
-    ? '手机已停止本段 PCM 写入，电脑正在生成环境噪声画像。'
+    ? '正在生成环境噪声画像。'
     : {
-        idle: '该画像用于降低稳定背景噪声的影响，不会声称删除突发说话声或移动声。',
-        recording: '请保持房间和手机静止，音响不要播放任何声音。',
-        passed: '后续每次扫频都会使用该噪声功率谱做保相位的最低增益抑制。',
-        warning: '建议关闭明显噪声源后重录；继续测量时低信噪比频段的可信度会降低。',
-        failed: '请检查手机音频连接后重新记录。',
+        idle: '用于降低稳定背景噪声，不能消除说话声或移动声。',
+        recording: '保持房间和手机静止，音响不要播放声音。',
+        passed: '后续扫频会保守抑制这段稳定背景噪声。',
+        warning: '建议关闭明显噪声源后重录；继续会降低低信噪比频段的可信度。',
+        failed: '请检查手机音频连接后重试。',
       }[profileStatus.value]
 ))
 
@@ -236,7 +238,15 @@ async function recordAmbient() {
   }
 }
 
+function clearSignal() {
+  latestLevel.value = null
+  if (!mobileSignalReady) return
+  mobileSignalReady = false
+  publishMobileWorkflow()
+}
+
 function handleSignalLevel(level: SignalLevel) {
+  if (errorMessage.value === '手机连接已断开，请返回上一步重新配对') errorMessage.value = ''
   latestLevel.value = level
   if (!mobileSignalReady) {
     mobileSignalReady = true
@@ -317,7 +327,7 @@ onMounted(() => {
     }
     if (!status.connected) {
       monitorActive = false
-      mobileSignalReady = false
+      clearSignal()
       errorMessage.value = '手机连接已断开，请返回上一步重新配对'
     }
   })
@@ -337,35 +347,157 @@ onUnmounted(() => {
 })
 
 const wait = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
-const formatDb = (value: number) => `${value.toFixed(1)} dBFS`
+const formatDb = (value: number) => (
+  Number.isFinite(value) ? `${value.toFixed(1)} dBFS` : '—'
+)
+const formatDuration = (value: number) => (
+  Number.isFinite(value) ? `${value.toFixed(1)} s` : '—'
+)
 const next = () => router.push('/level')
 const back = () => router.push('/connect')
 </script>
 
 <style scoped>
-.ambient-page { width: 720px; max-width: 100%; display: grid; gap: 14px; }
-.instruction-card, .profile-card { padding: 20px; border: 1px solid #e5e5e7; border-radius: 16px; background: #fff; }
-.eyebrow { color: #0066cc; font-size: 10px; font-weight: 700; letter-spacing: .65px; text-transform: uppercase; }
-h2, h3 { margin: 7px 0; color: #1d1d1f; }
-h2 { font-size: 22px; }
-h3 { font-size: 18px; }
-p { margin: 0; color: #6e6e73; line-height: 1.5; }
-.hints { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 15px; }
-.hints span { padding: 6px 9px; border-radius: 999px; background: #f2f2f7; color: #515154; font-size: 11px; }
-.profile-card { display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: center; }
-.profile-card.passed { border-color: #80c990; background: #f7fcf8; }
-.profile-card.warning, .profile-card.failed { border-color: #efc27a; background: #fffaf2; }
-.metrics { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-.metrics span { padding: 10px; border-radius: 10px; background: rgba(255,255,255,.8); color: #6e6e73; font-size: 10px; }
-.metrics strong { display: block; margin-bottom: 2px; color: #1d1d1f; font-size: 14px; font-variant-numeric: tabular-nums; }
-.record-progress { grid-column: 1 / -1; height: 5px; overflow: hidden; border-radius: 999px; background: #e5e5e7; }
-.record-progress span { display: block; height: 100%; border-radius: inherit; background: #0066cc; transition: width .1s linear; }
-.override { grid-column: 1 / -1; display: flex; align-items: flex-start; gap: 9px; color: #6e6e73; font-size: 12px; cursor: pointer; }
-.waiting-note, .error { grid-column: 1 / -1; font-size: 12px; }
-.error { color: #b42318; }
-@container (max-width: 640px) {
-  .profile-card { grid-template-columns: 1fr; }
-  .metrics { grid-template-columns: 1fr; }
+.ambient-page {
+  width: min(88%, 820px);
+  margin: auto;
+  text-align: center;
+  max-width: 100%;
+  display: grid;
+  gap: 14px;
+  color: var(--metro-text, #102a43);
+}
+.intro h2 {
+  margin: 0 0 6px;
+  color: var(--metro-text, #102a43);
+  font-size: clamp(22px, 3vw, 28px);
+  font-weight: 650;
+  line-height: 1.35;
+}
+.intro p,
+.status-line p {
+  margin: 0;
+  color: var(--metro-muted, #526a82);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.ambient-page :deep(canvas) {
+  border-radius: 6px;
+}
+.result-section {
+  display: grid;
+  gap: 12px;
+  padding-top: 13px;
+  border-top: 1px solid #d5e2f0;
+}
+.result-section.warning,
+.result-section.failed {
+  padding: 12px;
+  border: 1px solid #e6c88f;
+  border-left: 3px solid #c27a08;
+  border-radius: 8px;
+  background: #fff8ec;
+}
+.status-line {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.status-line h3 {
+  margin: 0 0 4px;
+  color: var(--metro-text, #102a43);
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+.elapsed {
+  flex: none;
+  color: #0a64c8;
+  font-size: 12px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 10px 0;
+  border-top: 1px solid #d9e6f2;
+  border-bottom: 1px solid #d9e6f2;
+}
+.metrics > div {
+  min-width: 0;
+  padding: 0 10px;
+  border-left: 1px solid #d9e6f2;
+}
+.metrics > div:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+.metrics span,
+.metrics strong {
+  display: block;
+}
+.metrics span {
+  color: #60788f;
+  font-size: 10px;
+  line-height: 1.35;
+}
+.metrics strong {
+  margin-top: 3px;
+  color: var(--metro-text, #102a43);
+  font-size: 14px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.record-progress {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #d8e5f1;
+}
+.record-progress span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #0a64c8;
+  transition: width .1s linear;
+}
+.ambient-page .btn {
+  justify-self: center;
+  min-width: 180px;
+  border-radius: 6px;
+}
+.override {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 6px;
+  background: #fff2d8;
+  color: #6e4a00;
+  font-size: 11px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+.override input {
+  flex: none;
+  margin-top: 2px;
+}
+.waiting-note,
+.error {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+}
+.error {
+  color: var(--metro-error, #b42318);
+}
+.ambient-page :is(button, input):focus-visible {
+  outline: 2px solid #0a64c8;
+  outline-offset: 2px;
 }
 @media (prefers-reduced-motion: reduce) {
   .record-progress span { transition: none; }

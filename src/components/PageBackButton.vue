@@ -7,7 +7,8 @@
     @click="$emit('click')"
   >
     <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="m14.5 6.5-5.5 5.5 5.5 5.5" />
+      <path d="M20 12H4" />
+      <path d="m10.5 5.5-6.5 6.5 6.5 6.5" />
     </svg>
     <span>{{ label }}</span>
   </button>
@@ -61,11 +62,11 @@ defineEmits<{
 }
 
 .page-back-button svg {
-  width: 15px;
-  height: 15px;
+  width: 18px;
+  height: 18px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.9;
+  stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
 }

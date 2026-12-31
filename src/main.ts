@@ -1,16 +1,22 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { createApp } from 'vue'
-import { createRouter, createWebHashHistory } from 'vue-router'
+import {
+  createRouter,
+  createWebHashHistory,
+  type RouteLocationGeneric,
+} from 'vue-router'
 import App from './App.vue'
 import { installLocalControl } from './services/localControl'
 import { installButtonFeedback } from './services/buttonFeedback'
 import { installCustomSelects } from './services/customSelect'
 import { installRangeProgress } from './services/rangeProgress'
 import { refreshPlatformCapabilities } from './stores/platform'
-import { restoreMeasurementSession } from './stores/tuning'
+import { config, restoreMeasurementSession } from './stores/tuning'
+import { legacyDistanceRoute } from './models/workflow'
 import './style.css'
 
 const routes = [
+  { path: '/account', name: 'account', component: () => import('./views/Account.vue') },
   { path: '/', component: () => import('./views/Welcome.vue') },
   { path: '/device', component: () => import('./views/DeviceSelect.vue') },
   { path: '/channels', component: () => import('./views/ChannelVerification.vue') },
@@ -20,7 +26,14 @@ const routes = [
   { path: '/level', component: () => import('./views/LevelCalibration.vue') },
   { path: '/subwoofer', component: () => import('./views/SubwooferCalibration.vue') },
   { path: '/placement', component: () => import('./views/PlacementGuide.vue') },
-  { path: '/distance', component: () => import('./views/DistanceCalibration.vue') },
+  {
+    path: '/distance',
+    redirect: (to: RouteLocationGeneric) => ({
+      path: legacyDistanceRoute(config.listeningMode),
+      query: to.query,
+      hash: to.hash,
+    }),
+  },
   { path: '/measure', component: () => import('./views/Measure.vue') },
   { path: '/curve', component: () => import('./views/CurveEdit.vue') },
   { path: '/complete', component: () => import('./views/Complete.vue') },

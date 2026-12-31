@@ -9,74 +9,41 @@
     @back="back"
   >
     <div class="curve-page">
-      <div class="presets">
-        <button
-          v-for="preset in presets"
-          :key="preset.id"
-          :class="{ active: config.targetCurve === preset.id }"
-          @click="selectPreset(preset.id)"
-        >
-          <strong>{{ preset.name }}</strong>
-          <span>{{ preset.desc }}</span>
-        </button>
-      </div>
-      <p class="preset-note">
-        名称表示目标听感方向，不代表认证标准或房间精确复刻。
-      </p>
-
-      <section v-if="measurementSummary" class="pre-correction">
-        <div class="summary-heading">
-          <div>
-            <span class="eyebrow">校正前概览 · {{ measurementSummary.pointCount }} 个位置</span>
-            <h2>先看测量，再决定目标</h2>
-          </div>
-          <span class="summary-reference">相对 300–1,000 Hz 中频归一化</span>
+      <section v-if="measurementSummary" class="measurement-overview">
+        <div class="section-heading">
+          <h2>校正前测量</h2>
+          <span>{{ measurementSummary.pointCount }} 个位置 · 相对 300–1,000 Hz 中频</span>
         </div>
-        <div class="summary-grid">
+        <dl class="summary-strip">
           <div>
-            <strong>{{ formatSignedDb(measurementSummary.lowDb) }}</strong>
-            <span>20–200 Hz 低频</span>
+            <dt>低频 20–200 Hz</dt>
+            <dd>{{ formatSignedDb(measurementSummary.lowDb) }}</dd>
           </div>
           <div>
-            <strong>{{ formatSignedDb(measurementSummary.midDb) }}</strong>
-            <span>200–2,000 Hz 中频</span>
+            <dt>中频 200–2,000 Hz</dt>
+            <dd>{{ formatSignedDb(measurementSummary.midDb) }}</dd>
           </div>
           <div>
-            <strong>{{ formatSignedDb(measurementSummary.highDb) }}</strong>
-            <span>2–8 kHz 高频</span>
+            <dt>高频 2–8 kHz</dt>
+            <dd>{{ formatSignedDb(measurementSummary.highDb) }}</dd>
           </div>
           <div>
-            <strong>{{ measurementSummary.spatialSpreadDb.toFixed(1) }} dB</strong>
-            <span>200–8,000 Hz 位置差异</span>
+            <dt>位置差异 200–8,000 Hz</dt>
+            <dd>{{ formatSpreadDb(measurementSummary.spatialSpreadDb) }}</dd>
           </div>
-        </div>
-        <p class="measurement-hypothesis">
-          <strong>测量提示：</strong>{{ measurementHypothesis }}
-          仅为听感假设，不构成故障诊断。
+        </dl>
+        <p class="finding-line" :class="{ attention: hasMeasurementFinding }">
+          <span>听感提示</span>{{ measurementHypothesis }} 不构成故障诊断。
         </p>
-        <div class="decision-grid">
-          <div>
-            <span>当前目标</span>
-            <strong>{{ selectedPreset.name }}</strong>
-            <small>{{ selectedPreset.desc }}</small>
-          </div>
-          <div>
-            <span>处理方式</span>
-            <strong>{{ methodTitle }}</strong>
-            <small>{{ methodDescription }}</small>
-          </div>
-          <div>
-            <span>预期取舍</span>
-            <strong>{{ expectedTradeoff }}</strong>
-            <small>应用后请复测并用 A/B 听感确认。</small>
-          </div>
-        </div>
       </section>
 
-      <section v-if="config.hasKnobs" class="hardware-first">
+      <section
+        v-if="config.hasKnobs"
+        class="hardware-advisory"
+        :class="{ attention: hardwareAdjustmentSuggested }"
+      >
         <div>
-          <h2>先确认音响本体音调，再生成校正</h2>
-          <p>{{ hardwareAdvice }}</p>
+          <p><strong>硬件旋钮</strong>{{ hardwareAdvice }}</p>
           <small>旋钮仅改变宽带倾向，无法修复窄带峰谷。</small>
         </div>
         <button
@@ -89,14 +56,43 @@
         </button>
       </section>
 
-      <section class="panel">
-        <canvas ref="curveCanvas" width="760" height="300"></canvas>
+      <section class="target-section">
+        <div class="section-heading">
+          <h2>目标听感</h2>
+          <span>名称表示听感方向，并非认证标准</span>
+        </div>
+        <div class="curve-presets" role="radiogroup" aria-label="目标听感">
+          <button
+            v-for="preset in presets"
+            :key="preset.id"
+            type="button"
+            role="radio"
+            :aria-checked="config.targetCurve === preset.id"
+            :class="{ active: config.targetCurve === preset.id }"
+            @click="selectPreset(preset.id)"
+          >
+            <i class="choice-dot" aria-hidden="true"></i>
+            <span>
+              <strong>{{ preset.name }}</strong>
+              <small>{{ preset.desc }}</small>
+            </span>
+          </button>
+        </div>
+      </section>
+
+      <section class="curve-stage">
+        <canvas
+          ref="curveCanvas"
+          width="760"
+          height="300"
+          aria-label="实测频响与目标曲线对比"
+        ></canvas>
         <div class="legend">
           <span><i class="measured"></i>{{ wholeRoom ? '全屋空间平均' : '三维多点平均' }}</span>
           <span><i class="target"></i>目标曲线</span>
         </div>
 
-        <div class="controls">
+        <div class="curve-controls">
           <label>
             <span>低频偏好 <strong>{{ formatDb(config.bassAdjust) }}</strong></span>
             <input v-model.number="config.bassAdjust" type="range" min="-3" max="3" step="0.5">
@@ -107,23 +103,37 @@
           </label>
         </div>
 
-        <div class="mode-row">
+        <div class="curve-modes" role="group" aria-label="校正方式">
           <button
+            type="button"
             :class="{ active: config.useMixedPhase, locked: !isPro || wholeRoom }"
+            :aria-pressed="config.useMixedPhase"
+            :aria-disabled="!isPro || wholeRoom"
             @click="selectMixedPhase"
           >
-            <strong>混合相位 FIR</strong>
-            <span>{{ wholeRoom ? '全屋移动测量没有固定相位参考' : isPro ? '幅度与群延迟校正，约 15 ms 预延迟' : '专业版功能' }}</span>
+            <i class="choice-dot" aria-hidden="true"></i>
+            <span>
+              <strong>混合相位 FIR</strong>
+              <small>{{ wholeRoom ? '全屋移动测量没有固定相位参考' : isPro ? '幅度与群延迟校正，约 15 ms 预延迟' : '专业版功能' }}</small>
+            </span>
           </button>
-          <button :class="{ active: !config.useMixedPhase }" @click="config.useMixedPhase = false">
-            <strong>低延迟 PEQ</strong>
-            <span>只校正幅度，适合游戏与实时监听</span>
+          <button
+            type="button"
+            :class="{ active: !config.useMixedPhase }"
+            :aria-pressed="!config.useMixedPhase"
+            @click="config.useMixedPhase = false"
+          >
+            <i class="choice-dot" aria-hidden="true"></i>
+            <span>
+              <strong>低延迟 PEQ</strong>
+              <small>只校正幅度，适合游戏与实时监听</small>
+            </span>
           </button>
         </div>
         <p v-if="!isPro || wholeRoom" class="plan-note">
           {{ wholeRoom ? '全屋模式只用空间平均 PEQ，避免过度校正随位置变化的相位。' : '免费版仅生成结果预览，不保存或应用配置。' }}
         </p>
-        <p v-if="errorMessage" class="error">{{ errorMessage }}</p>
+        <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
       </section>
     </div>
   </WizardLayout>
@@ -161,34 +171,34 @@ const presets: Array<{ id: TargetCurve; name: string; desc: string }> = [
   { id: 'bk', name: 'B&K 风格中性目标', desc: '低频克制，高频柔和' },
   { id: 'flat', name: 'Flat 平直参考', desc: '尽量不额外改变整体音色' },
 ]
-const selectedPreset = computed(
-  () => presets.find((preset) => preset.id === config.targetCurve) ?? presets[0],
-)
 const measurementSummary = computed(() => summarizeMeasurements(measurementResults.value))
-const measurementHypothesis = computed(() => {
+const measurementFindings = computed(() => {
   const summary = measurementSummary.value
-  if (!summary) return '暂时没有足够的频响数据。'
+  if (!summary) return []
   const findings: string[] = []
   if (summary.lowDb >= 4) findings.push('低频整体偏高，可能有轰鸣或掩蔽')
   if (summary.lowDb <= -4) findings.push('低频整体偏低，可能显得单薄')
   if (summary.highDb >= 4) findings.push('高频整体偏高，可能显得明亮或刺激')
   if (summary.highDb <= -4) findings.push('高频整体偏低，可能显得偏暗')
   if (summary.spatialSpreadDb >= 6) findings.push('不同位置差异较大，移动座位时音色可能变化')
-  return findings.length ? `${findings.join('；')}。` : '三个频段和位置差异都没有显示出明显偏移。'
+  return findings
 })
-const methodTitle = computed(() => (
-  config.useMixedPhase && !wholeRoom.value ? '混合相位 FIR' : '低延迟 PEQ'
-))
-const methodDescription = computed(() => (
-  config.useMixedPhase && !wholeRoom.value
-    ? '同时处理幅度与群延迟，代价是约 15 ms 预延迟。'
-    : '只处理幅度，延迟低；全屋模式固定使用此方法。'
-))
-const expectedTradeoff = computed(() => ({
-  harman: '更温暖、更有低频量感',
-  bk: '更克制、更接近中性',
-  flat: '音色变化最少、问题暴露更直接',
-}[config.targetCurve]))
+const hasMeasurementFinding = computed(() => measurementFindings.value.length > 0)
+const measurementHypothesis = computed(() => {
+  if (!measurementSummary.value) return '暂时没有足够的频响数据。'
+  const findings = measurementFindings.value
+  return findings.length
+    ? `${findings.join('；')}。`
+    : '三个频段和位置差异都没有显示出明显偏移。'
+})
+const hardwareAdjustmentSuggested = computed(() => {
+  const summary = measurementSummary.value
+  if (!summary) return false
+  return summary.lowDb >= 4
+    || summary.lowDb <= -4
+    || summary.highDb >= 4
+    || summary.highDb <= -4
+})
 const hardwareAdvice = computed(() => {
   const summary = measurementSummary.value
   if (!summary) return '请保持高低音旋钮在中点 / 0；完成硬件调整后再开始正式测量。'
@@ -273,9 +283,10 @@ function drawCurve() {
   const width = canvas.width
   const height = canvas.height
   context.clearRect(0, 0, width, height)
-  context.strokeStyle = '#e5e5e7'
-  context.fillStyle = '#8e8e93'
-  context.font = '12px -apple-system'
+  context.strokeStyle = '#e1ebf4'
+  context.fillStyle = '#60788f'
+  context.font = '11px -apple-system'
+  context.lineWidth = 1
   for (let db = -12; db <= 12; db += 6) {
     const y = yForDb(db, height)
     context.beginPath()
@@ -284,6 +295,26 @@ function drawCurve() {
     context.stroke()
     context.fillText(`${db > 0 ? '+' : ''}${db}`, 10, y + 4)
   }
+  for (const frequency of [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]) {
+    const x = xForFrequency(frequency, width)
+    context.beginPath()
+    context.moveTo(x, yForDb(12, height))
+    context.lineTo(x, yForDb(-12, height))
+    context.stroke()
+  }
+  const frequencyLabels: Array<[number, string]> = [
+    [20, '20'],
+    [100, '100'],
+    [1000, '1k'],
+    [10000, '10k'],
+    [20000, '20k'],
+  ]
+  for (const [frequency, label] of frequencyLabels) {
+    const x = xForFrequency(frequency, width)
+    context.textAlign = frequency === 20 ? 'left' : frequency === 20000 ? 'right' : 'center'
+    context.fillText(label, x, height - 4)
+  }
+  context.textAlign = 'left'
 
   const average = weightedMeasurementAverage(
     measurementResults.value,
@@ -294,8 +325,8 @@ function drawCurve() {
     return frequency >= 300 && frequency <= 1000
   })
   const reference = mid.reduce((sum, value) => sum + value, 0) / mid.length
-  drawLine(context, first.frequencies_hz, average.map((value) => value - reference), '#d70015', 2, width, height)
-  drawLine(context, first.frequencies_hz, targetValues(first.frequencies_hz), '#0066cc', 3, width, height)
+  drawLine(context, first.frequencies_hz, average.map((value) => value - reference), '#c24b5a', 2, width, height)
+  drawLine(context, first.frequencies_hz, targetValues(first.frequencies_hz), '#0a64c8', 3, width, height)
 }
 
 function targetValues(frequencies: number[]): number[] {
@@ -333,8 +364,7 @@ function drawLine(
   context.strokeStyle = color
   context.lineWidth = lineWidth
   frequencies.forEach((frequency, index) => {
-    const x = 46 + (Math.log10(frequency) - Math.log10(20))
-      / (Math.log10(20000) - Math.log10(20)) * (width - 58)
+    const x = xForFrequency(frequency, width)
     const y = yForDb(values[index], height)
     if (index === 0) context.moveTo(x, y)
     else context.lineTo(x, y)
@@ -343,9 +373,18 @@ function drawLine(
 }
 
 const yForDb = (db: number, height: number) => 18 + (12 - db) / 24 * (height - 36)
+const xForFrequency = (frequency: number, width: number) => (
+  46 + (Math.log10(frequency) - Math.log10(20))
+    / (Math.log10(20000) - Math.log10(20)) * (width - 58)
+)
 const clamp = (value: number) => Math.max(0, Math.min(1, value))
-const formatDb = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(1)} dB`
-const formatSignedDb = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(1)} dB`
+const formatDb = (value: number) => (
+  Number.isFinite(value) ? `${value > 0 ? '+' : ''}${value.toFixed(1)} dB` : '—'
+)
+const formatSignedDb = formatDb
+const formatSpreadDb = (value: number) => (
+  Number.isFinite(value) ? `${value.toFixed(1)} dB` : '—'
+)
 const back = () => router.push('/measure')
 
 watch(
@@ -359,50 +398,324 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.curve-page { width: 780px; max-width: 100%; padding: 18px; background: rgba(255,255,255,.96); border-radius: 18px; }
-.presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; margin-bottom: 14px; }
-.presets button, .mode-row button { padding: 14px; border: 1px solid #e5e5e7; border-radius: 12px; background: #fff; color: #1d1d1f; text-align: left; cursor: pointer; }
-.presets button.active, .mode-row button.active { border-color: #0066cc; background: #f2f8ff; }
-.preset-note { margin: -5px 0 14px; color: #8e8e93; font-size: 10px; line-height: 1.45; }
-.mode-row button.locked { opacity: .62; }
-button strong, button span { display: block; }
-button span { margin-top: 5px; color: #6e6e73; font-size: 12px; line-height: 1.4; }
-.pre-correction { margin-bottom: 14px; padding: 15px; border: 1px solid #d8d8dc; border-radius: 14px; background: #fafafc; }
-.summary-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.summary-heading h2 { margin: 5px 0 0; color: #1d1d1f; font-size: 18px; }
-.summary-reference { color: #8e8e93; font-size: 10px; white-space: nowrap; }
-.summary-grid, .decision-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; margin-top: 12px; }
-.summary-grid div, .decision-grid div { padding: 9px; border-radius: 9px; background: #fff; }
-.summary-grid strong, .summary-grid span, .decision-grid strong, .decision-grid span, .decision-grid small { display: block; }
-.summary-grid strong { color: #1d1d1f; font-size: 15px; font-variant-numeric: tabular-nums; }
-.summary-grid span, .decision-grid span, .decision-grid small { color: #6e6e73; font-size: 10px; line-height: 1.4; }
-.measurement-hypothesis { margin: 11px 0 0; color: #515154; font-size: 11px; line-height: 1.5; }
-.measurement-hypothesis strong { color: #1d1d1f; }
-.decision-grid { grid-template-columns: repeat(3, 1fr); }
-.decision-grid strong { margin: 3px 0; color: #1d1d1f; font-size: 12px; }
-.decision-grid small { margin-top: 4px; }
-.hardware-first { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; padding: 13px 15px; border: 1px solid #e9b76e; border-radius: 14px; background: #fffaf2; }
-.hardware-first h2 { margin: 5px 0 3px; color: #1d1d1f; font-size: 17px; }
-.hardware-first p { margin: 0; color: #515154; font-size: 11px; line-height: 1.45; }
-.hardware-first small { display: block; margin-top: 5px; color: #8a4b08; font-size: 10px; line-height: 1.4; }
-.hardware-first .btn { flex: none; white-space: nowrap; }
-.panel { padding: 20px; border: 1px solid #e5e5e7; border-radius: 18px; background: #fff; }
-canvas { width: 100%; height: auto; border-radius: 10px; background: #fafafc; }
-.legend { display: flex; justify-content: center; gap: 24px; margin: 10px 0 18px; color: #6e6e73; font-size: 12px; }
-.legend i { display: inline-block; width: 18px; height: 3px; margin-right: 7px; vertical-align: middle; }
-.legend .measured { background: #d70015; }
-.legend .target { background: #0066cc; }
-.controls { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; padding: 18px 0; border-top: 1px solid #ececf0; }
-.controls label > span { display: flex; justify-content: space-between; margin-bottom: 10px; color: #6e6e73; font-size: 13px; }
-.controls strong { color: #1d1d1f; }
-input { width: 100%; accent-color: #0066cc; }
-.mode-row { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
-.error { margin-top: 14px; color: #b42318; }
-.plan-note { margin: 12px 0 0; color: #6e6e73; font-size: 12px; }
+.curve-page {
+  width: 780px;
+  max-width: 100%;
+  display: grid;
+  gap: 14px;
+  color: var(--metro-text, #102a43);
+}
+.section-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.section-heading h2 {
+  margin: 0;
+  color: var(--metro-text, #102a43);
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.section-heading span {
+  color: #60788f;
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: right;
+}
+.measurement-overview {
+  display: grid;
+  gap: 10px;
+}
+.summary-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0;
+  padding: 10px 0;
+  border-top: 1px solid #d9e6f2;
+  border-bottom: 1px solid #d9e6f2;
+}
+.summary-strip > div {
+  min-width: 0;
+  padding: 0 10px;
+  border-left: 1px solid #d9e6f2;
+}
+.summary-strip > div:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+.summary-strip dt,
+.summary-strip dd {
+  margin: 0;
+}
+.summary-strip dt {
+  color: #60788f;
+  font-size: 10px;
+  line-height: 1.35;
+}
+.summary-strip dd {
+  margin-top: 3px;
+  color: var(--metro-text, #102a43);
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.finding-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  color: var(--metro-muted, #526a82);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.finding-line span {
+  flex: none;
+  color: #36566f;
+  font-weight: 650;
+}
+.finding-line.attention {
+  padding: 8px 10px;
+  border-left: 3px solid #c27a08;
+  border-radius: 0 6px 6px 0;
+  background: #fff8ec;
+  color: #6e4a00;
+}
+.finding-line.attention span {
+  color: #7a5200;
+}
+.hardware-advisory {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid #9fc5e8;
+}
+.hardware-advisory.attention {
+  padding: 10px 12px;
+  border-left: 3px solid #c27a08;
+  border-radius: 0 6px 6px 0;
+  background: #fff8ec;
+}
+.hardware-advisory p {
+  margin: 0;
+  color: var(--metro-muted, #526a82);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.hardware-advisory strong {
+  margin-right: 8px;
+  color: var(--metro-text, #102a43);
+  font-weight: 650;
+}
+.hardware-advisory small {
+  display: block;
+  margin-top: 4px;
+  color: #60788f;
+  font-size: 10px;
+  line-height: 1.4;
+}
+.hardware-advisory.attention p,
+.hardware-advisory.attention small {
+  color: #6e4a00;
+}
+.hardware-advisory.attention strong {
+  color: #5d3b00;
+}
+.hardware-advisory .btn {
+  flex: none;
+  border-radius: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.target-section {
+  display: grid;
+  gap: 9px;
+}
+.curve-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.curve-presets button,
+.curve-modes button {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 11px 12px;
+  border: 1px solid #d5e2f0;
+  border-radius: 7px;
+  background: #fff;
+  color: var(--metro-text, #102a43);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .15s ease, background-color .15s ease;
+}
+.curve-presets button:hover,
+.curve-modes button:hover {
+  border-color: #9fc5e8;
+  background: #f7fbff;
+}
+.curve-presets button.active,
+.curve-modes button.active {
+  border-color: #0a64c8;
+  background: #eef6fd;
+}
+.choice-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 4px;
+  border: 1.5px solid #9fb8cc;
+  border-radius: 50%;
+}
+button.active .choice-dot {
+  border-color: #0a64c8;
+  background: #0a64c8;
+}
+.curve-presets strong,
+.curve-presets small,
+.curve-modes strong,
+.curve-modes small {
+  display: block;
+}
+.curve-presets strong,
+.curve-modes strong {
+  color: var(--metro-text, #102a43);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.curve-presets small,
+.curve-modes small {
+  margin-top: 3px;
+  color: #60788f;
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+.curve-modes button.locked {
+  opacity: .62;
+}
+.curve-stage {
+  display: grid;
+  gap: 12px;
+  padding: 15px;
+  border: 1px solid #d5e2f0;
+  border-radius: 8px;
+  background: #f5faff;
+}
+.curve-stage canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid #d9e6f2;
+  border-radius: 6px;
+  background: #f9fcff;
+}
+.legend {
+  display: flex;
+  justify-content: flex-start;
+  gap: 20px;
+  margin: 0;
+  color: #60788f;
+  font-size: 11px;
+}
+.legend i {
+  display: inline-block;
+  width: 18px;
+  height: 2px;
+  margin-right: 6px;
+  vertical-align: middle;
+  border-radius: 2px;
+}
+.legend .measured {
+  background: #c24b5a;
+}
+.legend .target {
+  background: #0a64c8;
+}
+.curve-controls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 22px;
+  padding: 12px 0;
+  border-top: 1px solid #d9e6f2;
+  border-bottom: 1px solid #d9e6f2;
+}
+.curve-controls label > span {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  color: var(--metro-muted, #526a82);
+  font-size: 12px;
+}
+.curve-controls strong {
+  color: var(--metro-text, #102a43);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.curve-controls input {
+  width: 100%;
+  accent-color: #0a64c8;
+}
+.curve-modes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.plan-note {
+  margin: 0;
+  padding: 2px 0 2px 10px;
+  border-left: 2px solid #9fc5e8;
+  color: var(--metro-muted, #526a82);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.error {
+  margin: 0;
+  color: var(--metro-error, #b42318);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.curve-page :is(button, input):focus-visible {
+  outline: 2px solid #0a64c8;
+  outline-offset: 2px;
+}
 @media (max-width: 640px) {
-  .presets, .controls, .mode-row, .summary-grid, .decision-grid { grid-template-columns: 1fr; }
-  .summary-heading, .hardware-first { flex-direction: column; align-items: stretch; }
-  .summary-reference { white-space: normal; }
-  .hardware-first .btn { width: 100%; }
+  .curve-presets,
+  .curve-controls,
+  .curve-modes,
+  .summary-strip {
+    grid-template-columns: 1fr;
+  }
+  .section-heading,
+  .hardware-advisory {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .section-heading span {
+    text-align: left;
+  }
+  .hardware-advisory .btn {
+    width: 100%;
+  }
+  .summary-strip > div {
+    padding: 8px 0;
+    border-top: 1px solid #d9e6f2;
+    border-left: 0;
+  }
+  .summary-strip > div:first-child {
+    padding-top: 0;
+    border-top: 0;
+  }
+  .summary-strip > div:last-child {
+    padding-bottom: 0;
+  }
 }
 </style>

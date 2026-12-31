@@ -3,22 +3,37 @@
     :can-proceed="!!path || ready" :next-text="path ? '完成并断开手机' : busy ? '测量中…' : '录音并开始扫频'"
     @back="back" @next="path ? router.push('/') : start()">
     <div class="sweep">
-      <h2>{{ device }} · AC-3</h2>
+      <p class="output-context">{{ device || '—' }} · AC-3</p>
       <div class="positions" role="group" aria-label="相对主听音位的测量位置">
-        <button v-for="(item, i) in positions" :key="item.id" type="button" :aria-pressed="index === i"
-          :disabled="busy || !supported || !connected" @click="selectPoint(i)">
-          {{ completed.includes(item.id) ? '✓ ' : '' }}{{ item.label }}
+        <button
+          v-for="(item, i) in positions"
+          :key="item.id"
+          type="button"
+          :aria-pressed="index === i"
+          :aria-label="`${item.label}${completed.includes(item.id) ? '，已保存' : ''}`"
+          :class="{ completed: completed.includes(item.id) }"
+          :disabled="busy || !supported || !connected"
+          @click="selectPoint(i)"
+        >
+          <span class="position-index" aria-hidden="true">{{ i + 1 }}</span>
+          <span>{{ item.label }}</span>
+          <span v-if="completed.includes(item.id)" class="position-state">已保存</span>
         </button>
       </div>
-      <p>{{ placement }} 保持网页在前台。每点约 32 秒，单独保存，不会自动播放下一点。</p>
-      <p>静音 2 秒 → 左前 → 右前 → 中置 → 左环绕 → 右环绕。每路 5 秒，间隔 1 秒，LFE 保持静音。</p>
+      <div class="sweep-guidance">
+        <p>{{ placement }} 保持网页在前台。每点约 32 秒，单独保存，不会自动播放下一点。</p>
+        <p>静音 2 秒 → 左前 → 右前 → 中置 → 左环绕 → 右环绕。每路 5 秒，间隔 1 秒，LFE 保持静音。</p>
+      </div>
       <AudioWaveform title="手机麦克风" compact />
-      <label v-if="!path">
+      <label v-if="!path" class="safety-check">
         <input v-model="confirmed" type="checkbox" :disabled="busy || !connected || !supported">
-        已调低音量，转码器设为 5.1，前置音箱已选转码器输入。切换格式可能出现爆音，异常时立即静音。
+        <span class="safety-copy">
+          <strong>已调低音量，转码器设为 5.1，前置音箱已选转码器输入。</strong>
+          <span>切换格式可能出现爆音，异常时立即静音。</span>
+        </span>
       </label>
       <strong role="status">{{ phase }}</strong>
-      <button v-if="path && nextPoint && connected" class="btn btn-secondary" @click="selectPoint(index + 1)">
+      <button v-if="path && nextPoint && connected" type="button" class="btn btn-secondary" @click="selectPoint(index + 1)">
         保持配对，准备{{ nextPoint.label }}
       </button>
       <code v-if="path">{{ path }}</code>
@@ -255,13 +270,162 @@ useLocalControl({
 </script>
 
 <style scoped>
-.sweep { max-width: 650px; margin: 0 auto; display: grid; gap: 14px; line-height: 1.55; font-size: 14px; }
-.positions { display: flex; flex-wrap: wrap; gap: 6px; }
-.positions button { padding: 6px 10px; border: 1px solid #cdd6df; border-radius: 8px; color: #264060; background: white; }
-.positions [aria-pressed=true] { background: #185ba8; color: white; }
-.sweep h2, .sweep p { margin: 0; }
-.sweep label { padding: 12px; background: #fff5df; border-radius: 10px; }
-.sweep strong { color: #294f77; }
-.sweep code { overflow-wrap: anywhere; user-select: text; }
-.error { color: #9b3225; }
+.sweep {
+  width: 100%;
+  max-width: 620px;
+  margin: 0 auto;
+  display: grid;
+  gap: 12px;
+  color: var(--metro-text, #102a43);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.sweep p { margin: 0; }
+.output-context {
+  color: var(--metro-muted, #526a82);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.positions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.sweep .positions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid #c9d6e4;
+  border-radius: 6px;
+  background: var(--metro-surface, #fff);
+  box-shadow: none;
+  color: #294761;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.sweep .positions button:hover:not(:disabled):not([aria-pressed="true"]) {
+  border-color: #9fb4ca;
+  background: #f1f6fb;
+}
+.sweep .positions button.completed:not([aria-pressed="true"]) {
+  border-color: #a9c6e2;
+  background: #eef5fc;
+  color: #17548e;
+}
+.sweep .positions button[aria-pressed="true"] {
+  border-color: var(--metro-accent, #0a64c8);
+  background: var(--metro-accent, #0a64c8);
+  color: #fff;
+}
+.sweep .positions button:disabled {
+  cursor: not-allowed;
+  opacity: .5;
+}
+.position-index {
+  opacity: .62;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.position-state {
+  margin-left: 2px;
+  opacity: .82;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.sweep-guidance {
+  display: grid;
+  gap: 4px;
+}
+.sweep-guidance p {
+  color: var(--metro-muted, #526a82);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.sweep-guidance p:last-child { color: #3e5b76; }
+.sweep .safety-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 11px;
+  border-left: 3px solid #b97900;
+  border-radius: 0 6px 6px 0;
+  background: #fff7e8;
+  color: #5c3e00;
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.sweep .safety-check:has(input:disabled) {
+  cursor: not-allowed;
+  opacity: .68;
+}
+.sweep .safety-check input {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  margin: 2px 0 0;
+  accent-color: var(--metro-accent, #0a64c8);
+}
+.sweep .safety-check input:focus-visible {
+  outline: 2px solid var(--metro-accent, #0a64c8);
+  outline-offset: 2px;
+}
+.safety-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.safety-copy strong {
+  color: #5c3e00;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 1.45;
+}
+.safety-copy span {
+  color: #6b4b08;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.sweep strong[role="status"] {
+  color: var(--metro-text, #102a43);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+.sweep .btn {
+  justify-self: start;
+  min-height: 34px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  box-shadow: none;
+  font-size: 12.5px;
+}
+.sweep .btn:focus-visible { outline: 2px solid var(--metro-accent, #0a64c8); outline-offset: 2px; }
+.sweep code {
+  color: #405d78;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.sweep .error {
+  margin: 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--metro-error, #b42318);
+  border-radius: 0 6px 6px 0;
+  background: #fff3f1;
+  color: #81271e;
+  font-size: 12px;
+  line-height: 1.5;
+}
+:global(.wizard-container:has(.sweep) .next-btn),
+:global(.wizard-container:has(.sweep) .page-back-button) {
+  border-radius: 6px;
+}
 </style>

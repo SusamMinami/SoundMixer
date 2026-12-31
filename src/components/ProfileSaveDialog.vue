@@ -182,9 +182,9 @@ const visibleHint = computed(() => {
   if (nameConflict.value) {
     return `已存在同名方案“${nameConflict.value.name}”，请更换名称，原方案不会被覆盖。`
   }
-  if (isUpdating.value) return '名称未更改，将更新当前方案，不会新建副本。'
-  if (snapshotProfileId) return '名称已更改，将另存新方案，原方案保留。'
-  return '将创建新方案并保存当前调整。'
+  if (isUpdating.value) return '将更新当前方案，不新建副本。'
+  if (snapshotProfileId) return '将另存新方案，原方案保留。'
+  return '将新建方案并保存当前调整。'
 })
 const hintIsError = computed(() => (
   !!errorMessage.value || !!validationError.value || !!nameConflict.value
@@ -466,7 +466,7 @@ onUnmounted(() => {
 .profile-save-dialog {
   position: fixed;
   inset: 0;
-  width: min(464px, calc(100vw - 32px));
+  width: min(420px, calc(100vw - 32px));
   max-width: none;
   max-height: calc(100vh - 32px);
   max-height: calc(100dvh - 32px);
@@ -474,12 +474,8 @@ onUnmounted(() => {
   padding: 0;
   overflow: hidden;
   border: 1px solid #aebccf;
-  border-radius: 10px;
-  background: #f8f9fd;
-  box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, .78),
-    0 20px 48px rgba(18, 38, 64, .24),
-    0 3px 10px rgba(18, 38, 64, .08);
+  border-radius: 8px;
+  background: #f8fbff;
   color: #172e48;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text",
     "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
@@ -489,22 +485,6 @@ onUnmounted(() => {
 
 .profile-save-dialog::backdrop {
   background: rgba(18, 37, 58, .32);
-  backdrop-filter: blur(1.5px);
-}
-
-.profile-save-dialog[open] {
-  animation: dialog-enter 140ms cubic-bezier(.2, .72, .2, 1);
-}
-
-@keyframes dialog-enter {
-  from {
-    opacity: 0;
-    transform: translateY(6px) scale(.99);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
 }
 
 .dialog-surface {
@@ -513,7 +493,7 @@ onUnmounted(() => {
   max-height: calc(100vh - 34px);
   max-height: calc(100dvh - 34px);
   margin: 0;
-  padding: 16px 24px 18px;
+  padding: 18px 22px 20px;
   overflow-y: auto;
   border: 0;
   font: inherit;
@@ -522,9 +502,9 @@ onUnmounted(() => {
 h2 {
   margin: 0;
   color: #15283f;
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 700;
-  line-height: 28px;
+  line-height: 26px;
   letter-spacing: 0;
 }
 
@@ -535,8 +515,8 @@ h2 {
   gap: 6px;
   margin: 6px 0 0;
   color: #66758a;
-  font-size: 14px;
-  line-height: 20px;
+  font-size: 13px;
+  line-height: 18px;
 }
 
 .context-prefix {
@@ -553,30 +533,29 @@ h2 {
 
 .field-label {
   display: block;
-  margin-top: 16px;
+  margin-top: 14px;
   color: #1f334b;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
-  line-height: 20px;
+  line-height: 18px;
 }
 
 .name-input {
   display: block;
   width: 100%;
-  height: 33px;
+  height: 36px;
   margin-top: 4px;
-  padding: 0 12px;
+  padding: 0 10px;
   border: 1px solid #c5d0e0;
-  border-radius: 7px;
+  border-radius: 6px;
   outline: none;
   background: #fff;
-  box-shadow: inset 0 1px 1px rgba(24, 48, 78, .03);
   color: #18293e;
   font-family: inherit;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 450;
-  line-height: 31px;
-  transition: border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease;
+  line-height: 34px;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 
 .name-input::placeholder {
@@ -590,8 +569,8 @@ h2 {
 .name-input:focus,
 .name-input:focus-visible {
   border-color: #075cff;
-  outline: none;
-  box-shadow: 0 0 0 2px rgba(7, 92, 255, .18);
+  outline: 2px solid #075cff;
+  outline-offset: 1px;
 }
 
 .name-input[aria-invalid="true"] {
@@ -601,7 +580,7 @@ h2 {
 .name-input[aria-invalid="true"]:focus,
 .name-input[aria-invalid="true"]:focus-visible {
   border-color: #c64035;
-  box-shadow: 0 0 0 2px rgba(198, 64, 53, .16);
+  outline-color: #c64035;
 }
 
 .name-input:disabled {
@@ -611,11 +590,11 @@ h2 {
 }
 
 .dialog-hint {
-  min-height: 20px;
-  margin: 5px 0 0;
+  min-height: 18px;
+  margin: 4px 0 0;
   color: #66758a;
-  font-size: 14px;
-  line-height: 20px;
+  font-size: 13px;
+  line-height: 18px;
   overflow-wrap: anywhere;
 }
 
@@ -631,8 +610,8 @@ h2 {
   gap: 10px;
   margin-top: 12px;
   color: #22374f;
-  font-size: 14px;
-  line-height: 20px;
+  font-size: 13px;
+  line-height: 18px;
   cursor: pointer;
   user-select: none;
 }
@@ -655,9 +634,8 @@ h2 {
   border: 1px solid #9caabd;
   border-radius: 4.5px;
   background: #fff;
-  box-shadow: inset 0 1px 1px rgba(25, 48, 80, .05);
   cursor: inherit;
-  transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 
 .apply-option input::before {
@@ -673,7 +651,6 @@ h2 {
 .apply-option input:checked {
   border-color: #075cff;
   background: #075cff;
-  box-shadow: 0 1px 2px rgba(7, 92, 255, .22);
 }
 
 .apply-option input:checked::before {
@@ -681,14 +658,13 @@ h2 {
 }
 
 .apply-option input:focus-visible {
-  outline: 2px solid rgba(7, 92, 255, .38);
+  outline: 2px solid #075cff;
   outline-offset: 2px;
 }
 
 .apply-option input:disabled {
   border-color: #b9c4d3;
   background: #eef2f7;
-  box-shadow: none;
 }
 
 .apply-option input:checked:disabled {
@@ -706,18 +682,16 @@ h2 {
 
 .btn-cancel,
 .btn-primary {
-  height: 33px;
-  border-radius: 7px;
+  height: 36px;
+  border-radius: 6px;
   font-family: inherit;
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
   transition:
-    filter 140ms ease,
     border-color 140ms ease,
     background-color 140ms ease,
-    box-shadow 140ms ease,
     opacity 140ms ease;
 }
 
@@ -737,27 +711,26 @@ h2 {
 .btn-primary {
   min-width: 122px;
   padding: 0 12px;
-  border: 1px solid rgba(0, 68, 218, .2);
-  background: linear-gradient(180deg, #0d67ff 0%, #075cff 55%, #034ff2 100%);
-  box-shadow:
-    0 2px 5px rgba(7, 87, 255, .22),
-    inset 0 1px 0 rgba(255, 255, 255, .2);
+  border: 1px solid #0052e8;
+  background: #0057fb;
   color: #fff;
 }
 
 .btn-primary:hover:not(:disabled) {
-  filter: brightness(1.04);
-  box-shadow:
-    0 3px 7px rgba(7, 87, 255, .27),
-    inset 0 1px 0 rgba(255, 255, 255, .24);
+  border-color: #0048c8;
+  background: #004bd8;
 }
 
 .btn-cancel:disabled,
 .btn-primary:disabled {
   cursor: not-allowed;
   opacity: .48;
-  filter: saturate(.55);
-  box-shadow: none;
+}
+
+.btn-cancel:focus-visible,
+.btn-primary:focus-visible {
+  outline: 2px solid #075cff;
+  outline-offset: 2px;
 }
 
 @media (max-width: 520px) {
@@ -779,10 +752,6 @@ h2 {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .profile-save-dialog[open] {
-    animation: none;
-  }
-
   .name-input,
   .apply-option input,
   .btn-cancel,

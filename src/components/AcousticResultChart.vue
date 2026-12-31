@@ -28,11 +28,6 @@
           真实复测
         </button>
       </div>
-      <div v-else class="compact-view-title">
-        <strong>时间衰减</strong>
-        <span>脉冲响应</span>
-      </div>
-
       <div
         v-if="activeView === 'response'"
         class="compact-legend"
@@ -106,11 +101,6 @@
 
   <section v-else class="analysis-panel">
     <header>
-      <div>
-        <span class="eyebrow">声学分析</span>
-        <h2>频率与时间域结果</h2>
-        <p>{{ chartSubtitle }}</p>
-      </div>
       <div class="chart-controls">
         <div class="tabs" role="tablist" aria-label="结果图类型">
           <button
@@ -216,23 +206,23 @@
     <div class="analysis-metrics">
       <div>
         <span>{{ verificationMetricsActive ? '主位校正前误差' : '校正前 RMS 误差' }}</span>
-        <strong>{{ metricBeforeError.toFixed(1) }} dB</strong>
+        <strong>{{ formatDbValue(metricBeforeError) }}</strong>
       </div>
       <div class="highlight">
         <span>{{ verificationMetricsActive ? '主位实测后误差' : '预测后 RMS 误差' }}</span>
-        <strong>{{ metricAfterError.toFixed(1) }} dB</strong>
+        <strong>{{ formatDbValue(metricAfterError) }}</strong>
       </div>
       <div>
         <span>{{ verificationMetricsActive ? '真实改善' : '预测改善' }}</span>
-        <strong>{{ formatSigned(metricImprovement) }} dB</strong>
+        <strong>{{ formatSigned(metricImprovement) }}</strong>
       </div>
       <div>
         <span>{{ verificationMetricsActive ? '复测声道' : '脉冲分析' }}</span>
         <strong>
           {{
             verificationMetricsActive
-              ? `${verificationRows.length} 个`
-              : waterfallSlices.length ? `${waterfallSlices.length} 层` : '无数据'
+              ? verificationRows.length ? `${verificationRows.length} 个` : '—'
+              : waterfallSlices.length ? `${waterfallSlices.length} 层` : '—'
           }}
         </strong>
       </div>
@@ -445,27 +435,14 @@ const afterSeriesLabel = computed(() => {
   }
   return responseMode.value === 'verification' ? '实际校正后' : '预测校正后'
 })
-const chartSubtitle = computed(() => (
-  verificationMetricsActive.value
-    ? '真实复测使用同一主听音位和目标曲线，不以预测结果代替实测。'
-    : '以实际测量和滤波器响应生成；校正后曲线在复测前仅为预测值。'
-))
 const methodNote = computed(() => {
   if (activeView.value === 'waterfall') {
-    if (props.compact) {
-      return '瀑布图由主听音位保存的 0.5 秒脉冲响应计算，用于观察不同频段随时间衰减的趋势。'
-    }
-    return '瀑布图由主听音位保存的 0.5 秒脉冲响应计算，不是装饰动画；它用于观察不同频段随时间衰减的趋势。'
-  }
-  if (props.compact) {
-    return responseMode.value === 'verification'
-      ? '真实复测使用同一主听音位和目标曲线；实际校正后曲线来自实测，与设计预测分开显示。'
-      : '校正后曲线为预测结果，实际效果以复测为准。'
+    return '由主听音位 0.5 秒脉冲响应计算，用于观察各频段随时间的衰减。'
   }
   if (responseMode.value === 'verification') {
-    return '真实复测的校正前与校正后曲线分别按各自 200–1,000 Hz 参考电平归一化，用于比较音色形状；左右绝对电平差请查看复测面板。'
+    return '实际校正后曲线来自真实复测；左右绝对电平差请查看复测面板。'
   }
-  return '设计预测来自三维多点平均与滤波器响应；它用于预览校正方向，最终结论以同位置真实复测为准。'
+  return '校正后曲线为设计预测，实际效果以同位置复测为准。'
 })
 const hoverData = computed(() => {
   const index = hoverIndex.value
@@ -505,7 +482,7 @@ const compactTooltipStyle = computed(() => {
   }
 })
 const chartDescription = computed(() => activeView.value === 'response'
-  ? `频率响应图。${beforeSeriesLabel.value} RMS 误差 ${displayBeforeError.value.toFixed(1)} dB，${afterSeriesLabel.value} ${displayAfterError.value.toFixed(1)} dB。`
+  ? `频率响应图。${beforeSeriesLabel.value} RMS 误差 ${formatDbValue(displayBeforeError.value)}，${afterSeriesLabel.value} ${formatDbValue(displayAfterError.value)}。`
   : `时间衰减瀑布图，共 ${waterfallSlices.value.length} 个时间切片，显示 30 Hz 到 12 kHz。`
 )
 
@@ -537,13 +514,13 @@ function drawResponse() {
   context.textBaseline = 'middle'
   for (let db = -12; db <= 12; db += 3) {
     const y = responseY(db, plot)
-    context.strokeStyle = db === 0 ? '#315a70' : '#17364a'
+    context.strokeStyle = db === 0 ? '#9eb6ce' : '#d7e2ee'
     context.lineWidth = db === 0 ? 1.2 : 1
     context.beginPath()
     context.moveTo(plot.left, y)
     context.lineTo(plot.right, y)
     context.stroke()
-    context.fillStyle = '#7fa4b5'
+    context.fillStyle = '#60768d'
     context.textAlign = 'right'
     context.fillText(`${db > 0 ? '+' : ''}${db} dB`, plot.left - 9, y)
   }
@@ -551,42 +528,33 @@ function drawResponse() {
   const ticks = [20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000]
   for (const frequency of ticks) {
     const x = responseX(frequency, plot)
-    context.strokeStyle = '#17364a'
+    context.strokeStyle = '#d7e2ee'
     context.lineWidth = 1
     context.beginPath()
     context.moveTo(x, plot.top)
     context.lineTo(x, plot.bottom)
     context.stroke()
-    context.fillStyle = '#7fa4b5'
+    context.fillStyle = '#60768d'
     context.textAlign = frequency === 20 ? 'left' : frequency === 20000 ? 'right' : 'center'
     context.fillText(formatFrequency(frequency), x, plot.bottom + 22)
   }
 
-  const afterColor = responseMode.value === 'verification' ? '#55e08a' : '#2dd4ff'
-  const afterGlow = responseMode.value === 'verification'
-    ? 'rgba(85, 224, 138, .66)'
-    : 'rgba(45, 212, 255, .72)'
-  const afterGradient = context.createLinearGradient(0, plot.top, 0, plot.bottom)
-  afterGradient.addColorStop(
-    0,
-    responseMode.value === 'verification'
-      ? 'rgba(85, 224, 138, .20)'
-      : 'rgba(45, 212, 255, .24)',
-  )
-  afterGradient.addColorStop(1, 'rgba(45, 212, 255, 0)')
+  const verified = responseMode.value === 'verification'
+  const afterColor = verified ? '#0c9b6e' : '#0063ff'
+  const afterFill = verified ? 'rgba(12, 155, 110, .12)' : 'rgba(0, 99, 255, .10)'
   fillUnderLine(
     context,
     displayFrequencies.value,
     displayAfterValues.value,
     plot,
-    afterGradient,
+    afterFill,
   )
   drawResponseLine(
     context,
     displayFrequencies.value,
     displayBeforeValues.value,
     plot,
-    '#ff9f43',
+    '#e17c05',
     1.8,
   )
   drawResponseLine(
@@ -594,13 +562,10 @@ function drawResponse() {
     displayFrequencies.value,
     displayTargetValues.value,
     plot,
-    '#e7edf1',
+    '#159c94',
     1.5,
     [7, 6],
   )
-  context.save()
-  context.shadowColor = afterGlow
-  context.shadowBlur = 13
   drawResponseLine(
     context,
     displayFrequencies.value,
@@ -609,12 +574,11 @@ function drawResponse() {
     afterColor,
     3,
   )
-  context.restore()
 
   if (hoverIndex.value !== null) {
     const index = hoverIndex.value
     const x = responseX(displayFrequencies.value[index], plot)
-    context.strokeStyle = 'rgba(255, 255, 255, .52)'
+    context.strokeStyle = 'rgba(63, 91, 124, .42)'
     context.setLineDash([3, 4])
     context.beginPath()
     context.moveTo(x, plot.top)
@@ -622,8 +586,8 @@ function drawResponse() {
     context.stroke()
     context.setLineDash([])
     for (const [value, color] of [
-      [displayBeforeValues.value[index], '#ff9f43'],
-      [displayTargetValues.value[index], '#e7edf1'],
+      [displayBeforeValues.value[index], '#e17c05'],
+      [displayTargetValues.value[index], '#159c94'],
       [displayAfterValues.value[index], afterColor],
     ] as Array<[number, string]>) {
       context.fillStyle = color
@@ -656,7 +620,7 @@ function drawWaterfall() {
   for (const frequency of ticks) {
     const ratio = waterfallFrequencyRatio(frequency)
     const x = left + ratio * (right - left)
-    context.strokeStyle = '#17364a'
+    context.strokeStyle = '#d7e2ee'
     context.beginPath()
     context.moveTo(x, baseline + 2)
     context.lineTo(
@@ -664,7 +628,7 @@ function drawWaterfall() {
       baseline - Math.max(0, waterfallSlices.value.length - 1) * depthY - amplitudeHeight,
     )
     context.stroke()
-    context.fillStyle = '#7fa4b5'
+    context.fillStyle = '#60768d'
     context.fillText(formatFrequency(frequency), x, baseline + 24)
   }
 
@@ -686,10 +650,7 @@ function drawWaterfall() {
     context.lineTo(right + offsetX, sliceBaseline)
     context.lineTo(left + offsetX, sliceBaseline)
     context.closePath()
-    const fill = context.createLinearGradient(0, sliceBaseline - amplitudeHeight, 0, sliceBaseline)
-    fill.addColorStop(0, `hsla(${hue}, 90%, 64%, ${alpha})`)
-    fill.addColorStop(1, `hsla(${hue}, 88%, 44%, .03)`)
-    context.fillStyle = fill
+    context.fillStyle = `hsla(${hue}, 82%, 50%, ${alpha})`
     context.fill()
 
     context.beginPath()
@@ -700,12 +661,12 @@ function drawWaterfall() {
       if (index === 0) context.moveTo(x, y)
       else context.lineTo(x, y)
     })
-    context.strokeStyle = `hsla(${hue}, 92%, 70%, ${0.48 + alpha})`
+    context.strokeStyle = `hsla(${hue}, 78%, 38%, ${0.5 + alpha})`
     context.lineWidth = sliceIndex === 0 ? 2.2 : 1.1
     context.stroke()
 
     if (sliceIndex % 4 === 0 || sliceIndex === waterfallSlices.value.length - 1) {
-      context.fillStyle = '#8fb1bf'
+      context.fillStyle = '#60768d'
       context.textAlign = 'left'
       context.fillText(
         `${slice.timeMs.toFixed(0)} ms`,
@@ -715,7 +676,7 @@ function drawWaterfall() {
     }
   }
 
-  context.fillStyle = '#7fa4b5'
+  context.fillStyle = '#60768d'
   context.textAlign = 'right'
   context.fillText('0 dB', left - 10, baseline - amplitudeHeight)
   context.fillText('-52 dB', left - 10, baseline)
@@ -796,48 +757,21 @@ function edgeFadeAlpha(ratio: number, minimum = 0.34, span = 0.22) {
 function drawCompactPlotSurface(context: CanvasRenderingContext2D, plot: PlotRect) {
   const width = plot.right - plot.left
   const height = plot.bottom - plot.top
-  const radius = height < 150 ? 9 : 13
+  const radius = height < 150 ? 6 : 8
   context.save()
   traceRoundedRect(context, plot.left, plot.top, width, height, radius)
-  context.clip()
-  const background = context.createLinearGradient(0, plot.top, 0, plot.bottom)
-  background.addColorStop(0, '#d0ddf3')
-  background.addColorStop(0.012, '#e4ecfa')
-  background.addColorStop(0.055, '#f8fbff')
-  background.addColorStop(0.42, '#fcfdff')
-  background.addColorStop(0.72, '#f6faff')
-  background.addColorStop(0.94, '#f0f6fd')
-  background.addColorStop(1, '#c9d8ee')
-  context.fillStyle = background
-  context.fillRect(plot.left, plot.top, width, height)
-
-  const sheen = context.createRadialGradient(
-    plot.left + width * 0.5,
-    plot.top + 10,
-    0,
-    plot.left + width * 0.5,
-    plot.top + 14,
-    width * 0.62,
-  )
-  sheen.addColorStop(0, 'rgba(255, 255, 255, .86)')
-  sheen.addColorStop(0.52, 'rgba(255, 255, 255, .28)')
-  sheen.addColorStop(1, 'rgba(255, 255, 255, 0)')
-  context.fillStyle = sheen
-  context.fillRect(plot.left, plot.top, width, height)
+  context.fillStyle = '#f7faff'
+  context.fill()
   context.restore()
 }
 
 function strokeCompactPlotBorder(context: CanvasRenderingContext2D, plot: PlotRect) {
   const width = plot.right - plot.left
   const height = plot.bottom - plot.top
-  const radius = height < 150 ? 9 : 13
-  const border = context.createLinearGradient(0, plot.top, 0, plot.bottom)
-  border.addColorStop(0, 'rgba(131, 157, 197, .68)')
-  border.addColorStop(0.5, 'rgba(158, 180, 212, .38)')
-  border.addColorStop(1, 'rgba(124, 151, 192, .58)')
+  const radius = height < 150 ? 6 : 8
   context.save()
   traceRoundedRect(context, plot.left + 0.5, plot.top + 0.5, width - 1, height - 1, radius)
-  context.strokeStyle = border
+  context.strokeStyle = '#c8d7e9'
   context.lineWidth = 1
   context.stroke()
   context.restore()
@@ -851,14 +785,7 @@ function drawCompactFadedRule(
   alpha: number,
   width: number,
 ) {
-  const gradient = context.createLinearGradient(plot.left, 0, plot.right, 0)
-  gradient.addColorStop(0, `rgba(${rgb}, 0)`)
-  gradient.addColorStop(0.055, `rgba(${rgb}, ${alpha * 0.65})`)
-  gradient.addColorStop(0.14, `rgba(${rgb}, ${alpha})`)
-  gradient.addColorStop(0.86, `rgba(${rgb}, ${alpha})`)
-  gradient.addColorStop(0.945, `rgba(${rgb}, ${alpha * 0.65})`)
-  gradient.addColorStop(1, `rgba(${rgb}, 0)`)
-  context.strokeStyle = gradient
+  context.strokeStyle = `rgba(${rgb}, ${alpha})`
   context.lineWidth = width
   context.beginPath()
   context.moveTo(plot.left, y)
@@ -876,12 +803,7 @@ function drawCompactResponseGrid(context: CanvasRenderingContext2D, plot: PlotRe
     const ratio = frequencyRatio(frequency)
     const x = responseX(frequency, plot)
     const alpha = edgeFadeAlpha(ratio, 0.08, 0.24) * 0.19
-    const gradient = context.createLinearGradient(0, plot.top, 0, plot.bottom)
-    gradient.addColorStop(0, `rgba(91, 126, 172, ${alpha * 0.62})`)
-    gradient.addColorStop(0.12, `rgba(91, 126, 172, ${alpha})`)
-    gradient.addColorStop(0.88, `rgba(91, 126, 172, ${alpha})`)
-    gradient.addColorStop(1, `rgba(91, 126, 172, ${alpha * 0.62})`)
-    context.strokeStyle = gradient
+    context.strokeStyle = `rgba(91, 126, 172, ${alpha})`
     context.lineWidth = 1
     context.beginPath()
     context.moveTo(x, plot.top)
@@ -990,7 +912,6 @@ function drawCompactResponse() {
 
   const verified = responseMode.value === 'verification'
   const afterColor = verified ? '#0c9b6e' : '#0063ff'
-  const afterGlow = verified ? 'rgba(12, 155, 110, .26)' : 'rgba(0, 99, 255, .30)'
   const targetColor = '#00b7aa'
   const measuredColor = '#ff9912'
 
@@ -1001,30 +922,18 @@ function drawCompactResponse() {
     plot.top + 1,
     plot.right - plot.left - 2,
     plot.bottom - plot.top - 2,
-    height < 180 ? 8 : 12,
+    6,
   )
   context.clip()
   drawCompactResponseGrid(context, plot)
 
-  const afterGradient = context.createLinearGradient(0, plot.top, 0, plot.bottom)
-  afterGradient.addColorStop(
-    0,
-    verified ? 'rgba(12, 155, 110, .13)' : 'rgba(0, 99, 255, .12)',
-  )
-  afterGradient.addColorStop(
-    0.55,
-    verified ? 'rgba(12, 155, 110, .035)' : 'rgba(0, 99, 255, .032)',
-  )
-  afterGradient.addColorStop(
-    1,
-    verified ? 'rgba(12, 155, 110, 0)' : 'rgba(0, 99, 255, 0)',
-  )
+  const afterFill = verified ? 'rgba(12, 155, 110, .10)' : 'rgba(0, 99, 255, .09)'
   fillUnderLine(
     context,
     displayFrequencies.value,
     displayAfterValues.value,
     plot,
-    afterGradient,
+    afterFill,
   )
 
   drawResponseLine(
@@ -1044,9 +953,6 @@ function drawCompactResponse() {
     measuredColor,
     1.65,
   )
-  context.save()
-  context.shadowColor = afterGlow
-  context.shadowBlur = 5
   drawResponseLine(
     context,
     displayFrequencies.value,
@@ -1055,7 +961,6 @@ function drawCompactResponse() {
     afterColor,
     2.25,
   )
-  context.restore()
 
   if (hoverIndex.value !== null && displayFrequencies.value[hoverIndex.value] !== undefined) {
     const index = hoverIndex.value
@@ -1106,7 +1011,7 @@ function drawCompactWaterfall() {
     plot.top + 1,
     plot.right - plot.left - 2,
     plot.bottom - plot.top - 2,
-    height < 180 ? 8 : 12,
+    6,
   )
   context.clip()
   for (const db of [0, -26, -52]) {
@@ -1161,15 +1066,7 @@ function drawCompactWaterfall() {
       )
       context.lineTo(baseLeft + offsetX, sliceBaseline)
       context.closePath()
-      const fill = context.createLinearGradient(
-        0,
-        sliceBaseline - amplitudeHeight,
-        0,
-        sliceBaseline,
-      )
-      fill.addColorStop(0, `rgba(${red}, ${green}, ${blue}, ${fillAlpha})`)
-      fill.addColorStop(1, `rgba(${red}, ${green}, ${blue}, .02)`)
-      context.fillStyle = fill
+      context.fillStyle = `rgba(${red}, ${green}, ${blue}, ${fillAlpha})`
       context.fill()
     }
 
@@ -1257,24 +1154,7 @@ function drawBackground(
   width: number,
   height: number,
 ) {
-  const background = context.createLinearGradient(0, 0, width, height)
-  background.addColorStop(0, '#0b1f2e')
-  background.addColorStop(0.58, '#071521')
-  background.addColorStop(1, '#050d16')
-  context.fillStyle = background
-  context.fillRect(0, 0, width, height)
-
-  const glow = context.createRadialGradient(
-    width * 0.72,
-    height * 0.12,
-    0,
-    width * 0.72,
-    height * 0.12,
-    width * 0.62,
-  )
-  glow.addColorStop(0, 'rgba(24, 132, 167, .16)')
-  glow.addColorStop(1, 'rgba(5, 13, 22, 0)')
-  context.fillStyle = glow
+  context.fillStyle = '#f6faff'
   context.fillRect(0, 0, width, height)
 }
 
@@ -1312,7 +1192,7 @@ function fillUnderLine(
   frequencies: number[],
   values: number[],
   plot: { left: number; right: number; top: number; bottom: number },
-  fill: CanvasGradient,
+  fill: string,
 ) {
   context.beginPath()
   let started = false
@@ -1468,7 +1348,7 @@ function referenceLevel(
   ))
   return referenceValues.length
     ? referenceValues.reduce((sum, value) => sum + value, 0) / referenceValues.length
-    : 0
+    : Number.NaN
 }
 
 function rmsError(
@@ -1482,7 +1362,7 @@ function rmsError(
     .filter(({ value, frequency }) => (
       Number.isFinite(value) && frequency >= 40 && frequency <= maximumHz
     ))
-  if (!errors.length) return 0
+  if (!errors.length) return Number.NaN
   return Math.sqrt(
     errors.reduce((sum, error) => sum + error.value ** 2, 0) / errors.length,
   )
@@ -1504,7 +1384,7 @@ function averageDbCurves(curves: number[][]): number[] {
 function average(values: number[]): number {
   return values.length
     ? values.reduce((sum, value) => sum + value, 0) / values.length
-    : 0
+    : Number.NaN
 }
 
 function responseX(
@@ -1541,14 +1421,21 @@ const formatFrequency = (frequency: number) => (
     ? `${Number((frequency / 1000).toPrecision(2))}k`
     : `${Math.round(frequency)}`
 )
-const formatDb = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(1)} dB`
-const formatSigned = (value: number) => `${value > 0 ? '+' : ''}${value.toFixed(1)}`
-const formatCompactMetric = (value: number) => `${value.toFixed(2)} dB`
+const formatDbValue = (value: number, digits = 1) => (
+  Number.isFinite(value) ? `${value.toFixed(digits)} dB` : '—'
+)
+const formatDb = (value: number) => (
+  Number.isFinite(value) ? `${value > 0 ? '+' : ''}${value.toFixed(1)} dB` : '—'
+)
+const formatSigned = (value: number) => (
+  Number.isFinite(value) ? `${value > 0 ? '+' : ''}${value.toFixed(1)} dB` : '—'
+)
+const formatCompactMetric = (value: number) => formatDbValue(value, 2)
 const formatCompactSigned = (value: number) => (
-  `${value > 0 ? '+' : ''}${value.toFixed(2)} dB`
+  Number.isFinite(value) ? `${value > 0 ? '+' : ''}${value.toFixed(2)} dB` : '—'
 )
 function roundMetric(value: number) {
-  if (!Number.isFinite(value)) return 0
+  if (!Number.isFinite(value)) return Number.NaN
   const rounded = Number(value.toFixed(2))
   return rounded === 0 ? 0 : rounded
 }
@@ -1673,50 +1560,47 @@ onBeforeUnmount(() => {
 <style scoped>
 .analysis-panel {
   overflow: hidden;
-  border: 1px solid #17364a;
-  border-radius: 18px;
-  background: #07111d;
-  color: #e9f7fb;
+  border: 1px solid #cbd9e9;
+  border-radius: 8px;
+  background: #f6faff;
+  color: #17324e;
 }
 header {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
+  align-items: center;
+  justify-content: flex-end;
   gap: 20px;
-  padding: 18px 20px 12px;
+  padding: 14px 18px 10px;
 }
-.eyebrow { color: #47d7ff; font-size: 9px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; }
-h2 { margin: 5px 0 3px; color: #f5fbfd; font-size: 18px; }
-header p { margin: 0; color: #9eb8c5; font-size: 10px; line-height: 1.5; }
 .chart-controls { display: grid; justify-items: end; gap: 8px; }
-.tabs { display: flex; padding: 3px; border: 1px solid #21465b; border-radius: 10px; background: #0a1926; }
-.tabs button { padding: 7px 10px; border: 0; border-radius: 7px; background: transparent; color: #8fb0bf; font-size: 10px; cursor: pointer; transition: background-color .2s ease, color .2s ease; }
-.tabs button.active { background: #14445b; color: #effcff; }
-.comparison-tabs button.active { background: #155b3d; color: #effff5; }
-.tabs button:focus-visible { outline: 2px solid #47d7ff; outline-offset: 2px; }
-.tabs button:disabled { color: #547181; cursor: not-allowed; opacity: .55; }
-.chart-controls label { display: flex; align-items: center; gap: 7px; color: #8fb0bf; font-size: 9px; }
-.chart-controls select { padding: 5px 7px; border: 1px solid #21465b; border-radius: 7px; background: #0a1926; color: #effcff; font-size: 9px; }
-.chart-stage { position: relative; margin: 0 12px; overflow: hidden; border: 1px solid #153448; border-radius: 13px; box-shadow: inset 0 0 40px rgba(0, 0, 0, .24); }
-canvas { display: block; width: 100%; height: auto; background: #071521; cursor: crosshair; }
-.tooltip { position: absolute; top: 18px; z-index: 2; display: grid; gap: 2px; min-width: 122px; padding: 9px 10px; transform: translateX(-50%); border: 1px solid rgba(71, 215, 255, .38); border-radius: 9px; background: rgba(5, 16, 25, .9); box-shadow: 0 10px 28px rgba(0, 0, 0, .28); color: #b9d3df; font-size: 9px; pointer-events: none; backdrop-filter: blur(9px); }
-.tooltip strong { margin-bottom: 2px; color: #fff; font-size: 11px; }
-.legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 18px; min-height: 34px; padding: 10px 16px; color: #91adba; font-size: 9px; }
+.tabs { display: flex; padding: 3px; border: 1px solid #cbd9e9; border-radius: 8px; background: #edf4fb; }
+.tabs button { padding: 7px 10px; border: 0; border-radius: 6px; background: transparent; color: #52677f; font-size: 11px; cursor: pointer; transition: background-color .2s ease, color .2s ease; }
+.tabs button.active { background: #0063ff; color: #fff; }
+.comparison-tabs button.active { background: #0c9b6e; color: #fff; }
+.tabs button:focus-visible { outline: 2px solid #0063ff; outline-offset: 2px; }
+.tabs button:disabled { color: #8192a6; cursor: not-allowed; opacity: .55; }
+.chart-controls label { display: flex; align-items: center; gap: 7px; color: #60758b; font-size: 11px; }
+.chart-controls select { padding: 5px 7px; border: 1px solid #cbd9e9; border-radius: 6px; background: #fff; color: #17324e; font-size: 11px; }
+.chart-stage { position: relative; margin: 0 12px; overflow: hidden; border: 1px solid #d2dfed; border-radius: 8px; }
+canvas { display: block; width: 100%; height: auto; background: #f6faff; cursor: crosshair; }
+.tooltip { position: absolute; top: 18px; z-index: 2; display: grid; gap: 2px; min-width: 122px; padding: 9px 10px; transform: translateX(-50%); border: 1px solid #b9cce2; border-radius: 6px; background: #fff; color: #415a74; font-size: 10px; pointer-events: none; }
+.tooltip strong { margin-bottom: 2px; color: #17324e; font-size: 12px; }
+.legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 18px; min-height: 34px; padding: 10px 16px; color: #566b82; font-size: 10px; }
 .legend i { display: inline-block; width: 18px; height: 3px; margin-right: 6px; vertical-align: middle; }
-.legend .measured { background: #ff9f43; }
-.legend .target { background: #e7edf1; }
-.legend .predicted { background: #2dd4ff; box-shadow: 0 0 8px rgba(45, 212, 255, .64); }
-.legend .verified { background: #55e08a; box-shadow: 0 0 8px rgba(85, 224, 138, .58); }
-.legend .early { background: #8cecff; }
-.legend .late { background: #2186a8; }
-.analysis-metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; border-top: 1px solid #17364a; border-bottom: 1px solid #17364a; background: #17364a; }
-.analysis-metrics div { padding: 13px 15px; background: #0a1825; }
-.analysis-metrics div.highlight { background: #0e2b3c; }
+.legend .measured { background: #e17c05; }
+.legend .target { background: #159c94; }
+.legend .predicted { background: #0063ff; }
+.legend .verified { background: #0c9b6e; }
+.legend .early { background: #39b9e5; }
+.legend .late { background: #2478d7; }
+.analysis-metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; border-top: 1px solid #d7e3f0; border-bottom: 1px solid #d7e3f0; background: #d7e3f0; }
+.analysis-metrics div { padding: 13px 15px; background: #f9fbff; }
+.analysis-metrics div.highlight { background: #edf5ff; }
 .analysis-metrics span, .analysis-metrics strong { display: block; }
-.analysis-metrics span { color: #8faab7; font-size: 8px; text-transform: uppercase; letter-spacing: .45px; }
-.analysis-metrics strong { margin-top: 5px; color: #f5fbfd; font-size: 17px; font-variant-numeric: tabular-nums; }
-.analysis-metrics .highlight strong { color: #55ddff; }
-.method-note { margin: 0; padding: 10px 15px 12px; color: #819ba8; font-size: 9px; line-height: 1.45; }
+.analysis-metrics span { color: #65788e; font-size: 10px; letter-spacing: 0; }
+.analysis-metrics strong { margin-top: 5px; color: #17324e; font-size: 17px; font-variant-numeric: tabular-nums; }
+.analysis-metrics .highlight strong { color: #0057d9; }
+.method-note { margin: 0; padding: 10px 15px 12px; color: #65788e; font-size: 10px; line-height: 1.45; }
 @media (max-width: 680px) {
   header { display: grid; }
   .chart-controls { justify-items: start; }
@@ -1780,12 +1664,7 @@ canvas { display: block; width: 100%; height: auto; background: #071521; cursor:
   padding: 0 17px;
   border: 1px solid rgba(191, 206, 227, .74);
   border-radius: 8px;
-  background: linear-gradient(
-    180deg,
-    rgba(249, 251, 254, .84) 0%,
-    rgba(239, 244, 251, .88) 100%
-  );
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .74);
+  background: #f7faff;
   color: #34475e;
   cursor: pointer;
   font: inherit;
@@ -1796,28 +1675,23 @@ canvas { display: block; width: 100%; height: auto; background: #071521; cursor:
   transition:
     background-color .16s ease,
     border-color .16s ease,
-    box-shadow .16s ease,
-    color .16s ease,
-    filter .16s ease;
+    color .16s ease;
 }
 
 .compact-source-switch button:hover:not(:disabled):not(.active) {
   border-color: #a8bad2;
-  background: linear-gradient(180deg, #ffffff 0%, #f3f7fd 100%);
+  background: #fff;
   color: #1e3c62;
 }
 
 .compact-source-switch button.active {
   border-color: #0458eb;
-  background: linear-gradient(180deg, #0b66ff 0%, #055dfb 57%, #034ff2 100%);
-  box-shadow:
-    0 4px 10px rgba(3, 82, 239, .22),
-    inset 0 1px 0 rgba(255, 255, 255, .24);
+  background: #005df5;
   color: #fff;
 }
 
 .compact-source-switch button.active:hover:not(:disabled) {
-  filter: brightness(1.035);
+  background: #0050d8;
 }
 
 .compact-source-switch button:focus-visible {
@@ -1827,29 +1701,7 @@ canvas { display: block; width: 100%; height: auto; background: #071521; cursor:
 
 .compact-source-switch button:disabled {
   cursor: not-allowed;
-  filter: saturate(.45);
   opacity: .43;
-}
-
-.compact-view-title {
-  display: inline-flex;
-  flex: none;
-  align-items: baseline;
-  gap: 10px;
-  min-width: 0;
-  white-space: nowrap;
-}
-
-.compact-view-title strong {
-  color: #263a53;
-  font-size: 15px;
-  font-weight: 650;
-}
-
-.compact-view-title span {
-  color: #7a899d;
-  font-size: 12px;
-  font-weight: 500;
 }
 
 .compact-legend {
@@ -1887,31 +1739,25 @@ canvas { display: block; width: 100%; height: auto; background: #071521; cursor:
 }
 
 .compact-line.target {
-  background: repeating-linear-gradient(
-    90deg,
-    #00b7aa 0,
-    #00b7aa 5px,
-    transparent 5px,
-    transparent 9px
-  );
+  height: 0;
+  border-top: 2px dashed #00a79c;
+  background: transparent;
 }
 
 .compact-line.predicted {
   background: #0063ff;
-  box-shadow: 0 0 4px rgba(0, 99, 255, .18);
 }
 
 .compact-line.verified {
   background: #0c9b6e;
-  box-shadow: 0 0 4px rgba(12, 155, 110, .16);
 }
 
 .compact-line.early {
-  background: linear-gradient(90deg, #6dceeb 0%, #39b9e5 100%);
+  background: #39b9e5;
 }
 
 .compact-line.late {
-  background: linear-gradient(90deg, #2478d7 0%, #1451bd 100%);
+  background: #2478d7;
 }
 
 .compact-legend .compact-range {
@@ -1956,22 +1802,13 @@ canvas { display: block; width: 100%; height: auto; background: #071521; cursor:
   padding: 11px 12px 10px;
   transform: none;
   border: 1px solid rgba(188, 204, 227, .82);
-  border-radius: 11px;
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, .965) 0%,
-    rgba(247, 250, 255, .94) 100%
-  );
-  box-shadow:
-    0 10px 28px rgba(32, 60, 103, .14),
-    inset 0 1px 0 rgba(255, 255, 255, .92);
+  border-radius: 8px;
+  background: #fff;
   color: #526176;
   font: inherit;
   font-size: 12px;
   line-height: 1.35;
   pointer-events: none;
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
 }
 
 .tooltip.compact-tooltip strong {
@@ -2021,13 +1858,9 @@ canvas { display: block; width: 100%; height: auto; background: #071521; cursor:
 }
 
 .tooltip-swatch.target {
-  background: repeating-linear-gradient(
-    90deg,
-    #00b7aa 0,
-    #00b7aa 5px,
-    transparent 5px,
-    transparent 9px
-  );
+  height: 0;
+  border-top: 2px dashed #00a79c;
+  background: transparent;
 }
 
 .tooltip-swatch.predicted {
@@ -2056,14 +1889,7 @@ canvas { display: block; width: 100%; height: auto; background: #071521; cursor:
   width: 100%;
   height: 1px;
   margin: 19px 0 0;
-  background: linear-gradient(
-    90deg,
-    rgba(180, 198, 222, .2) 0%,
-    rgba(180, 198, 222, .54) 8%,
-    rgba(178, 197, 222, .6) 50%,
-    rgba(180, 198, 222, .54) 92%,
-    rgba(180, 198, 222, .2) 100%
-  );
+  background: rgba(180, 198, 222, .62);
 }
 
 .analysis-metrics.compact-metrics {

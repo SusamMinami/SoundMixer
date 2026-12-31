@@ -1,50 +1,81 @@
 <template>
   <WizardLayout
-    title="校准测量音量"
+    title="新建测量"
+    variant="device-first"
+    class="signal-step"
     :current-step="levelStep()"
     :total-steps="wizardTotalSteps(config.deviceType, config.listeningMode)"
     :can-proceed="resultStatus === 'passed' && (!config.hasKnobs || knobsConfirmed)"
-    :next-text="nextLabel"
+    next-text="下一步"
     @next="next"
     @back="back"
   >
+    <template #footer-leading>
+      <span class="microphone-state" :class="{ ready: signalAvailable }" role="status">
+        {{ signalAvailable ? '麦克风已就绪' : '等待麦克风音频' }}
+      </span>
+    </template>
     <div class="level-page">
-      <section class="status-card" :class="resultStatus">
+      <section class="status-section" :class="resultStatus">
         <div class="status-copy" aria-live="polite">
           <template v-if="resultStatus === 'idle'">
-            <span class="eyebrow">主听音位 · 手机相对校准</span>
-            <h2>先用接近常见内容的参考响度</h2>
+            <h2>校准测量音量</h2>
             <p>
-              手机放在耳朵位置、麦克风朝上。测试粉噪已与正式扫频响度靠近，请把它调到舒适且不刺激的音量。
+              手机放在耳边高度，麦克风朝上。请先调低音量，再逐渐调到舒适、不刺耳。
             </p>
-            <div class="volume-targets">
-              <span><strong>45–55 dBA</strong>外部声级计参考</span>
-              <span><strong>约 -19 dBFS</strong>测试粉噪数字 RMS</span>
-              <span><strong>{{ noiseFloorLabel }}</strong>本手机底噪基线</span>
-              <span><strong>≥ {{ MIN_SIGNAL_TO_NOISE_DB }} dB</strong>高于基线</span>
-              <span><strong>≥ {{ MIN_SIGNAL_RMS_DBFS }} dBFS</strong>最低输入保护</span>
-            </div>
-            <label v-if="config.hasKnobs" class="knob-gate">
+            <label v-if="config.hasKnobs" class="knob-confirm">
               <input v-model="knobsConfirmed" type="checkbox">
               <span>我已将音响本体的高低音旋钮恢复到中点 / 0，再开始测试</span>
             </label>
           </template>
           <template v-else>
-            <span class="eyebrow">手机麦克风相对校准</span>
             <h2>{{ resultTitle }}</h2>
             <p>{{ resultMessage }}</p>
             <div v-if="result" class="result-metrics">
-              <span><strong>{{ formatDb(result.rmsDb) }}</strong>测试 RMS</span>
-              <span><strong>{{ formatDb(result.noiseRmsDb) }}</strong>底噪基线</span>
-              <span><strong>{{ formatDb(result.peakDb) }}</strong>最高峰值</span>
-              <span><strong>{{ result.signalToNoiseDb.toFixed(1) }} dB</strong>相对底噪</span>
+              <div>
+                <span>测试 RMS</span>
+                <strong>{{ formatDb(result.rmsDb) }}</strong>
+              </div>
+              <div>
+                <span>底噪基线</span>
+                <strong>{{ formatDb(result.noiseRmsDb) }}</strong>
+              </div>
+              <div>
+                <span>最高峰值</span>
+                <strong>{{ formatDb(result.peakDb) }}</strong>
+              </div>
+              <div>
+                <span>相对底噪</span>
+                <strong>{{ formatDelta(result.signalToNoiseDb) }}</strong>
+              </div>
             </div>
           </template>
+        </div>
+        <AudioWaveform
+          class="level-waveform"
+          title="主听音位实时输入"
+          compact
+          :minimum-good-rms-db="MIN_SIGNAL_RMS_DBFS"
+          @level="handleSignalLevel" @stale="clearSignal"
+        />
+        <div class="level-readout">
+          <div class="level-track" aria-hidden="true">
+            <div v-if="latestLevel" class="level-fill" :class="levelTone"
+              :style="{ width: meterPosition(latestLevel.rmsDb) }"></div>
+            <span v-if="recordedFloor != null" class="floor-mark"
+              :style="{ left: meterPosition(recordedFloor) }"></span>
+          </div>
+          <span>环境底噪 {{ recordedFloor == null ? '—' : formatDb(recordedFloor) }}</span>
+          <span>输入电平 {{ latestLevel ? formatDb(latestLevel.rmsDb) : '—' }}</span>
         </div>
         <div class="action-area">
           <button
             type="button"
-            class="btn btn-primary"
+            :class="
+              resultStatus === 'passed' && (!config.hasKnobs || knobsConfirmed)
+                ? 'btn btn-secondary'
+                : 'btn btn-primary'
+            "
             :disabled="testing || !signalAvailable || (config.hasKnobs && !knobsConfirmed)"
             @click="runCalibration"
           >
@@ -56,33 +87,11 @@
                   : '重新测试音量'
             }}
           </button>
-          <small v-if="signalAvailable">
-            通过：RMS ≥ {{ MIN_SIGNAL_RMS_DBFS }} dBFS、高于底噪
-            {{ MIN_SIGNAL_TO_NOISE_DB }} dB、峰值低于 {{ MAX_SIGNAL_PEAK_DBFS }} dBFS
-          </small>
-          <small v-if="signalAvailable" class="program-hint">
-            外部节目可能有数 dB 差异，建议开启播放器响度标准化。
-          </small>
-          <small v-else>
-            正在等待手机实时音频
-          </small>
-          <small v-if="config.hasKnobs && !knobsConfirmed" class="knob-hint">
-            先将高低音旋钮恢复到中点 / 0。
-          </small>
         </div>
         <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
       </section>
 
-      <div class="monitoring-grid">
 
-        <AudioWaveform
-          class="input-waveform"
-          title="主听音位实时输入"
-          compact
-          :minimum-good-rms-db="MIN_SIGNAL_RMS_DBFS"
-          @level="handleSignalLevel"
-        />
-      </div>
     </div>
   </WizardLayout>
 </template>
@@ -153,12 +162,22 @@ const signalAvailable = computed(() => (
 const noiseFloorRmsDb = computed(
   () => ambientNoiseProfile.value?.rms_dbfs ?? latestLevel.value?.rmsDb ?? -96,
 )
-const noiseFloorLabel = computed(() => formatDb(noiseFloorRmsDb.value))
+const recordedFloor = computed(() => {
+  const db = ambientNoiseProfile.value?.rms_dbfs
+  return typeof db === 'number' && Number.isFinite(db) ? db : null
+})
+const meterPosition = (db: number) => `${Math.min(100, Math.max(0, (db + 96) / 96 * 100))}%`
+const levelTone = computed(() => {
+  const input = latestLevel.value
+  if (!input) return ''
+  if (input.peakDb >= MAX_SIGNAL_PEAK_DBFS || input.rmsDb > -10) return 'hot'
+  return input.rmsDb < MIN_SIGNAL_RMS_DBFS ? 'low' : ''
+})
 const layoutId = computed(() => layoutForDeviceType(config.deviceType))
 const nextLabel = computed(() => {
   return config.listeningMode === 'whole-room'
     ? usesSubwooferSetup(config.deviceType) ? '继续：调节低音炮' : '继续：全屋覆盖扫描'
-    : '继续：自动摆位检查'
+    : '继续：摆位与距离'
 })
 const calibrationActiveChannels = computed<SpeakerChannelId[]>(() => {
   if (!testing.value) return []
@@ -168,26 +187,34 @@ const calibrationActiveChannels = computed<SpeakerChannelId[]>(() => {
 })
 
 const resultTitle = computed(() => ({
-  idle: '准备检查手机录音余量',
+  idle: '把测试噪声调到舒适音量',
   running: '正在播放 3 秒测试噪声',
-  passed: '相对校准通过，音量已经足够',
+  passed: '音量通过，保持当前设置',
   low: '测试信号偏低',
   high: '测试信号过高',
-  noisy: '测试信号与底噪差距不足',
+  noisy: '与底噪差距不足',
   failed: '没有收到完整测试信号',
 }[resultStatus.value]))
 
 const resultMessage = computed(() => ({
-  idle: '粉噪使用约 -19 dBFS RMS、-6 dBFS 峰值参考，接近正式扫频但不代表绝对声压级。',
+  idle: '调好音量后再开始，后续扫频会沿用当前设置。',
   running: '保持手机和音量不动。',
-  passed: '余量充足；保持此音量，无需为后续扫频继续调大。',
-  low: '请小幅提高系统音量或音响音量，然后重新测试。',
-  high: '请降低系统或音响音量，避免正式扫频时手机录音削波。',
-  noisy: '优先降低环境噪声；房间已安静时，再小幅提高音量后重测。',
-  failed: '请检查实时波形是否持续更新，并重新播放测试噪声。',
+  passed: '保持当前音量和旋钮位置，后续扫频无需继续调大。',
+  low: '小幅提高系统或音响音量，再重新测试。',
+  high: '降低系统或音响音量，避免扫频时手机削波。',
+  noisy: '先降低环境噪声；仍偏高时再小幅提高音量重测。',
+  failed: '检查实时波形是否持续更新，再重新播放测试噪声。',
 }[resultStatus.value]))
 
+function clearSignal() {
+  latestLevel.value = null
+  if (!mobileSignalReady) return
+  mobileSignalReady = false
+  publishMobileWorkflow()
+}
+
 function handleSignalLevel(level: SignalLevel) {
+  if (errorMessage.value === '手机连接已断开，请返回上一步重新配对') errorMessage.value = ''
   latestLevel.value = level
   if (!mobileSignalReady) {
     mobileSignalReady = true
@@ -329,7 +356,7 @@ onMounted(() => {
     }
     if (!status.connected) {
       monitorActive = false
-      mobileSignalReady = false
+      clearSignal()
       errorMessage.value = '手机连接已断开，请返回上一步重新配对'
     }
   })
@@ -343,43 +370,153 @@ onUnmounted(() => {
   disposeRemoteAction?.()
 })
 
-const formatDb = (value: number) => `${value.toFixed(1)} dBFS`
+const formatDb = (value: number) => (
+  Number.isFinite(value) ? `${value.toFixed(1)} dBFS` : '—'
+)
+const formatDelta = (value: number) => (
+  Number.isFinite(value) ? `${value.toFixed(1)} dB` : '—'
+)
 const next = () => router.push(routeAfterLevel(config.deviceType, config.listeningMode))
 const back = () => router.push('/ambient')
 useSpeakerScene(() => ({ layout: layoutId.value, activeChannels: calibrationActiveChannels.value }))
 </script>
 
 <style scoped>
-.level-page { width: 720px; max-width: 100%; display: grid; gap: 14px; }
-.status-card { display: grid; grid-template-columns: minmax(0, 1fr) 190px; gap: 18px; align-items: center; padding: 18px 20px; border: 1px solid #e5e5e7; border-radius: 16px; background: #fff; }
-.status-copy { min-width: 0; }
-.eyebrow { color: #0066cc; font-size: 10px; font-weight: 700; letter-spacing: .65px; text-transform: uppercase; }
-h2 { margin: 6px 0; color: #1d1d1f; font-size: 21px; }
-p { margin: 0; color: #6e6e73; line-height: 1.5; }
-.volume-targets, .result-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 7px; margin-top: 12px; }
-.volume-targets span, .result-metrics span { min-width: 0; padding: 8px 9px; border-radius: 9px; background: #f5f5f7; color: #6e6e73; font-size: 9px; }
-.volume-targets strong, .result-metrics strong { display: block; margin-bottom: 2px; color: #1d1d1f; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.result-metrics strong { font-size: 14px; }
-.knob-gate { display: flex; align-items: flex-start; gap: 7px; margin-top: 12px; padding: 9px 10px; border-radius: 9px; background: #fff4df; color: #7a5200; font-size: 11px; line-height: 1.4; }
-.knob-gate input { flex: none; margin-top: 2px; }
-.action-area { display: grid; gap: 8px; align-content: center; }
-.action-area .btn { width: 100%; }
-.action-area small { color: #6e6e73; font-size: 10px; line-height: 1.45; text-align: center; }
-.action-area .knob-hint { color: #9a6700; }
-.action-area .program-hint { color: #315c69; }
-.status-card.running { border-color: #9bc5ee; background: #f5f9fe; }
-.status-card.passed { border-color: #80c990; background: #f7fcf8; }
-.status-card.low, .status-card.high, .status-card.noisy, .status-card.failed { border-color: #efc27a; background: #fffaf2; }
-.status-card.passed .result-metrics span { background: rgba(255,255,255,.8); }
-.monitoring-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(250px, .65fr); gap: 14px; align-items: start; }
-.monitoring-grid > * { min-width: 0; }
-.error { grid-column: 1 / -1; margin: 0; color: #b42318; font-size: 12px; }
-@container (max-width: 700px) {
-  .status-card, .monitoring-grid { grid-template-columns: 1fr; }
-  .action-area { grid-template-columns: minmax(180px, auto) 1fr; align-items: center; }
-  .action-area small { text-align: left; }
+.level-page {
+  width: min(88%, 820px);
+  margin: auto;
+  text-align: center;
+  max-width: 100%;
+  display: grid;
+  gap: 14px;
+  color: var(--metro-text, #102a43);
 }
-@container (max-width: 480px) {
-  .volume-targets, .result-metrics, .action-area { grid-template-columns: 1fr; }
+.status-section {
+  display: grid;
+  gap: 12px;
+  padding: 10px;
+}
+.status-section.running {
+  border-left: 3px solid #0a64c8;
+}
+.status-section.low,
+.status-section.high,
+.status-section.noisy,
+.status-section.failed {
+  border-color: #e6c88f;
+  border-left: 3px solid #c27a08;
+  background: #fff8ec;
+}
+.status-copy {
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+}
+.status-copy h2 {
+  margin: 0;
+  color: var(--metro-text, #102a43);
+  font-size: clamp(22px, 3vw, 28px);
+  font-weight: 650;
+  line-height: 1.35;
+}
+.status-copy p {
+  margin: 0;
+  color: var(--metro-muted, #526a82);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.level-readout {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: #49647b;
+  font-variant-numeric: tabular-nums;
+}
+.level-track { position: relative; width: 100%; height: 9px; background: #dce6f0; }
+.level-fill { height: 100%; background: #578fae; }
+.level-fill.low { background: #859ba9; }
+.level-fill.hot { background: #be765a; }
+.floor-mark { position: absolute; top: -4px; bottom: -4px; width: 2px; background: #253f58; }
+.level-page :deep(.signal-monitor .metrics) { display: none; }
+.result-metrics span,
+.result-metrics strong {
+  display: block;
+}
+.result-metrics span {
+  color: #60788f;
+  font-size: 10px;
+  line-height: 1.35;
+}
+.result-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-top: 1px solid #d9e6f2;
+}
+.result-metrics > div {
+  min-width: 0;
+  padding: 9px 10px;
+  border-bottom: 1px solid #d9e6f2;
+}
+.result-metrics > div:nth-child(odd) {
+  padding-left: 0;
+}
+.result-metrics > div:nth-child(even) {
+  border-left: 1px solid #d9e6f2;
+}
+.result-metrics strong {
+  margin-top: 3px;
+  color: var(--metro-text, #102a43);
+  font-size: 15px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.knob-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 6px;
+  background: #fff2d8;
+  color: #6e4a00;
+  font-size: 11px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+.knob-confirm input {
+  flex: none;
+  margin-top: 2px;
+}
+.action-area {
+  display: grid;
+  gap: 7px;
+}
+.level-page .btn {
+  justify-self: center;
+  min-width: 180px;
+  border-radius: 6px;
+}
+.waiting-note,
+.program-hint,
+.error {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+}
+.waiting-note,
+.program-hint {
+  color: var(--metro-muted, #526a82);
+}
+.error {
+  color: var(--metro-error, #b42318);
+}
+.level-page :deep(canvas) {
+  border-radius: 6px;
+}
+.level-page :is(button, input):focus-visible {
+  outline: 2px solid #0a64c8;
+  outline-offset: 2px;
 }
 </style>

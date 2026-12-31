@@ -2,13 +2,12 @@
   <section class="verification-panel" :class="{ complete: allComplete }">
     <div class="verification-header">
       <div>
-        <span class="eyebrow">真实校正后复测</span>
         <h2>{{ panelTitle }}</h2>
         <p>
           {{
             wholeRoom
               ? '保持校正开启，再按原路径移动手机完成逐声道空间复测。'
-              : '手机回到主听音位并保持不动，系统会逐声道重放安全扫频。'
+              : '请把手机放回主听音位，逐声道扫频时保持不动。'
           }}
         </p>
       </div>
@@ -18,7 +17,7 @@
         :disabled="verifying || !ready || !measurementSession"
         @click="runVerification"
       >
-        {{ verifying ? '正在真实复测…' : allComplete ? '重新验证' : '开始校正后验证' }}
+        {{ verifying ? '正在复测…' : allComplete ? '重新验证' : '开始校正后验证' }}
       </button>
     </div>
 
@@ -26,7 +25,7 @@
       <span><strong>{{ averageBeforeError.toFixed(1) }} dB</strong>校正前实测误差</span>
       <span><strong>{{ averageVerifiedError.toFixed(1) }} dB</strong>校正后实测误差</span>
       <span :class="{ improved: averageImprovement > 0, regressed: averageImprovement < 0 }">
-        <strong>{{ formatSigned(averageImprovement) }} dB</strong>真实改善
+        <strong>{{ formatSigned(averageImprovement) }} dB</strong>实测改善
       </span>
       <span
         v-if="lowMidSummary"
@@ -343,26 +342,24 @@ const formatBalance = (value: number) => {
 </script>
 
 <style scoped>
-.verification-panel { margin-top: 16px; padding: 17px; border: 1px solid #d8d8dc; border-radius: 12px; background: #fafafc; }
-.verification-panel.complete { border-color: #80c990; background: #f7fcf8; }
+.verification-panel { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--metro-border); }
 .verification-header { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
 .verification-header > div { min-width: 0; }
 .verification-header .btn { flex: 0 0 auto; }
-.eyebrow { color: #0066cc; font-size: 10px; font-weight: 700; letter-spacing: .65px; text-transform: uppercase; }
 h2 { margin: 5px 0 3px; color: #1d1d1f; font-size: 18px; }
 p { margin: 0; color: #6e6e73; font-size: 11px; line-height: 1.5; }
 .verification-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 8px; margin-top: 14px; }
-.verification-metrics span { padding: 11px; border-radius: 9px; background: #fff; color: #6e6e73; font-size: 9px; }
+.verification-metrics span { padding: 11px; border-left: 1px solid var(--metro-border); color: #6e6e73; font-size: 9px; }
 .verification-metrics strong { display: block; margin-bottom: 2px; color: #1d1d1f; font-size: 15px; }
 .verification-metrics .improved strong, .channel-results .improved small { color: #187a31; }
 .verification-metrics .regressed strong, .channel-results .regressed small { color: #b42318; }
 .channel-results { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 7px; margin-top: 8px; }
-.channel-results div { display: grid; grid-template-columns: 1fr auto auto auto; gap: 7px; align-items: center; padding: 9px; border-radius: 8px; background: rgba(255,255,255,.82); font-size: 9px; }
+.channel-results div { display: grid; grid-template-columns: 1fr auto auto auto; gap: 7px; align-items: center; padding: 9px; border-top: 1px solid var(--metro-border); font-size: 9px; }
 .channel-results strong { color: #1d1d1f; }
 .channel-results span { color: #6e6e73; }
 .channel-results small { font-weight: 700; }
 .live-status { display: grid; grid-template-columns: 180px 1fr; gap: 10px; align-items: start; margin-top: 12px; }
-.live-status > div { padding: 10px; border-radius: 9px; background: #eef6fd; }
+.live-status > div { padding: 10px; border-radius: 4px; background: #eef6fd; }
 .live-status strong, .live-status span { display: block; }
 .live-status strong { color: #1d1d1f; font-size: 11px; }
 .live-status span { margin-top: 3px; color: #6e6e73; font-size: 9px; }

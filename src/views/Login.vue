@@ -1,11 +1,14 @@
 <template>
   <div class="account-page">
     <section class="account-card">
-      <div>
-        <span class="eyebrow">桌面账户</span>
+      <header class="login-header">
         <h1>{{ mode === 'login' ? '邮箱登录' : '创建邮箱账户' }}</h1>
         <p>邮箱账户可在手机或电脑登录，专业版权益也会绑定到这个邮箱。</p>
-      </div>
+      </header>
+
+      <p v-if="!authStatus.api_configured" class="notice">
+        当前构建尚未配置授权服务地址与许可证公钥。部署授权服务后即可登录。
+      </p>
 
       <form class="email-login" @submit.prevent="submit">
         <label>
@@ -22,57 +25,65 @@
             required
           >
         </label>
-        <button class="btn btn-primary" :disabled="busy || !authStatus.api_configured">
+        <button type="submit" class="btn btn-primary" :disabled="busy || !authStatus.api_configured">
           {{ busy ? '请稍候…' : mode === 'login' ? '登录' : '注册并登录' }}
         </button>
       </form>
-      <button class="text-button compact" @click="toggleMode">
+      <button type="button" class="text-button compact mode-toggle" @click="toggleMode">
         {{ mode === 'login' ? '没有账户？用邮箱注册' : '已有账户？返回登录' }}
       </button>
 
+      <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
+
       <section v-if="socialLogin" class="qr-login">
-        <canvas ref="qrCanvas" width="220" height="220"></canvas>
-        <div>
-          <span class="eyebrow">{{ providerName(socialLogin.provider) }}</span>
+        <canvas
+          ref="qrCanvas"
+          width="220"
+          height="220"
+          role="img"
+          aria-label="扫码登录二维码"
+        ></canvas>
+        <div class="qr-copy">
           <h2>请扫码并确认授权</h2>
-          <p>{{ socialStatus }}</p>
+          <p class="qr-status" aria-live="polite">{{ socialStatus }}</p>
           <small>二维码十分钟内有效。授权令牌只由服务端返回桌面应用，不会出现在回调网址中。</small>
-          <button type="button" class="text-button compact" @click="openAuthorizationPage">
-            重新打开官方授权页
-          </button>
-          <button type="button" class="text-button compact" @click="cancelSocialLogin">取消扫码</button>
+          <div class="qr-actions">
+            <button type="button" class="text-button compact" @click="openAuthorizationPage">
+              重新打开官方授权页
+            </button>
+            <button type="button" class="text-button compact" @click="cancelSocialLogin">取消扫码</button>
+          </div>
         </div>
       </section>
 
       <details class="social-login-options">
-        <summary>微信、支付宝、QQ 登录（暂未开放）</summary>
-        <div class="social-actions">
+        <summary>
+          微信、支付宝、QQ 登录{{ socialLoginAvailable ? '' : '（暂未开放）' }}
+        </summary>
+        <div class="social-actions" role="group" aria-label="第三方账号登录">
           <button
             type="button"
-            class="social-button wechat"
+            class="social-button"
             :disabled="busy || !authCapabilities.social_login.wechat"
             @click="beginSocialLogin('wechat')"
           >
-            <span>微信</span>
-            <strong>微信登录</strong>
+            微信
           </button>
           <button
             type="button"
-            class="social-button alipay"
+            class="social-button"
             :disabled="busy || !authCapabilities.social_login.alipay"
             @click="beginSocialLogin('alipay')"
           >
-            <span>支付宝</span>
-            <strong>支付宝登录</strong>
+            支付宝
           </button>
           <button
             type="button"
-            class="social-button qq"
+            class="social-button"
             :disabled="busy || !authCapabilities.social_login.qq"
             @click="beginSocialLogin('qq')"
           >
-            <span>QQ</span>
-            <strong>QQ 登录</strong>
+            QQ
           </button>
         </div>
         <p v-if="!socialLoginAvailable" class="notice">
@@ -80,17 +91,16 @@
         </p>
       </details>
 
-      <p v-if="!authStatus.api_configured" class="notice">
-        当前构建尚未配置授权服务地址与许可证公钥。部署授权服务后即可登录。
-      </p>
-      <p v-if="errorMessage" class="error">{{ errorMessage }}</p>
-
-      <div class="plan-note">
-        <strong>免费版</strong>
-        <span>摆位引导、完整测量和结果预览，不保存或应用配置。</span>
-        <strong>专业版</strong>
-        <span>一次性购买，解锁系统 EQ、混合相位、A/B 和命名方案恢复。</span>
-      </div>
+      <dl class="plan-note">
+        <div>
+          <dt>免费版</dt>
+          <dd>摆位引导、完整测量和结果预览，不保存或应用配置。</dd>
+        </div>
+        <div>
+          <dt>专业版</dt>
+          <dd>一次性购买，解锁系统 EQ、混合相位、A/B 和命名方案恢复。</dd>
+        </div>
+      </dl>
       <footer class="page-navigation">
         <PageBackButton label="返回首页" @click="router.push('/')" />
       </footer>
@@ -258,35 +268,217 @@ onUnmounted(cancelSocialLogin)
 </script>
 
 <style scoped>
-.account-page { min-height: 100%; display: grid; place-items: center; padding: 30px; overflow-y: auto; }
-.account-card { width: min(460px, 100%); padding: 30px; border: 1px solid #e5e5e7; border-radius: 20px; background: #fff; }
-.eyebrow { color: #0066cc; font-size: 12px; font-weight: 700; letter-spacing: .7px; text-transform: uppercase; }
-h1 { margin: 8px 0; font-size: 30px; letter-spacing: -.6px; }
-p { color: #6e6e73; line-height: 1.55; }
-form { display: grid; gap: 12px; margin-top: 14px; }
-label span { display: block; margin-bottom: 7px; color: #515154; font-size: 13px; font-weight: 600; }
-input { width: 100%; min-height: 42px; padding: 9px 11px; border: 1px solid #d2d2d7; border-radius: 9px; background: #fff; color: #1d1d1f; }
-.text-button { width: 100%; margin-top: 16px; border: 0; background: transparent; color: #0066cc; cursor: pointer; }
-.text-button.compact { width: auto; margin-top: 9px; padding: 0; font-size: 11px; }
-.email-login { margin-top: 22px; }
-.social-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 22px; }
-.social-button { display: flex; align-items: center; gap: 10px; min-height: 54px; padding: 10px 12px; border: 1px solid #d2d2d7; border-radius: 11px; background: #fff; color: #1d1d1f; cursor: pointer; }
-.social-button span { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; color: #fff; font-size: 10px; }
-.social-button.wechat span { background: #07c160; }
-.social-button.alipay span { background: #1677ff; }
-.social-button.qq span { background: #12b7f5; }
-.social-button strong { font-size: 12px; }
-.social-button:disabled { cursor: default; opacity: .48; }
-.qr-login { display: grid; grid-template-columns: 150px 1fr; gap: 16px; align-items: center; margin-top: 16px; padding: 14px; border: 1px solid #cddfea; border-radius: 12px; background: #f7fbfe; }
-.qr-login canvas { width: 150px; height: 150px; border-radius: 8px; background: #fff; }
-.qr-login h2 { margin: 4px 0; font-size: 18px; }
-.qr-login p { margin: 0; font-size: 12px; }
-.qr-login small { display: block; margin-top: 7px; color: #6e6e73; font-size: 9px; line-height: 1.5; }
-.social-login-options { margin-top: 18px; padding-top: 14px; border-top: 1px solid #ececf0; }
-.social-login-options summary { color: #6e6e73; cursor: pointer; font-size: 12px; }
-.notice { padding: 11px 12px; border-radius: 9px; background: #fff7e8; color: #8a4b08; font-size: 13px; }
-.error { color: #b42318; font-size: 13px; }
-.plan-note { display: grid; grid-template-columns: 72px 1fr; gap: 8px 12px; margin-top: 22px; padding-top: 18px; border-top: 1px solid #ececf0; font-size: 12px; line-height: 1.5; }
-.plan-note span { color: #6e6e73; }
-.page-navigation { display: flex; justify-content: flex-start; margin-top: 22px; }
+.account-page {
+  height: 100%;
+  min-height: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: 20px 24px 24px;
+  overflow-y: auto;
+  color: var(--metro-text, #102a43);
+}
+.account-page .account-card {
+  width: min(460px, 100%);
+  margin: auto;
+  padding: 22px 24px;
+  border: 1px solid var(--metro-border, #c5d2e0);
+  border-radius: 8px;
+  background: var(--metro-surface, #fff);
+  box-shadow: none;
+}
+.login-header h1 {
+  margin: 0;
+  color: var(--metro-text, #102a43);
+  font-size: 25px;
+  font-weight: 650;
+  line-height: 1.3;
+  letter-spacing: 0;
+}
+.login-header p {
+  margin: 6px 0 0;
+  color: var(--metro-muted, #526a82);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.account-page .notice {
+  margin: 14px 0 0;
+  padding: 9px 11px;
+  border: 0;
+  border-left: 3px solid #b97900;
+  border-radius: 0 6px 6px 0;
+  background: #fff7e8;
+  color: #6b4700;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.email-login {
+  display: grid;
+  gap: 12px;
+  margin-top: 18px;
+}
+.email-login label span {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--metro-text, #102a43);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.account-page .email-login input {
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 10px;
+  border: 1px solid var(--metro-border, #c5d2e0);
+  border-radius: 6px;
+  background: var(--metro-surface, #fff);
+  color: var(--metro-text, #102a43);
+  font-size: 13px;
+}
+.account-page .email-login input:hover { border-color: #9fb4ca; }
+.account-page .btn {
+  width: 100%;
+  min-height: 38px;
+  border-radius: 6px;
+  box-shadow: none;
+  font-size: 13px;
+}
+.account-page .btn:focus-visible { outline: 2px solid var(--metro-accent, #0a64c8); outline-offset: 2px; }
+.text-button {
+  width: 100%;
+  margin-top: 12px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--metro-accent, #0a64c8);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+.text-button.compact { width: auto; margin-top: 0; padding: 2px 0; }
+.text-button:hover { color: var(--metro-accent-hover, #0757ae); text-decoration: underline; text-underline-offset: 2px; }
+.text-button:focus-visible { outline: 2px solid var(--metro-accent, #0a64c8); outline-offset: 2px; }
+.error {
+  margin: 12px 0 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--metro-error, #b42318);
+  border-radius: 0 6px 6px 0;
+  background: #fff3f1;
+  color: #81271e;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.account-page .qr-login {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  margin-top: 18px;
+  padding: 16px 0 0;
+  border: 0;
+  border-top: 1px solid #dfe8f1;
+  border-radius: 0;
+  background: transparent;
+}
+.qr-login canvas {
+  display: block;
+  width: 132px;
+  height: 132px;
+  border: 1px solid #d5e0ec;
+  border-radius: 6px;
+  background: #fff;
+}
+.qr-copy { min-width: 0; }
+.qr-copy h2 {
+  margin: 0;
+  color: var(--metro-text, #102a43);
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+.qr-status {
+  margin: 5px 0 0;
+  color: var(--metro-muted, #526a82);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.qr-copy small {
+  display: block;
+  margin-top: 8px;
+  color: #5b7085;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.qr-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 8px;
+}
+.social-login-options {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid #dfe8f1;
+}
+.social-login-options summary {
+  width: fit-content;
+  border-radius: 4px;
+  color: var(--metro-muted, #526a82);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.social-login-options summary:hover { color: var(--metro-text, #102a43); }
+.social-login-options summary:focus-visible { outline: 2px solid var(--metro-accent, #0a64c8); outline-offset: 3px; }
+.social-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+.account-page .social-button {
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 1px solid var(--metro-border, #c5d2e0);
+  border-radius: 6px;
+  background: var(--metro-surface, #fff);
+  color: var(--metro-text, #102a43);
+  font-size: 12px;
+  font-weight: 600;
+}
+.account-page .social-button:hover:not(:disabled) { border-color: #9fb4ca; background: #eef5fc; }
+.account-page .social-button:disabled { cursor: not-allowed; opacity: .48; }
+.social-login-options .notice { margin-top: 10px; }
+.plan-note {
+  display: grid;
+  gap: 8px;
+  margin: 18px 0 0;
+  padding: 14px 0 0;
+  border-top: 1px solid #dfe8f1;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.plan-note > div {
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+}
+.plan-note dt { color: var(--metro-text, #102a43); font-weight: 650; }
+.plan-note dd { margin: 0; color: var(--metro-muted, #526a82); }
+.page-navigation {
+  display: flex;
+  justify-content: flex-start;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid #dfe8f1;
+}
+.account-page :deep(.page-back-button) {
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  box-shadow: none;
+  font-size: 12px;
+}
 </style>

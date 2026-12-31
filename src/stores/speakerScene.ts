@@ -1,5 +1,6 @@
 import type { PlacementHint } from '../models/placementAdvice'
 import type { MeasurementMarker } from '../models/measurementMarkers'
+import type { JointResult } from '../models/jointPlacement'
 import { computed, onScopeDispose, shallowRef } from 'vue'
 import { layoutForDeviceType, type SpeakerChannelId, type SpeakerLayoutId } from '../models/speakerLayouts'
 import { config } from './tuning'
@@ -10,6 +11,7 @@ interface SceneState {
   activeChannels?: SpeakerChannelId[]
   showAngles?: boolean
   placementHints?: PlacementHint[]
+  placementSummary?: JointResult
   inactiveChannels?: SpeakerChannelId[]
   measurementMarkers?: MeasurementMarker[]
   verificationMode?: boolean

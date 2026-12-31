@@ -9,11 +9,13 @@
         inspecting,
         'is-device-setup': isDeviceSetupPage,
         'is-channel-verification': isChannelVerificationPage,
+        'is-connect-page': isMicrophonePage,
+        'is-placement-page': isPlacementPage,
       },
     ]"
   >
     <SpeakerLayout3D
-      v-if="!isCompletePage"
+      v-if="!isCompletePage && !isMicrophonePage"
       class="scene"
       embedded
       v-bind="speakerScene"
@@ -23,6 +25,8 @@
       :targets="advice.targets"
       :show-targets="showTargets && canCompare"
       :placement-hints="sceneHints"
+      :placement-summary="speakerScene.placementSummary"
+      :placement-mode="isPlacementPage"
       :aria-hidden="inWorkspace ? undefined : 'true'"
     />
     <router-view v-slot="{ Component, route: viewRoute }">
@@ -37,7 +41,7 @@
         </div>
       </Transition>
     </router-view>
-    <button v-if="canCompare && !isCompletePage && !isChannelVerificationPage" class="scan-toggle" type="button" :aria-pressed="showTargets"
+    <button v-if="canCompare && !isCompletePage && !isChannelVerificationPage && !isMicrophonePage && !isPlacementPage" class="scan-toggle" type="button" :aria-pressed="showTargets"
       @click="showTargets = !showTargets">
       {{ showTargets ? '隐藏建议摆位' : '叠加建议摆位' }}
     </button>
@@ -52,7 +56,7 @@
     </button>
   </div>
   <div
-    v-if="!isCompletePage && !isDeviceSetupPage && !isChannelVerificationPage"
+    v-if="!isAccountPage && !isCompletePage && !isDeviceSetupPage && !isChannelVerificationPage && !isMicrophonePage && !isPlacementPage"
     class="global-tools"
     :class="{ 'home-tools': isHomePage }"
   >
@@ -66,8 +70,8 @@
       @click="openAccount"
     >
       <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-        <circle cx="12" cy="8" r="3.7" />
-        <path d="M4.8 20c.7-3.5 3.6-5.4 7.2-5.4s6.5 1.9 7.2 5.4" />
+        <circle cx="12" cy="7.1" r="5.2" />
+        <path d="M1.5 22.7v-1.3c0-3.45 4.15-5.4 10.5-5.4s10.5 1.95 10.5 5.4v1.3Z" />
       </svg>
       <span>{{ accountEntryLabel }}</span>
     </button>
@@ -105,8 +109,8 @@
           aria-hidden="true"
           focusable="false"
         >
-          <path d="M19.5 9.5A8.2 8.2 0 1 0 20 14" />
-          <path d="M19.8 4.5v5.2h-5.2" />
+          <path d="M12 2.5v13.2m0 0 4.3-4.3m-4.3 4.3-4.3-4.3" />
+          <path d="M2.5 16.5V22h19v-5.5" />
         </svg>
         <span class="version-tag">v{{ appUpdate.currentVersion || '—' }}</span>
         <span v-if="updateAvailable" class="home-update-dot" aria-hidden="true"></span>
@@ -138,7 +142,7 @@
       </template>
     </button>
   </div>
-  <UpdateNotice v-if="!isCompletePage && !isDeviceSetupPage && !isChannelVerificationPage" />
+  <UpdateNotice v-if="!isCompletePage && !isDeviceSetupPage && !isChannelVerificationPage && !isMicrophonePage && !isPlacementPage" />
 </template>
 
 <script setup lang="ts">
@@ -191,19 +195,14 @@ const ROUTE_DEPTH: Record<string, number> = {
 
 const route = useRoute()
 const router = useRouter()
-if (!router.hasRoute('account')) {
-  router.addRoute({
-    path: '/account',
-    name: 'account',
-    component: () => import('./views/Account.vue'),
-  })
-}
 const inWorkspace = computed(() => true)
 const isCompletePage = computed(() => route.path === '/complete')
 const isHomePage = computed(() => route.path === '/')
 const isAccountPage = computed(() => route.path === '/account')
 const isDeviceSetupPage = computed(() => route.path === '/device')
 const isChannelVerificationPage = computed(() => route.path === '/channels')
+const isMicrophonePage = computed(() => ['/connect', '/ambient', '/level'].includes(route.path))
+const isPlacementPage = computed(() => route.path === '/placement')
 const docked = computed(() => inWorkspace.value && DOCKED_ROUTES.has(route.path))
 const overlay = computed(() => inWorkspace.value && OVERLAY_ROUTES.has(route.path))
 const sceneMode = computed(() => {
@@ -211,13 +210,14 @@ const sceneMode = computed(() => {
   if (route.path === '/curve') return 'chart'
   if (route.path === '/complete') return 'results'
   if (isAccountPage.value) return 'hidden'
+  if (isMicrophonePage.value) return 'hidden'
   if (docked.value) return 'wizard'
   return 'home'
 })
 const transitionDirection = ref<'forward' | 'back'>('forward')
 const inspecting = ref(false)
 const showTargets = ref(true)
-const sceneLayout = computed(() => route.path === '/connect' && route.query.hdmi ? '5.0' : speakerScene.value.layout)
+const sceneLayout = computed(() => ['/connect', '/ambient', '/level'].includes(route.path) && route.query.hdmi ? '5.0' : speakerScene.value.layout)
 const auditionOutputDeviceId = computed(() => {
   // Home and setup have a display-selected endpoint independent of an old
   // measurement. Never implicitly audition the stale session or OS default.
@@ -235,6 +235,7 @@ const scan = computed(() => {
     || route.path === '/device'
     || isAccountPage.value
     || isChannelVerificationPage.value
+    || isPlacementPage.value
   ) return null
   const id = route.path === '/' ? workspaceOutput.value :
     typeof route.query.hdmi === 'string' ? route.query.hdmi : config.outputDeviceId
@@ -245,6 +246,7 @@ const acousticHints = computed(() => route.path === '/measure' || inspecting.val
 const advice = computed(() => scan.value ? suggestTargets(scan.value, acousticHints.value) : {targets: [], hints: [], checked: acousticHints.value})
 const canCompare = computed(() => !!advice.value.targets.length && (!overlay.value || inspecting.value)
   && !isCompletePage.value && !isAccountPage.value && !isChannelVerificationPage.value
+  && !isMicrophonePage.value
   && !speakerScene.value.activeChannels?.length && !speakerScene.value.measurementMarkers?.length)
 const sceneHints = computed(() => canCompare.value && showTargets.value
   ? [...advice.value.checked, ...advice.value.hints] : advice.value.checked)
@@ -339,7 +341,7 @@ function routeFrameClass(path: string) {
   isolation: isolate;
 }
 .workspace.scene-home {
-  background: radial-gradient(ellipse 72% 58% at 50% 43%, #fbfdff 0%, #f2f6fe 48%, #eaf1fc 100%);
+  background: var(--scene-canvas);
 }
 .workspace > .scene.embedded {
   position: absolute;
@@ -378,7 +380,13 @@ function routeFrameClass(path: string) {
   bottom: 62px;
 }
 .workspace.scene-wizard.is-channel-verification {
-  background: radial-gradient(ellipse 78% 68% at 50% 43%, #fbfdff 0%, #eff4fd 52%, #e9effb 100%);
+  background: var(--scene-canvas);
+}
+.workspace.is-connect-page {
+  background: var(--scene-canvas);
+}
+.workspace.scene-wizard.is-placement-page {
+  background: var(--scene-canvas);
 }
 .workspace.scene-wizard.is-channel-verification > .scene {
   --callout-bottom: 20px;
@@ -387,6 +395,24 @@ function routeFrameClass(path: string) {
   right: 0;
   bottom: 54px;
   transform: none;
+}
+.workspace.scene-wizard.is-placement-page > .scene {
+  --callout-bottom: 0px;
+  left: 0;
+  top: 145px;
+  right: 0;
+  bottom: 185px;
+  transform: none;
+}
+.workspace.scene-wizard.is-placement-page:has(.wizard-container.placement-passed) > .scene,
+.workspace.scene-wizard.is-placement-page:has(.wizard-container.placement-warning) > .scene {
+  top: 175px;
+  bottom: 205px;
+}
+.workspace.scene-wizard.is-placement-page:has(.wizard-container.placement-failed) > .scene {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
 }
 .workspace.scene-chart > .scene {
   --callout-bottom: 12px;
@@ -526,9 +552,8 @@ function routeFrameClass(path: string) {
   gap: 8px;
   padding: 5px 12px;
   border: 1px solid var(--metro-border, #c5d2e0);
-  border-radius: 17px;
+  border-radius: 5px;
   background: var(--metro-surface, #fff);
-  box-shadow: 0 2px 8px rgba(16, 42, 67, 0.08);
   color: var(--metro-text, #102a43);
   cursor: pointer;
   font-size: 11px;
@@ -572,7 +597,7 @@ function routeFrameClass(path: string) {
 .version-tag {
   flex: none;
   padding: 2px 7px;
-  border-radius: 10px;
+  border-radius: 5px;
   background: rgba(10, 100, 200, 0.1);
   color: inherit;
   font-variant-numeric: tabular-nums;
@@ -588,7 +613,7 @@ function routeFrameClass(path: string) {
 .version-cta {
   flex: none;
   padding: 2px 8px;
-  border-radius: 10px;
+  border-radius: 5px;
   background: #fff;
   color: #0a64c8;
   font-weight: 700;
@@ -636,11 +661,11 @@ function routeFrameClass(path: string) {
 .home-tools .account-entry svg,
 .home-tools .version-icon {
   flex: none;
-  width: clamp(18px, 1.6vw, 22px);
-  height: clamp(18px, 1.6vw, 22px);
+  width: clamp(16px, 1.4vw, 18px);
+  height: clamp(16px, 1.4vw, 18px);
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.65;
+  stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -684,7 +709,7 @@ function routeFrameClass(path: string) {
   background: transparent;
   color: inherit;
 }
-.global-tools.home-tools .version-icon { width: clamp(18px, 1.6vw, 22px); height: clamp(18px, 1.6vw, 22px); }
+.global-tools.home-tools .version-icon { width: clamp(16px, 1.4vw, 18px); height: clamp(16px, 1.4vw, 18px); }
 .home-update-dot {
   flex: none;
   width: 6px;

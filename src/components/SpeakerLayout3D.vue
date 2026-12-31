@@ -1,12 +1,18 @@
 <template>
   <section
     class="speaker-layout"
-    :class="{ compact, embedded }"
+    :class="{
+      compact,
+      embedded,
+      'placement-mode': placementMode,
+      'placement-result-mode': placementResultMode,
+      'placement-result-passed': placementPassed,
+      'placement-result-warning': placementResultMode && !placementPassed,
+    }"
     :aria-label="sceneDescription"
   >
     <header v-if="!embedded">
       <div>
-        <span class="eyebrow">空间布局模型</span>
         <strong>{{ sceneLayoutData.label }}</strong>
         <p>{{ sceneLayoutData.description }}</p>
       </div>
@@ -24,7 +30,7 @@
       ></canvas>
 
       <div
-        v-if="embedded && !renderError"
+        v-if="embedded && !renderError && !placementResultMode"
         class="scene-hotspots"
         role="group"
         :aria-label="verificationMode ? '选择音箱试听' : '选择音箱'"
@@ -68,7 +74,73 @@
         </span>
       </div>
 
-      <div v-if="waveformActive" class="waveform-ring" aria-hidden="true">
+      <div
+        v-if="placementResultMode && !renderError && placementLabelSpeakers.length"
+        class="placement-result-markers"
+        role="group"
+        aria-label="音箱摆位结果"
+      >
+        <button
+          v-for="speaker in placementLabelSpeakers"
+          :key="speaker.id"
+          type="button"
+          class="placement-result-marker"
+          :class="{
+            'has-bubble': inspectionChannel !== speaker.id && !!placementBubbleFor(speaker.id),
+            'tone-balance': placementBubbleFor(speaker.id)?.tone === 'balance',
+            'tone-placement': placementBubbleFor(speaker.id)?.tone === 'placement',
+            expanded: inspectionChannel === speaker.id,
+          }"
+          :style="placementLabelPositions[speaker.id] ?? fallbackPlacementLabelPosition(speaker)"
+          :aria-expanded="inspectionChannel === speaker.id"
+          :aria-label="
+            placementBubbleFor(speaker.id)?.ariaLabel
+              ?? `${placementDisplayName(speaker)}，查看摆位结果详情`
+          "
+          @click="togglePlacementResultInspection(speaker.id)"
+        >
+          <span v-if="inspectionChannel === speaker.id" class="placement-marker-label">{{ placementDisplayName(speaker) }}</span>
+          <template v-else-if="placementBubbleFor(speaker.id)">
+            <span class="placement-marker-caption">{{ placementDisplayName(speaker) }}</span>
+            <span class="placement-marker-action">
+              <span>{{ placementBubbleFor(speaker.id)?.action }}</span>
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="m6 3.5 4.5 4.5L6 12.5" />
+              </svg>
+            </span>
+          </template>
+          <span v-else class="placement-marker-passed">
+            <span class="placement-marker-check" aria-hidden="true">
+              <svg viewBox="0 0 20 20">
+                <circle cx="10" cy="10" r="9" />
+                <path d="m5.4 10.2 3.1 3.2 6.1-6.8" />
+              </svg>
+            </span>
+            <span class="placement-marker-label">{{ placementDisplayName(speaker) }}</span>
+          </span>
+        </button>
+      </div>
+
+      <div
+        v-else-if="placementMode && !renderError && placementLabelSpeakers.length"
+        class="placement-labels"
+        aria-hidden="true"
+      >
+        <span
+          v-for="speaker in placementLabelSpeakers"
+          :key="speaker.id"
+          class="placement-label"
+          :class="{
+            active: effectiveActiveChannels.includes(speaker.id),
+            subdued: effectiveActiveChannels.length > 0 && !effectiveActiveChannels.includes(speaker.id),
+          }"
+          :style="placementLabelPositions[speaker.id] ?? fallbackPlacementLabelPosition(speaker)"
+        >
+          {{ placementDisplayName(speaker) }}
+        </span>
+      </div>
+
+      <div v-if="waveformActive && !placementMode" class="waveform-ring" aria-hidden="true">
         <i v-for="index in 36" :key="index" :style="waveformBarStyle(index)"></i>
       </div>
 
@@ -107,13 +179,41 @@
             inspected: inspectionChannel === speaker.id,
             'verification-selected': verificationMode && props.verificationSpeakerId === speaker.id,
             verified: verificationMode && isVerificationVerified(speaker.id),
+            'placement-hero': placementMode && isPlacementHeroChannel(speaker.id),
+            'placement-muted': placementMode
+              && !isPlacementHeroChannel(speaker.id)
+              && !effectiveActiveChannels.includes(speaker.id),
+            'placement-tone-passed': placementToneFor(speaker.id) === 'passed',
+            'placement-tone-balance': placementToneFor(speaker.id) === 'balance',
+            'placement-tone-placement': placementToneFor(speaker.id) === 'placement',
           }"
-          :style="fallbackPosition(speaker.position)"
+          :style="fallbackSpeakerPosition(speaker)"
           :disabled="!canActivateSpeaker"
           :aria-label="speakerAccessibleLabel(speaker)"
           @click="activateSpeaker(speaker.id)"
         >
-          {{ speaker.shortLabel }}
+          <template v-if="placementResultMode && isPlacementHeroChannel(speaker.id)">
+            <span
+              v-if="placementBubbleFor(speaker.id)"
+              class="fallback-result-bubble"
+              :class="`tone-${placementBubbleFor(speaker.id)?.tone}`"
+            >
+              <span>{{ placementDisplayName(speaker) }}</span>
+              <strong>{{ placementBubbleFor(speaker.id)?.action }}</strong>
+            </span>
+            <span v-else class="fallback-placement-name">
+              <span class="placement-marker-check" aria-hidden="true">
+                <svg viewBox="0 0 20 20">
+                  <circle cx="10" cy="10" r="9" />
+                  <path d="m5.4 10.2 3.1 3.2 6.1-6.8" />
+                </svg>
+              </span>
+              <span class="fallback-passed-label">{{ placementDisplayName(speaker) }}</span>
+            </span>
+          </template>
+          <template v-else>
+            {{ placementMode && isPlacementHeroChannel(speaker.id) ? placementDisplayName(speaker) : speaker.shortLabel }}
+          </template>
           <span
             v-if="verificationMode && props.verificationSpeakerId === speaker.id"
             class="fallback-bubble"
@@ -131,29 +231,97 @@
         </button>
       </div>
 
-      <button
-        v-for="speaker in suggestedSpeakers"
-        :key="speaker.id"
-        type="button"
-        class="placement-pin"
-        :style="pinPositions[speaker.id] ?? fallbackPosition(speaker.position)"
-        :aria-label="speaker.label + '摆位建议'"
-        :aria-expanded="inspectionChannel === speaker.id"
-        @click="selectInspection(speaker.id, true)"
+      <template v-if="!placementResultMode">
+        <button
+          v-for="speaker in suggestedSpeakers"
+          :key="speaker.id"
+          type="button"
+          class="placement-pin"
+          :style="pinPositions[speaker.id] ?? fallbackPosition(speaker.position)"
+          :aria-label="speaker.label + '摆位建议'"
+          :aria-expanded="inspectionChannel === speaker.id"
+          @click="selectInspection(speaker.id, true)"
+        >
+          <svg v-for="action in actionsFor(speaker.id)" :key="action" width="18" height="18"
+            viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path v-if="action === 'rotate'" d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/>
+            <path v-else d="M2 12h20M7 7l-5 5 5 5M17 7l5 5-5 5"/>
+          </svg>
+        </button>
+        <aside v-if="inspectedSpeaker && selectedHints.length" class="placement-note" aria-live="polite">
+          <button
+            type="button"
+            class="placement-note-close"
+            aria-label="关闭摆位建议"
+            @click="selectInspection(inspectedSpeaker.id)"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 6l12 12M18 6 6 18" />
+            </svg>
+          </button>
+          <strong>{{ inspectedSpeaker.label }} · 摆位建议</strong>
+          <p v-for="item in selectedHints" :key="item.text">{{ item.text }}</p>
+        </aside>
+      </template>
+
+      <aside
+        v-if="placementResultMode && selectedPlacementDetail"
+        ref="placementDetailElement"
+        class="placement-result-detail"
+        :class="`tone-${selectedPlacementDetail.tone}`"
+        :style="placementDetailPosition"
+        aria-live="polite"
+        role="dialog"
+        :aria-label="`${selectedPlacementDetail.title}测量结果与调整建议`"
       >
-        <svg v-for="action in actionsFor(speaker.id)" :key="action" width="18" height="18"
-          viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-          <path v-if="action === 'rotate'" d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/>
-          <path v-else d="M2 12h20M7 7l-5 5 5 5M17 7l5 5-5 5"/>
-        </svg>
-      </button>
-      <aside v-if="inspectedSpeaker && selectedHints.length" class="placement-note" aria-live="polite">
-        <button type="button" aria-label="关闭摆位建议" @click="selectInspection(inspectedSpeaker.id)">×</button>
-        <strong>{{ inspectedSpeaker.label }} · 摆位建议</strong>
-        <p v-for="item in selectedHints" :key="item.text">{{ item.text }}</p>
+        <button
+          type="button"
+          class="placement-result-detail-close"
+          aria-label="关闭详细建议"
+          @click="closePlacementResultDetail"
+        >
+          <svg viewBox="0 0 20 20" aria-hidden="true">
+            <path d="m5 5 10 10M15 5 5 15" />
+          </svg>
+        </button>
+        <div class="placement-result-detail-heading">
+          <span class="placement-detail-cabinet" aria-hidden="true">
+            <svg viewBox="0 0 24 24" focusable="false">
+              <rect x="5" y="2.5" width="14" height="19" rx="3" />
+              <circle cx="12" cy="8" r="2.2" />
+              <circle cx="12" cy="15.5" r="3.2" />
+            </svg>
+          </span>
+          <strong>{{ selectedPlacementDetail.title }}</strong>
+        </div>
+        <p class="placement-detail-metric">{{ selectedPlacementDetail.metric }}</p>
+        <div
+          v-for="(row, index) in selectedPlacementDetail.advice"
+          :key="`${selectedPlacementDetail.name}-advice-${index}`"
+          class="placement-detail-advice"
+        >
+          <span class="placement-detail-advice-icon" aria-hidden="true">
+            <svg v-if="row.icon === 'knob'" viewBox="0 0 20 20" focusable="false">
+              <circle cx="10" cy="10" r="7" />
+              <path d="M10 10V5.8" />
+              <path d="M10 2.7v1.1M17.3 10h-1.1M10 17.3v-1.1M2.7 10h1.1" />
+            </svg>
+            <svg v-else viewBox="0 0 20 20" focusable="false">
+              <path d="M3.4 13.8 13.8 3.4l2.8 2.8L6.2 16.6Z" />
+              <path d="m6.5 11.2 1.3 1.3M9.1 8.6l1.3 1.3M11.7 6l1.3 1.3" />
+            </svg>
+          </span>
+          <span>{{ row.text }}</span>
+        </div>
+        <div v-if="selectedPlacementDetail.trim" class="placement-detail-trim">
+          <span class="placement-detail-trim-label">{{ selectedPlacementDetail.trim.label }}</span>
+          <strong class="placement-detail-trim-value">{{ selectedPlacementDetail.trim.value }}</strong>
+        </div>
       </aside>
-      <div v-else
-        v-show="!verificationMode && (!embedded || activeSpeakers.length > 0 || inspectedSpeaker)"
+
+      <div v-if="!placementResultMode && !(inspectedSpeaker && selectedHints.length)"
+        v-show="!verificationMode && !placementMode && (!embedded || activeSpeakers.length > 0 || inspectedSpeaker)"
         class="active-callout"
         aria-live="polite"
       >
@@ -187,8 +355,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { PlacementHint } from '../models/placementAdvice'
+import type { JointPair, JointResult, JointSpeaker } from '../models/jointPlacement'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js'
@@ -214,7 +383,9 @@ const props = withDefaults(defineProps<{
   activeChannels?: SpeakerChannelId[]
   inactiveChannels?: SpeakerChannelId[]
   placementHints?: PlacementHint[]
+  placementSummary?: JointResult
   measurementMarkers?: MeasurementMarker[]
+  placementMode?: boolean
   compact?: boolean
   embedded?: boolean
   showAngles?: boolean
@@ -231,6 +402,7 @@ const props = withDefaults(defineProps<{
   inactiveChannels: () => [],
   placementHints: () => [],
   measurementMarkers: () => [],
+  placementMode: false,
   compact: false,
   embedded: false,
   showAngles: false,
@@ -309,6 +481,35 @@ const hotspotPositions = ref<Record<string, { left: string, top: string }>>({})
 const bubblePositions = ref<Record<string, { left: string, top: string }>>({})
 const checkPositions = ref<Record<string, { left: string, top: string }>>({})
 let waveformTimer: number | null = null
+type PlacementTone = 'setup' | 'passed' | 'balance' | 'placement'
+interface PlacementBubble {
+  tone: 'balance' | 'placement'
+  action: string
+  ariaLabel: string
+}
+interface PlacementAdviceRow {
+  icon: 'knob' | 'ruler'
+  text: string
+}
+interface PlacementTrimAdvice {
+  label: string
+  value: string
+}
+interface PlacementDetail {
+  tone: PlacementTone
+  name: string
+  title: string
+  metric: string
+  advice: PlacementAdviceRow[]
+  trim?: PlacementTrimAdvice
+}
+const PLACEMENT_BLUE = 0x0092fe
+const PLACEMENT_GREEN = 0x2eb89c
+const PLACEMENT_AMBER = 0xf8b015
+const placementResultMode = computed(() => (
+  props.placementMode && !!props.placementSummary
+))
+const placementPassed = computed(() => !!props.placementSummary?.passed)
 const layoutData = computed(() => speakerLayouts[props.layout])
 const scanData = computed(() => props.roomScan ?? null)
 const sceneLayoutData = computed(() => {
@@ -340,7 +541,9 @@ function speakerMetadata(id: SpeakerChannelId): SpeakerPlacement {
 }
 const renderedSpeakers = computed<DisplaySpeaker[]>(() => {
   const scan = scanData.value
-  if (!scan) return sceneLayoutData.value.speakers.map(speaker => ({ ...speaker }))
+  if (!scan || props.placementMode) {
+    return sceneLayoutData.value.speakers.map(speaker => ({ ...speaker }))
+  }
   const seen = new Set<SpeakerChannelId>()
   return scan.speakers.flatMap((speaker) => {
     if (seen.has(speaker.id)) return []
@@ -411,12 +614,88 @@ function isVerificationVerified(id: SpeakerChannelId) {
 function verificationDisplayName(speaker: Pick<SpeakerPlacement, 'label'>) {
   return speaker.label.replace(/音箱$/, '')
 }
+function placementDisplayName(speaker: Pick<SpeakerPlacement, 'label'>) {
+  return speaker.label.replace(/音箱$/, '')
+}
+function isJointMeasuredSpeaker(speaker: Pick<SpeakerPlacement, 'id' | 'kind'>) {
+  return speaker.kind !== 'subwoofer' && speaker.id !== 'subwoofer'
+}
+function isJointMeasuredChannel(id: SpeakerChannelId) {
+  const speaker = speakerMetadata(id)
+  return isJointMeasuredSpeaker(speaker)
+}
+function isPlacementHeroChannel(id: SpeakerChannelId) {
+  return isJointMeasuredChannel(id)
+}
+function jointSpeakerFor(id: SpeakerChannelId): JointSpeaker | null {
+  return props.placementSummary?.speakers.find(speaker => speaker.id === id) ?? null
+}
+function jointPairFor(id: SpeakerChannelId): JointPair | null {
+  return props.placementSummary?.pairs.find(
+    pair => pair.left === id || pair.right === id,
+  ) ?? null
+}
+function balanceTrimFor(id: SpeakerChannelId) {
+  const trim = jointSpeakerFor(id)?.trimDb ?? 0
+  return Number.isFinite(trim) && trim < -0.05 ? Math.abs(trim) : 0
+}
+function placementNeedsCheck(id: SpeakerChannelId) {
+  return !!jointSpeakerFor(id)?.needsCheck
+}
+function placementToneFor(id: SpeakerChannelId): PlacementTone | null {
+  if (!props.placementMode) return null
+  if (!props.placementSummary) return 'setup'
+  const bubble = placementBubbleFor(id)
+  if (bubble) return bubble.tone
+  if (placementNeedsCheck(id)) return 'placement'
+  return 'passed'
+}
+function placementBubbleFor(id: SpeakerChannelId): PlacementBubble | null {
+  if (!placementResultMode.value || !isPlacementHeroChannel(id)) return null
+  const name = placementDisplayName(speakerMetadata(id))
+  const trim = balanceTrimFor(id)
+  if (trim > 0.05) {
+    const action = `建议衰减 ${trim.toFixed(1)} dB`
+    return {
+      tone: 'balance',
+      action,
+      ariaLabel: `${name}，${action}，查看详细建议`,
+    }
+  }
+  if (placementNeedsCheck(id)) {
+    return {
+      tone: 'placement',
+      action: '检查摆位',
+      ariaLabel: `${name}，检查摆位，查看详细建议`,
+    }
+  }
+  return null
+}
+function placementColorForTone(tone: PlacementTone | null, active = false) {
+  if (tone === 'passed') return PLACEMENT_GREEN
+  if (tone === 'placement') return PLACEMENT_AMBER
+  return active ? 0x0067ff : PLACEMENT_BLUE
+}
+function placementGuideColorForTone(tone: PlacementTone | null) {
+  if (tone === 'placement') return PLACEMENT_AMBER
+  if (tone === 'passed') return PLACEMENT_GREEN
+  return PLACEMENT_BLUE
+}
 function speakerAccessibleLabel(speaker: DisplaySpeaker) {
+  if (placementResultMode.value && isPlacementHeroChannel(speaker.id)) {
+    return placementBubbleFor(speaker.id)?.ariaLabel ?? `${placementDisplayName(speaker)}，查看摆位结果详情`
+  }
   if (!props.verificationMode) return speaker.label
   const status = isVerificationVerified(speaker.id) ? '，已确认' : ''
   return `${verificationDisplayName(speaker)}${status}，按回车或空格试听`
 }
 const pinPositions = ref<Record<string, { left: string, top: string }>>({})
+const placementLabelPositions = ref<Record<string, { left: string, top: string }>>({})
+const placementDetailElement = ref<HTMLElement | null>(null)
+const placementDetailPosition = ref<Record<string, string>>({})
+const placementDetailSide = ref<'left' | 'right' | null>(null)
+let placementDetailAnchor: { x: number, y: number, width: number, height: number } | null = null
+let placementDetailAnchorChannel: SpeakerChannelId | null = null
 function projectPins(view: THREE.Camera) {
   if (!suggestedSpeakers.value.length) {
     if (Object.keys(pinPositions.value).length) pinPositions.value = {}
@@ -435,6 +714,286 @@ function projectPins(view: THREE.Camera) {
     }
   }
   pinPositions.value = positions
+}
+function placementAnchorForSpeaker(
+  view: THREE.Camera,
+  speaker: DisplaySpeaker,
+) {
+  const stageHeight = Math.max(1, stage.value?.clientHeight ?? 320)
+  const stageWidth = Math.max(1, stage.value?.clientWidth ?? 520)
+  const dimensions = dimensionsForSpeaker(speaker.kind)
+  const x = speaker.scan?.x ?? speaker.position[0]
+  const z = speaker.scan?.z ?? speaker.position[2]
+  const bodyTop = SPEAKER_BODY_BOTTOM + dimensions.height
+  const centerTop = new THREE.Vector3(x, bodyTop, z).project(view)
+  const centerBottom = new THREE.Vector3(x, SPEAKER_BODY_BOTTOM, z).project(view)
+  const leftEdge = new THREE.Vector3(
+    x - dimensions.width / 2,
+    SPEAKER_BODY_BOTTOM + dimensions.height * 0.55,
+    z,
+  ).project(view)
+  const rightEdge = new THREE.Vector3(
+    x + dimensions.width / 2,
+    SPEAKER_BODY_BOTTOM + dimensions.height * 0.55,
+    z,
+  ).project(view)
+  const speakerCenterX = (centerTop.x * 0.5 + 0.5) * stageWidth
+  const speakerTop = (0.5 - centerTop.y * 0.5) * stageHeight
+  const speakerBottom = (0.5 - centerBottom.y * 0.5) * stageHeight
+  return {
+    x: speakerCenterX,
+    y: (speakerTop + speakerBottom) / 2,
+    width: Math.max(24, Math.abs(rightEdge.x - leftEdge.x) * stageWidth / 2),
+    height: Math.max(32, Math.abs(speakerBottom - speakerTop)),
+    top: speakerTop,
+    bottom: speakerBottom,
+  }
+}
+function projectPlacementLabels(view: THREE.Camera) {
+  if (!props.placementMode || !placementLabelSpeakers.value.length) {
+    if (Object.keys(placementLabelPositions.value).length) placementLabelPositions.value = {}
+    placementDetailAnchor = null
+    placementDetailAnchorChannel = null
+    return
+  }
+  const stageHeight = Math.max(1, stage.value?.clientHeight ?? 320)
+  const stageWidth = Math.max(1, stage.value?.clientWidth ?? 520)
+  const minimumTop = placementResultMode.value
+    ? Math.min(46, Math.max(18, stageHeight * 0.1))
+    : Math.min(28, Math.max(10, stageHeight * 0.04))
+  const positions: typeof placementLabelPositions.value = {}
+  const markerBoxes: Array<{
+    id: SpeakerChannelId
+    left: number
+    right: number
+    top: number
+    bottom: number
+  }> = []
+  for (const speaker of placementLabelSpeakers.value) {
+    const dimensions = dimensionsForSpeaker(speaker.kind)
+    const x = speaker.scan?.x ?? speaker.position[0]
+    const z = speaker.scan?.z ?? speaker.position[2]
+    const topY = (
+      speaker.scan?.y
+      ?? SPEAKER_BODY_BOTTOM + dimensions.height
+    ) + 0.25
+    const point = new THREE.Vector3(x, topY, z).project(view)
+    const rawTop = (0.5 - point.y * 0.5) * stageHeight
+    const projectedX = Math.max(6, Math.min(94, (point.x * 0.5 + 0.5) * 100))
+    const anchor = placementAnchorForSpeaker(view, speaker)
+    const speakerCenterX = anchor.x
+    const speakerTop = anchor.top
+    const speakerWidth = anchor.width
+    const hasBubble = placementResultMode.value && inspectionChannel.value !== speaker.id && !!placementBubbleFor(speaker.id)
+    let markerLeft: number
+    let markerBottom: number
+    let markerWidth: number
+    let markerHeight: number
+    if (hasBubble) {
+      const bubbleWidth = Math.max(140, Math.min(228, stageWidth * 0.166))
+      markerWidth = bubbleWidth
+      markerHeight = stageWidth < 1000 ? 39 : 72
+      if (speaker.id === 'center') {
+        markerLeft = speakerCenterX
+        markerBottom = Math.max(
+          minimumTop,
+          Math.min(stageHeight - 5, rawTop),
+        )
+      } else {
+        const gap = stageWidth < 1000 ? 8 : 10
+        const margin = 8
+        const speakerLeft = speakerCenterX - speakerWidth / 2
+        const speakerRight = speakerCenterX + speakerWidth / 2
+        const preferLeft = speakerCenterX <= stageWidth / 2
+        let bubbleLeft = preferLeft
+          ? speakerLeft - gap - bubbleWidth
+          : speakerRight + gap
+        if (bubbleLeft < margin || bubbleLeft + bubbleWidth > stageWidth - margin) {
+          bubbleLeft = preferLeft
+            ? speakerRight + gap
+            : speakerLeft - gap - bubbleWidth
+        }
+        bubbleLeft = Math.max(
+          margin,
+          Math.min(stageWidth - margin - bubbleWidth, bubbleLeft),
+        )
+        const bubbleBottomOffset = stageWidth < 1000 ? 26 : 64
+        markerLeft = bubbleLeft + bubbleWidth / 2
+        markerBottom = Math.max(
+          12,
+          Math.min(stageHeight - 5, speakerTop + bubbleBottomOffset),
+        )
+      }
+    } else {
+      markerLeft = projectedX / 100 * stageWidth
+      markerBottom = Math.max(minimumTop, Math.min(stageHeight - 5, rawTop))
+      if (placementResultMode.value) {
+        if (inspectionChannel.value === speaker.id) {
+          const fontSize = stageWidth < 1000 ? 16 : 23
+          markerWidth = placementDisplayName(speaker).length * fontSize + 16
+          markerHeight = fontSize * 1.15 + 8
+        } else {
+          const checkSize = stageWidth < 1000 ? 16 : 19
+          markerWidth = checkSize + 16
+          markerHeight = checkSize + 8
+        }
+      } else {
+        markerWidth = 0
+        markerHeight = 0
+      }
+    }
+    if (placementResultMode.value) {
+      markerBoxes.push({
+        id: speaker.id,
+        left: markerLeft - markerWidth / 2,
+        right: markerLeft + markerWidth / 2,
+        top: markerBottom - markerHeight,
+        bottom: markerBottom,
+      })
+    } else {
+      positions[speaker.id] = {
+        left: `${projectedX}%`,
+        top: `${Math.max(minimumTop, Math.min(stageHeight - 5, rawTop))}px`,
+      }
+    }
+    if (speaker.id === inspectionChannel.value && placementResultMode.value) {
+      placementDetailAnchor = {
+        x: anchor.x,
+        y: anchor.y,
+        width: anchor.width,
+        height: anchor.height,
+      }
+      placementDetailAnchorChannel = speaker.id
+    }
+  }
+  if (placementResultMode.value) {
+    const gap = 2
+    for (let pass = 0; pass < 3; pass += 1) {
+      for (let i = 0; i < markerBoxes.length; i += 1) {
+        for (let j = i + 1; j < markerBoxes.length; j += 1) {
+          const first = markerBoxes[i]
+          const second = markerBoxes[j]
+          const horizontalOverlap = (
+            first.left < second.right + gap
+            && first.right + gap > second.left
+          )
+          const verticalOverlap = (
+            first.top < second.bottom + gap
+            && first.bottom + gap > second.top
+          )
+          if (!horizontalOverlap || !verticalOverlap) continue
+          const lower = first.bottom >= second.bottom ? first : second
+          const upper = lower === first ? second : first
+          const shiftDown = upper.bottom + gap - lower.top
+          if (lower.bottom + shiftDown <= stageHeight - 5) {
+            lower.top += shiftDown
+            lower.bottom += shiftDown
+          } else if (upper.top - shiftDown >= 4) {
+            upper.top -= shiftDown
+            upper.bottom -= shiftDown
+          } else {
+            const shiftSide = Math.max(0, lower.right - upper.left + gap)
+            lower.left += shiftSide
+            lower.right += shiftSide
+          }
+        }
+      }
+    }
+    for (const box of markerBoxes) {
+      positions[box.id] = {
+        left: `${Math.round(box.left + (box.right - box.left) / 2)}px`,
+        top: `${Math.round(box.bottom)}px`,
+      }
+    }
+  }
+  placementLabelPositions.value = positions
+  if (placementResultMode.value && selectedPlacementDetail.value) {
+    positionPlacementDetail()
+  } else if (Object.keys(placementDetailPosition.value).length) {
+    placementDetailPosition.value = {}
+  }
+}
+
+function positionPlacementDetail() {
+  const element = placementDetailElement.value
+  const stageElement = stage.value
+  if (!element || !stageElement || !props.placementMode) return
+  const stageWidth = Math.max(1, stageElement.clientWidth)
+  const stageHeight = Math.max(1, stageElement.clientHeight)
+  const popoverWidth = element.offsetWidth || Math.min(340, stageWidth * 0.34)
+  const popoverHeight = element.offsetHeight || 132
+  const margin = 8
+  const gap = 12
+  const selectedSpeaker = inspectedPlacementSpeaker.value
+  let anchor = placementDetailAnchor
+  if (
+    selectedSpeaker
+    && camera
+    && placementDetailAnchorChannel !== selectedSpeaker.id
+  ) {
+    const fresh = placementAnchorForSpeaker(camera, selectedSpeaker)
+    anchor = { x: fresh.x, y: fresh.y, width: fresh.width, height: fresh.height }
+    placementDetailAnchor = anchor
+    placementDetailAnchorChannel = selectedSpeaker.id
+  }
+  if (!anchor) {
+    const speaker = selectedSpeaker
+    if (!speaker) return
+    const projected = fallbackPlacementLabelPosition(speaker)
+    const left = Number.parseFloat(projected.left) / 100 * stageWidth
+    const top = Number.parseFloat(projected.top) / 100 * stageHeight
+    anchor = { x: left, y: top, width: 44, height: 64 }
+  }
+  const speakerLeft = anchor.x - anchor.width / 2
+  const speakerRight = anchor.x + anchor.width / 2
+  const lockedSide = placementDetailSide.value
+  const preferLeft = anchor.x <= stageWidth / 2
+  const leftSpace = speakerLeft - gap - margin
+  const rightSpace = stageWidth - speakerRight - gap - margin
+  let side: 'left' | 'right' = lockedSide ?? (preferLeft ? 'left' : 'right')
+  if (!lockedSide) {
+    if (side === 'left' && leftSpace < popoverWidth && rightSpace >= popoverWidth) {
+      side = 'right'
+    } else if (side === 'right' && rightSpace < popoverWidth && leftSpace >= popoverWidth) {
+      side = 'left'
+    } else if (leftSpace < popoverWidth && rightSpace < popoverWidth) {
+      side = leftSpace >= rightSpace ? 'left' : 'right'
+    }
+  }
+  const preferredLeft = side === 'left'
+    ? speakerLeft - gap - popoverWidth
+    : speakerRight + gap
+  const left = Math.max(
+    margin,
+    Math.min(stageWidth - margin - popoverWidth, preferredLeft),
+  )
+  const minTop = margin
+  const maxTop = Math.max(minTop, stageHeight - popoverHeight - margin)
+  const top = Math.max(minTop, Math.min(maxTop, anchor.y - popoverHeight / 2))
+  const nextLeft = `${Math.round(left)}px`
+  const nextTop = `${Math.round(top)}px`
+  if (
+    placementDetailPosition.value.left !== nextLeft
+    || placementDetailPosition.value.top !== nextTop
+  ) {
+    placementDetailPosition.value = {
+      left: nextLeft,
+      top: nextTop,
+    }
+  }
+}
+
+function preferredPlacementDetailSide(
+  channelId: SpeakerChannelId | null,
+): 'left' | 'right' {
+  if (!channelId) return 'right'
+  const speaker = sceneLayoutData.value.speakers.find(
+    item => item.id === channelId,
+  )
+  if (!speaker) return 'right'
+  if (speaker.position[0] < -0.15) return 'left'
+  if (speaker.position[0] > 0.15) return 'right'
+  return 'right'
 }
 const readoutPositions = ref<Record<string, { left: string, top: string }>>({})
 function projectReadouts(view: THREE.Camera) {
@@ -518,6 +1077,11 @@ const effectiveActiveChannels = computed<SpeakerChannelId[]>(() => (
     ),
   )
 ))
+const placementLabelSpeakers = computed(() => (
+  props.placementMode
+    ? renderedSpeakers.value.filter(speaker => isPlacementHeroChannel(speaker.id))
+    : []
+))
 const canActivateSpeaker = computed(() => (
   !auditionBusy.value
   && !props.verificationBusy
@@ -529,6 +1093,111 @@ const activeSpeakers = computed(() => sceneLayoutData.value.speakers.filter(
 const inspectedSpeaker = computed(() => (
   sceneLayoutData.value.speakers.find((speaker) => speaker.id === inspectionChannel.value) ?? null
 ))
+const inspectedPlacementSpeaker = computed(() => (
+  placementResultMode.value
+  && inspectionChannel.value
+  && isPlacementHeroChannel(inspectionChannel.value)
+    ? inspectedSpeaker.value
+    : null
+))
+function formatMsValue(value: number) {
+  const fixed = Math.abs(value).toFixed(2)
+  return fixed.replace(/\.?0+$/, '')
+}
+function pairOtherId(pair: JointPair, id: SpeakerChannelId) {
+  return pair.left === id ? pair.right : pair.left
+}
+function pairTrimSpeaker(pair: JointPair) {
+  return [pair.left, pair.right].find(id => balanceTrimFor(id) > 0.05) ?? null
+}
+const selectedPlacementDetail = computed<PlacementDetail | null>(() => {
+  const summary = props.placementSummary
+  const speaker = inspectedPlacementSpeaker.value
+  if (!summary || !speaker) return null
+  const name = placementDisplayName(speaker)
+  const bubble = placementBubbleFor(speaker.id)
+  const record = jointSpeakerFor(speaker.id)
+  const pair = jointPairFor(speaker.id)
+  const trim = balanceTrimFor(speaker.id)
+  const needsCheck = !!record?.needsCheck
+  const tone: PlacementTone = bubble?.tone ?? (needsCheck ? 'placement' : 'passed')
+  let metric = ''
+  const advice: PlacementAdviceRow[] = []
+  let trimAdvice: PlacementTrimAdvice | undefined
+
+  if (pair) {
+    const otherName = placementDisplayName(speakerMetadata(pairOtherId(pair, speaker.id)))
+    const levelDelta = Number.isFinite(pair.levelDifferenceDb)
+      ? (pair.left === speaker.id ? pair.levelDifferenceDb : -pair.levelDifferenceDb)
+      : 0
+    const arrivalDelta = Number.isFinite(pair.arrivalDifferenceMs)
+      ? (pair.left === speaker.id ? pair.arrivalDifferenceMs : -pair.arrivalDifferenceMs)
+      : 0
+    const levelText = Math.abs(levelDelta) < 0.05
+      ? `与${otherName}电平一致`
+      : `比${otherName}${levelDelta > 0 ? '高' : '低'} ${Math.abs(levelDelta).toFixed(1)} dB`
+    const arrivalText = Math.abs(arrivalDelta) < 0.05
+      ? '同时到达'
+      : `${arrivalDelta > 0 ? '晚到' : '早到'} ${formatMsValue(arrivalDelta)} ms`
+    metric = `${levelText}，${arrivalText}`
+    if (needsCheck) {
+      advice.push(
+        { icon: 'knob', text: '先核对功放增益和延时，' },
+        { icon: 'ruler', text: '再检查遮挡、距离与朝向。' },
+      )
+    } else if (pair.passed && trim <= 0.05) {
+      advice.push({
+        icon: 'ruler',
+        text: '当前摆位与到达时间均在允许范围，无需调整。',
+      })
+    } else {
+      advice.push({
+        icon: 'ruler',
+        text: '当前摆位基本平衡，可按配平建议微调较响声道。',
+      })
+    }
+    const trimId = pairTrimSpeaker(pair)
+    if (trimId) {
+      const trimName = placementDisplayName(speakerMetadata(trimId))
+      const trimValue = balanceTrimFor(trimId)
+      trimAdvice = {
+        label: '软件配平建议',
+        value: `${trimName}衰减 ${trimValue.toFixed(1)} dB`,
+      }
+    }
+  } else {
+    const repeatability = record?.timing.repeatability_ms
+    metric = Number.isFinite(repeatability)
+      ? `相对到达重复性 ${formatMsValue(repeatability ?? 0)} ms`
+      : '已完成本声道联合检查'
+    if (needsCheck) {
+      advice.push(
+        { icon: 'knob', text: '先核对功放增益和延时，' },
+        { icon: 'ruler', text: '再检查遮挡、距离与朝向。' },
+      )
+    } else {
+      advice.push({
+        icon: 'ruler',
+        text: '当前声道频响与到达质量正常，无需调整。',
+      })
+    }
+    if (trim > 0.05) {
+      trimAdvice = {
+        label: '软件配平建议',
+        value: `${name}衰减 ${trim.toFixed(1)} dB`,
+      }
+    }
+  }
+
+  return {
+    tone,
+    name,
+    title: name,
+    metric,
+    advice,
+    trim: trimAdvice,
+  }
+})
 const activeTitle = computed(() => (
   props.activeChannels.length ? '当前测试' : inspectedSpeaker.value ? '模型检查' : '等待开始'
 ))
@@ -565,6 +1234,18 @@ let layoutTransition: LayoutTransition | null = null
 let woodTexture: THREE.CanvasTexture | null = null
 let contactShadowTexture: THREE.CanvasTexture | null = null
 let cameraUserMoved = false
+interface PlacementCameraPose {
+  position: THREE.Vector3
+  target: THREE.Vector3
+  zoom: number
+}
+interface PlacementCameraAnimation {
+  from: PlacementCameraPose
+  to: PlacementCameraPose
+  startedAt: number
+  duration: number
+}
+let placementCameraAnimation: PlacementCameraAnimation | null = null
 const visuals = new Map<SpeakerChannelId, SpeakerVisual>()
 const pickTargets: THREE.Object3D[] = []
 const raycaster = new THREE.Raycaster()
@@ -572,6 +1253,7 @@ const pointer = new THREE.Vector2()
 const HIGHLIGHT_PULSE_DURATION = 820
 const LAYOUT_TRANSITION_DURATION = 560
 const LAYOUT_TRANSITION_STAGGER = 54
+const PLACEMENT_CAMERA_DURATION = 300
 const SPEAKER_ENTER_OFFSET = 0.11
 const SPEAKER_ENTER_SCALE = 0.9
 const SPEAKER_BODY_BOTTOM = 0.06
@@ -583,8 +1265,117 @@ function dimensionsForSpeaker(kind: SpeakerPlacement['kind']) {
   return { width: 0.5, height: 1.2, depth: 0.45 }
 }
 
+function placementBaselineCameraPose(): PlacementCameraPose {
+  const resultMode = placementResultMode.value
+  return {
+    position: new THREE.Vector3(0, 30, 50),
+    target: new THREE.Vector3(0, resultMode ? 0.25 : 0.4, 0),
+    zoom: resultMode ? 5 : 5.5,
+  }
+}
+
+function placementFocusCameraPose(
+  channelId: SpeakerChannelId | null,
+): PlacementCameraPose {
+  const baseline = placementBaselineCameraPose()
+  if (!placementResultMode.value || !channelId) return baseline
+  const speaker = sceneLayoutData.value.speakers.find(
+    item => item.id === channelId,
+  )
+  if (!speaker) return baseline
+  const panX = speaker.position[0] * 0.2
+  const panZ = speaker.position[2] * 0.12
+  const target = new THREE.Vector3(panX, baseline.target.y, panZ)
+  const position = new THREE.Vector3(
+    panX,
+    baseline.position.y,
+    baseline.position.z,
+  ).lerp(target, 0.028)
+  return {
+    position,
+    target,
+    zoom: baseline.zoom * 1.055,
+  }
+}
+
+function setPlacementCameraPose(pose: PlacementCameraPose) {
+  if (!camera || !controls) return
+  camera.position.copy(pose.position)
+  controls.target.copy(pose.target)
+  camera.zoom = pose.zoom
+  camera.lookAt(pose.target)
+  camera.updateProjectionMatrix()
+  controls.update()
+}
+
+function applyPlacementCameraPose(keepSelection = false) {
+  if (!camera || !controls || !props.placementMode) return
+  placementCameraAnimation = null
+  controls.minDistance = 40
+  controls.maxDistance = 75
+  camera.near = 0.1
+  camera.far = 200
+  controls.enabled = false
+  cameraUserMoved = false
+  const selected = keepSelection && placementResultMode.value
+    ? inspectionChannel.value
+    : null
+  setPlacementCameraPose(placementFocusCameraPose(selected))
+}
+
+function animatePlacementCamera(channelId: SpeakerChannelId | null) {
+  if (!camera || !controls || !props.placementMode || !placementResultMode.value) return
+  const to = placementFocusCameraPose(channelId)
+  const from: PlacementCameraPose = {
+    position: camera.position.clone(),
+    target: controls.target.clone(),
+    zoom: camera.zoom,
+  }
+  if (reducedMotion) {
+    placementCameraAnimation = null
+    setPlacementCameraPose(to)
+    requestRender()
+    return
+  }
+  placementCameraAnimation = {
+    from,
+    to,
+    startedAt: window.performance.now(),
+    duration: PLACEMENT_CAMERA_DURATION,
+  }
+  requestRender()
+}
+
+function updatePlacementCamera(now: number) {
+  if (!placementCameraAnimation || !camera || !controls) return false
+  const animation = placementCameraAnimation
+  const raw = Math.min(
+    1,
+    Math.max(0, (now - animation.startedAt) / animation.duration),
+  )
+  const eased = raw < 0.5
+    ? 4 * raw * raw * raw
+    : 1 - ((-2 * raw + 2) ** 3) / 2
+  camera.position.lerpVectors(animation.from.position, animation.to.position, eased)
+  controls.target.lerpVectors(animation.from.target, animation.to.target, eased)
+  camera.zoom = animation.from.zoom
+    + (animation.to.zoom - animation.from.zoom) * eased
+  camera.lookAt(controls.target)
+  camera.updateProjectionMatrix()
+  if (raw >= 1) {
+    placementCameraAnimation = null
+    return false
+  }
+  return true
+}
+
 function applyInitialCameraPose() {
   if (!camera || !controls) return
+  if (props.placementMode) {
+    applyPlacementCameraPose()
+    return
+  }
+  placementCameraAnimation = null
   const surroundLayout = ['4.0', '5.0', '5.1'].includes(sceneLayoutData.value.id)
   camera.position.set(
     surroundLayout ? 7.6 : 6.8,
@@ -595,6 +1386,9 @@ function applyInitialCameraPose() {
   controls.minDistance = 6.4
   controls.maxDistance = 13
   if (camera) {
+    camera.zoom = props.embedded
+      ? Math.min(0.8, camera.aspect * 0.72)
+      : 1
     camera.near = 0.1
     camera.far = 120
     camera.updateProjectionMatrix()
@@ -605,6 +1399,7 @@ function applyInitialCameraPose() {
   }
   cameraUserMoved = false
   controls.update()
+  controls.enabled = true
 }
 
 function expandBoxForSpeaker(
@@ -628,6 +1423,7 @@ function expandBoxForSpeaker(
 
 function fitCameraToScene() {
   if (!camera || !controls) return
+  if (props.placementMode) return
   const hasTargets = props.showTargets && props.targets.length > 0
   if (!scanData.value && !hasTargets) return
 
@@ -887,14 +1683,14 @@ function rebuildLayout() {
   addFloor(layoutRoot)
   listenerVisual = addListener(layoutRoot)
   angleGuides = createAngleGuides()
-  angleGuides.visible = props.showAngles
+  angleGuides.visible = props.showAngles || props.placementMode
   layoutRoot.add(angleGuides)
   renderedSpeakers.value.forEach((speaker, index) => addSpeaker(layoutRoot!, speaker, index))
   syncTargetOverlay()
   startLayoutTransition()
   updateVisualStates(false)
   syncMeasurementMarkers()
-  if (scanData.value || (props.showTargets && props.targets.length)) {
+  if (!props.placementMode && (scanData.value || (props.showTargets && props.targets.length))) {
     fitCameraToScene()
   } else {
     applyInitialCameraPose()
@@ -912,11 +1708,11 @@ function addFloor(root: THREE.Group) {
   const floorRadius = Math.max(4.65, reach + 1.05)
   const gridDivisions = Math.min(72, Math.max(16, Math.ceil(floorRadius * 2 / 0.52)))
   const floorMaterial = new THREE.MeshStandardMaterial({
-    color: props.embedded ? 0xeaf3f6 : 0xe5eef2,
+    color: props.placementMode ? 0xe8edff : props.embedded ? 0xeaf3f6 : 0xe5eef2,
     metalness: 0.03,
     roughness: 0.9,
     transparent: true,
-    opacity: props.embedded ? 0.52 : 0.94,
+    opacity: props.placementMode ? 0.16 : props.embedded ? 0.52 : 0.94,
     depthWrite: false,
   })
   const floor = new THREE.Mesh(new THREE.CircleGeometry(floorRadius, 96), floorMaterial)
@@ -929,9 +1725,9 @@ function addFloor(root: THREE.Group) {
   const floorEdge = new THREE.Mesh(
     new THREE.RingGeometry(floorRadius - 0.14, floorRadius - 0.11, 96),
     new THREE.MeshBasicMaterial({
-      color: 0xa8c7d1,
+      color: props.placementMode ? 0xc9d6f6 : 0xa8c7d1,
       transparent: true,
-      opacity: props.embedded ? 0.4 : 0.56,
+      opacity: props.placementMode ? 0.18 : props.embedded ? 0.4 : 0.56,
       side: THREE.DoubleSide,
       depthWrite: false,
     }),
@@ -941,11 +1737,16 @@ function addFloor(root: THREE.Group) {
   floorEdge.renderOrder = 1
   root.add(floorEdge)
 
-  const grid = new THREE.GridHelper(floorRadius * 2, gridDivisions, 0x87b4c1, 0xb5cbd3)
+  const grid = new THREE.GridHelper(
+    floorRadius * 2,
+    gridDivisions,
+    props.placementMode ? 0xd4def7 : 0x87b4c1,
+    props.placementMode ? 0xdde5fa : 0xb5cbd3,
+  )
   const materials = Array.isArray(grid.material) ? grid.material : [grid.material]
   materials.forEach((material) => {
     material.transparent = true
-    material.opacity = props.embedded ? 0.16 : 0.24
+    material.opacity = props.placementMode ? 0.22 : props.embedded ? 0.16 : 0.24
     material.depthWrite = false
   })
   grid.position.y = -0.032
@@ -955,11 +1756,12 @@ function addFloor(root: THREE.Group) {
   const listeningRing = new THREE.Mesh(
     new THREE.RingGeometry(0.35, 0.39, 64),
     new THREE.MeshBasicMaterial({
-      color: props.embedded ? 0x147f9c : 0x147f9c,
+      color: props.placementMode ? 0x0092fe : 0x147f9c,
       transparent: true,
-      opacity: props.embedded ? 0.52 : 0.62,
+      opacity: props.placementMode ? 0.16 : props.embedded ? 0.52 : 0.62,
       side: THREE.DoubleSide,
       depthWrite: false,
+      toneMapped: props.placementMode ? false : undefined,
     }),
   )
   listeningRing.rotation.x = -Math.PI / 2
@@ -1000,7 +1802,11 @@ function addListener(root: THREE.Group) {
   head.castShadow = true
   body.add(torso, head)
 
-  const shadow = createContactShadow(1.15, 0.95, 0.28)
+  const shadow = createContactShadow(
+    props.placementMode ? 0.72 : 1.15,
+    props.placementMode ? 0.6 : 0.95,
+    props.placementMode ? 0.16 : 0.28,
+  )
   listener.add(shadow, body)
   root.add(listener)
   return {
@@ -1016,22 +1822,64 @@ function createAngleGuides() {
   const [listenerX, , listenerZ] = listenerPosition.value
   const listener = new THREE.Vector3(listenerX, 0.025, listenerZ)
   for (const speaker of renderedSpeakers.value) {
-    if (speaker.id === 'subwoofer') continue
+    if (!isJointMeasuredSpeaker(speaker)) continue
+    const isPlacementGuide = (
+      props.placementMode
+      && isPlacementHeroChannel(speaker.id)
+    )
+    const placementTone = isPlacementGuide ? placementToneFor(speaker.id) : null
     const target = new THREE.Vector3(speaker.position[0], 0.025, speaker.position[2])
     const geometry = new THREE.BufferGeometry().setFromPoints([listener, target])
     const material = new THREE.LineDashedMaterial({
-      color: 0x4b899b,
-      dashSize: 0.12,
-      gapSize: 0.1,
+      color: isPlacementGuide
+        ? placementGuideColorForTone(placementTone)
+        : 0x4b899b,
+      dashSize: isPlacementGuide ? 0.17 : 0.12,
+      gapSize: isPlacementGuide ? 0.12 : 0.1,
       transparent: true,
-      opacity: props.embedded ? 0.26 : 0.36,
+      opacity: isPlacementGuide
+        ? 0.9
+        : props.placementMode
+          ? 0.06
+          : props.embedded ? 0.26 : 0.36,
       depthWrite: false,
+      toneMapped: !isPlacementGuide,
     })
     const line = new THREE.Line(geometry, material)
     line.computeLineDistances()
+    line.renderOrder = isPlacementGuide ? 5 : 0
+    line.userData.channelId = speaker.id
+    line.userData.placementGuide = isPlacementGuide
     root.add(line)
   }
   return root
+}
+
+function syncPlacementGuideColors() {
+  if (!angleGuides) return
+  const active = effectiveActiveChannels.value
+  angleGuides.children.forEach((child) => {
+    if (!(child instanceof THREE.Line)) return
+    const id = child.userData.channelId as SpeakerChannelId | undefined
+    if (!id || !child.userData.placementGuide) return
+    const material = child.material
+    if (material instanceof THREE.LineDashedMaterial) {
+      material.color.setHex(
+        placementGuideColorForTone(placementModeToneForGuide(id)),
+      )
+      if (placementResultMode.value) {
+        material.opacity = 0.9
+      } else if (active.length) {
+        material.opacity = active.includes(id) ? 0.92 : 0.22
+      } else {
+        material.opacity = 0.58
+      }
+    }
+  })
+}
+
+function placementModeToneForGuide(id: SpeakerChannelId) {
+  return props.placementMode ? placementToneFor(id) : null
 }
 
 function markPickTarget(object: THREE.Object3D, channelId: SpeakerChannelId) {
@@ -1223,11 +2071,14 @@ function addSpeaker(root: THREE.Group, speaker: DisplaySpeaker, order: number) {
   const halo = new THREE.Mesh(
     new THREE.RingGeometry(footprint.inner, footprint.outer, 56),
     new THREE.MeshBasicMaterial({
-      color: 0x0d8aa7,
+      color: props.placementMode
+        ? placementColorForTone(placementToneFor(speaker.id))
+        : 0x0d8aa7,
       transparent: true,
-      opacity: 0.78,
+      opacity: props.placementMode ? 0.96 : 0.78,
       side: THREE.DoubleSide,
       depthWrite: false,
+      toneMapped: !props.placementMode,
     }),
   )
   halo.rotation.x = -Math.PI / 2
@@ -1237,13 +2088,18 @@ function addSpeaker(root: THREE.Group, speaker: DisplaySpeaker, order: number) {
   group.add(halo)
 
   const inspectRing = new THREE.Mesh(
-    new THREE.RingGeometry(footprint.outer + 0.105, footprint.outer + 0.122, 56),
+    new THREE.RingGeometry(
+      footprint.outer + (props.placementMode ? 0.095 : 0.105),
+      footprint.outer + (props.placementMode ? 0.145 : 0.122),
+      56,
+    ),
     new THREE.MeshBasicMaterial({
       color: 0x356b79,
       transparent: true,
-      opacity: 0.58,
+      opacity: props.placementMode ? 0.92 : 0.58,
       side: THREE.DoubleSide,
       depthWrite: false,
+      toneMapped: !props.placementMode,
     }),
   )
   inspectRing.rotation.x = -Math.PI / 2
@@ -1255,12 +2111,15 @@ function addSpeaker(root: THREE.Group, speaker: DisplaySpeaker, order: number) {
   const beacon = new THREE.Mesh(
     new THREE.RingGeometry(0.12, 0.2, 48),
     new THREE.MeshBasicMaterial({
-      color: 0x0b86a3,
+      color: props.placementMode
+        ? placementColorForTone(placementToneFor(speaker.id))
+        : 0x0b86a3,
       transparent: true,
       opacity: 0.94,
       side: THREE.DoubleSide,
       depthTest: false,
       depthWrite: false,
+      toneMapped: !props.placementMode,
     }),
   )
   beacon.position.y = bodyTop + 0.27
@@ -1275,8 +2134,16 @@ function addSpeaker(root: THREE.Group, speaker: DisplaySpeaker, order: number) {
     { material: coneMaterial, opacity: 1, depthWrite: true },
     { material: trimMaterial, opacity: 1, depthWrite: true },
     { material: shadow.material, opacity: 0.34, depthWrite: false },
-    { material: halo.material, opacity: 0.78, depthWrite: false },
-    { material: inspectRing.material, opacity: 0.58, depthWrite: false },
+    {
+      material: halo.material,
+      opacity: props.placementMode ? 0.96 : 0.78,
+      depthWrite: false,
+    },
+    {
+      material: inspectRing.material,
+      opacity: props.placementMode ? 0.92 : 0.58,
+      depthWrite: false,
+    },
     { material: beacon.material, opacity: 0.94, depthWrite: false },
   ]
   visuals.set(speaker.id, {
@@ -1461,15 +2328,16 @@ function applyListenerPresentation(now: number) {
     presence = easeOutCubic((now - layoutTransition.startedAt) / layoutTransition.duration)
   }
   const presenceScale = 0.92 + 0.08 * presence
+  const detailScale = props.placementMode ? 0.72 : 1
   listenerVisual.body.position.y = -0.07 * (1 - presence)
   listenerVisual.body.scale.set(
-    presenceScale,
-    presenceScale * listenerVisual.heightScale,
-    presenceScale,
+    presenceScale * detailScale,
+    presenceScale * listenerVisual.heightScale * detailScale,
+    presenceScale * detailScale,
   )
-  listenerVisual.material.opacity = 0.88 * presence
+  listenerVisual.material.opacity = (props.placementMode ? 0.94 : 0.88) * presence
   listenerVisual.material.depthWrite = presence > 0.97
-  listenerVisual.shadowMaterial.opacity = 0.28 * presence
+  listenerVisual.shadowMaterial.opacity = (props.placementMode ? 0.16 : 0.28) * presence
 }
 
 function startLayoutTransition() {
@@ -1485,44 +2353,103 @@ function startLayoutTransition() {
 }
 
 function setVisualState(visual: SpeakerVisual, id: SpeakerChannelId, now: number) {
+  const isPlacement = props.placementMode
+  const isPlacementHero = isPlacement && isPlacementHeroChannel(id)
   const isActive = effectiveActiveChannels.value.includes(id)
+    && (!isPlacement || isPlacementHero)
   const isInactive = inactiveChannelSet.value.has(id)
   const isInspected = !props.verificationMode && inspectionChannel.value === id
+  const placementTone = props.placementMode ? placementToneFor(id) : null
+  const placementAccent = placementColorForTone(placementTone, isActive)
+  const isDimmed = isPlacement ? !isPlacementHero && !isActive : isInactive
+  const placementHasActive = effectiveActiveChannels.value.some(
+    channel => isJointMeasuredChannel(channel),
+  )
   const isVerificationSelected = (
     props.verificationMode
     && props.verificationSpeakerId === id
   )
 
   visual.cabinetMaterials.forEach((material) => {
-    material.color.setHex(isActive ? 0xfff4e4 : isInactive ? 0xc7ccce : 0xffffff)
-    material.emissive.setHex(isActive ? 0x0c6074 : 0x000000)
-    material.emissiveIntensity = isActive ? 0.18 : 0
-    material.roughness = isActive ? 0.42 : isInactive ? 0.7 : 0.48
+    material.color.setHex(isActive ? 0xfff4e4 : isDimmed ? 0xc7ccce : 0xffffff)
+    material.emissive.setHex(
+      isActive ? (props.placementMode ? 0x004de6 : 0x0c6074) : 0x000000,
+    )
+    material.emissiveIntensity = isActive ? (props.placementMode ? 0.2 : 0.18) : 0
+    material.roughness = isActive ? 0.42 : isDimmed ? 0.7 : 0.48
   })
   visual.baffleMaterials.forEach((material) => {
-    material.color.setHex(isActive ? 0x273942 : isInactive ? 0x98a2a7 : 0x30383e)
-    material.emissive.setHex(isActive ? 0x0b6d84 : !isInactive && isInspected ? 0x0d4b5b : 0x000000)
-    material.emissiveIntensity = isActive ? 0.48 : !isInactive && isInspected ? 0.16 : 0
-    material.roughness = isActive ? 0.68 : isInactive ? 0.82 : 0.78
+    material.color.setHex(isActive ? 0x273942 : isDimmed ? 0x98a2a7 : 0x30383e)
+    material.emissive.setHex(
+      isActive
+        ? (props.placementMode ? 0x0052ff : 0x0b6d84)
+        : !isDimmed && isInspected ? 0x0d4b5b : 0x000000,
+    )
+    material.emissiveIntensity = isActive
+      ? (props.placementMode ? 0.54 : 0.48)
+      : !isDimmed && isInspected ? 0.16 : 0
+    material.roughness = isActive ? 0.68 : isDimmed ? 0.82 : 0.78
   })
   visual.coneMaterials.forEach((material) => {
-    material.color.setHex(isActive ? 0x3f5a65 : isInactive ? 0xb3bcc0 : 0x3d474d)
-    material.emissive.setHex(isActive ? 0x0c819c : !isInactive && isInspected ? 0x0b5568 : 0x000000)
-    material.emissiveIntensity = isActive ? 0.46 : !isInactive && isInspected ? 0.12 : 0
-    material.roughness = isActive ? 0.56 : isInactive ? 0.72 : 0.64
+    material.color.setHex(isActive ? 0x3f5a65 : isDimmed ? 0xb3bcc0 : 0x3d474d)
+    material.emissive.setHex(
+      isActive
+        ? (props.placementMode ? 0x0092fe : 0x0c819c)
+        : !isDimmed && isInspected ? 0x0b5568 : 0x000000,
+    )
+    material.emissiveIntensity = isActive
+      ? (props.placementMode ? 0.54 : 0.46)
+      : !isDimmed && isInspected ? 0.12 : 0
+    material.roughness = isActive ? 0.56 : isDimmed ? 0.72 : 0.64
   })
   visual.trimMaterials.forEach((material) => {
-    material.color.setHex(isActive ? 0x68bdd0 : isInactive ? 0xbbc3c6 : isInspected ? 0x69b3c3 : 0xb0bcc1)
-    material.emissive.setHex(isActive ? 0x0b7892 : !isInactive && isInspected ? 0x0b5d72 : 0x000000)
-    material.emissiveIntensity = isActive ? 0.65 : !isInactive && isInspected ? 0.22 : 0
-    material.roughness = isActive ? 0.24 : isInactive ? 0.4 : 0.26
+    material.color.setHex(
+      isActive
+        ? (props.placementMode ? 0x6eb4ff : 0x68bdd0)
+        : isDimmed ? 0xbbc3c6 : isInspected ? 0x69b3c3 : 0xb0bcc1,
+    )
+    material.emissive.setHex(
+      isActive
+        ? (props.placementMode ? 0x008cff : 0x0b7892)
+        : !isDimmed && isInspected ? 0x0b5d72 : 0x000000,
+    )
+    material.emissiveIntensity = isActive
+      ? (props.placementMode ? 0.72 : 0.65)
+      : !isDimmed && isInspected ? 0.22 : 0
+    material.roughness = isActive ? 0.24 : isDimmed ? 0.4 : 0.26
   })
 
-  visual.halo.material.color.setHex(isVerificationSelected && !isActive ? 0x0162fe : 0x0d8aa7)
-  visual.halo.visible = isActive || isVerificationSelected
-  visual.beacon.visible = isActive
+  visual.halo.material.color.setHex(
+    props.placementMode
+      ? placementAccent
+      : isVerificationSelected && !isActive ? 0x0162fe : 0x0d8aa7,
+  )
+  visual.halo.visible = props.placementMode
+    ? isPlacementHero
+    : isActive || isVerificationSelected
+  visual.beacon.material.color.setHex(
+    props.placementMode ? placementAccent : 0x0b86a3,
+  )
+  visual.beacon.visible = props.placementMode
+    ? !placementResultMode.value && isPlacementHero && isActive
+    : isActive
+  visual.inspectRing.material.color.setHex(
+    placementResultMode.value
+      ? PLACEMENT_AMBER
+      : props.placementMode
+        ? placementColorForTone(placementTone, true)
+        : 0x356b79,
+  )
   visual.inspectRing.visible = isInspected
-  const target = isInactive ? 0.32 : 1
+  let target = 1
+  if (props.placementMode) {
+    if (!isPlacementHero) target = 0.1
+    else if (placementResultMode.value) target = 1
+    else if (placementHasActive) target = isActive ? 1 : 0.6
+    else target = 0.94
+  } else if (isInactive) {
+    target = 0.32
+  }
   if (layoutTransition || reducedMotion) {
     visual.stateOpacity = target
     visual.opacityTransition = undefined
@@ -1540,7 +2467,8 @@ function updateVisualStates(allowPulse = true) {
   const now = window.performance.now()
   visuals.forEach((visual, id) => setVisualState(visual, id, now))
   applyListenerPresentation(now)
-  if (allowPulse) triggerHighlightPulse()
+  syncPlacementGuideColors()
+  if (allowPulse && !props.placementMode) triggerHighlightPulse()
   requestRender()
 }
 
@@ -1566,10 +2494,17 @@ function resize() {
   renderer.setSize(width, height, false)
   camera.aspect = width / height
   // Fit the full ring in the available area while preserving the orbit and user zoom.
-  if (props.embedded) camera.zoom = Math.min(0.8, camera.aspect * 0.72)
-  camera.updateProjectionMatrix()
+  if (props.placementMode) {
+    applyPlacementCameraPose(true)
+  } else if (props.embedded) {
+    camera.zoom = Math.min(0.8, camera.aspect * 0.72)
+    camera.updateProjectionMatrix()
+  } else {
+    camera.updateProjectionMatrix()
+  }
   if (
     !cameraUserMoved
+    && !props.placementMode
     && (scanData.value || (props.showTargets && props.targets.length))
   ) {
     fitCameraToScene()
@@ -1610,6 +2545,7 @@ function renderFrame(now = window.performance.now()) {
   animationFrame = 0
   if (!renderer || !scene || !camera) return
   frameRunning = true
+  const cameraActive = updatePlacementCamera(now)
   const controlsChanged = controls?.update() ?? false
   let transitionActive = updateLayoutTransition(now)
   visuals.forEach(visual => {
@@ -1617,25 +2553,50 @@ function renderFrame(now = window.performance.now()) {
     applyVisualPresentation(visual, now)
     transitionActive = true
   })
-  const pulseActive = !reducedMotion && hasActiveVisual() && now < pulseUntil
-  const pulseProgress = pulseActive
-    ? Math.min(1, Math.max(0, (now - pulseStartedAt) / HIGHLIGHT_PULSE_DURATION))
+  const placementTesting = (
+    props.placementMode
+    && !placementResultMode.value
+    && effectiveActiveChannels.value.length > 0
+  )
+  const placementPulseActive = !reducedMotion && placementTesting
+  const timedPulseActive = (
+    !reducedMotion
+    && !props.placementMode
+    && hasActiveVisual()
+    && now < pulseUntil
+  )
+  const pulseActive = placementPulseActive || timedPulseActive
+  const pulseProgress = placementPulseActive
+    ? (now % HIGHLIGHT_PULSE_DURATION) / HIGHLIGHT_PULSE_DURATION
+    : timedPulseActive
+      ? Math.min(1, Math.max(0, (now - pulseStartedAt) / HIGHLIGHT_PULSE_DURATION))
+      : 1
+  const pulseStrength = props.placementMode ? 0.12 : 0.09
+  const pulseScale = pulseActive
+    ? 1 + Math.sin(pulseProgress * Math.PI) * pulseStrength
     : 1
-  const pulseScale = pulseActive ? 1 + Math.sin(pulseProgress * Math.PI) * 0.09 : 1
 
-  visuals.forEach((visual) => {
-    if (visual.halo.visible) visual.halo.scale.setScalar(pulseScale)
-    if (visual.beacon.visible) visual.beacon.scale.setScalar(pulseScale)
+  visuals.forEach((visual, id) => {
+    const followsPulse = (
+      !props.placementMode
+      || effectiveActiveChannels.value.includes(id)
+    )
+    const visualScale = followsPulse ? pulseScale : 1
+    if (visual.halo.visible) visual.halo.scale.setScalar(visualScale)
+    if (visual.beacon.visible) visual.beacon.scale.setScalar(visualScale)
     if (visual.beacon.visible) visual.beacon.lookAt(camera!.position)
   })
   measurementLayer?.faceCamera(camera)
   renderer.render(scene, camera)
   projectPins(camera)
+  projectPlacementLabels(camera)
   projectReadouts(camera)
   projectVerificationMarkers(camera)
   frameRunning = false
 
-  if (controlsChanged || pulseActive || transitionActive) requestRender()
+  if (controlsChanged || pulseActive || transitionActive || cameraActive) {
+    requestRender()
+  }
 }
 
 let press: { x: number, y: number } | null = null
@@ -1646,17 +2607,78 @@ function inspectSpeaker(event: PointerEvent) {
   const start = press
   press = null
   if (!start || Math.hypot(start.x - event.clientX, start.y - event.clientY) > 5) return
-  if (!canvas.value || !camera || !canActivateSpeaker.value) return
+  if (
+    !canvas.value
+    || !camera
+    || (!canActivateSpeaker.value && !placementResultMode.value)
+  ) return
   const rect = canvas.value.getBoundingClientRect()
   pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
   pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
   raycaster.setFromCamera(pointer, camera)
   const match = raycaster.intersectObjects(pickTargets, true)[0]
   const channelId = match?.object.userData.channelId as SpeakerChannelId | undefined
-  if (channelId) activateSpeaker(channelId)
+  if (!channelId) {
+    if (placementResultMode.value) closePlacementResultDetail()
+    return
+  }
+  if (placementResultMode.value) togglePlacementResultInspection(channelId)
+  else activateSpeaker(channelId)
+}
+
+function togglePlacementResultInspection(channelId: SpeakerChannelId) {
+  if (!placementResultMode.value || !isPlacementHeroChannel(channelId)) return
+  const nextChannel = inspectionChannel.value === channelId ? null : channelId
+  inspectionChannel.value = nextChannel
+  placementDetailAnchor = null
+  placementDetailAnchorChannel = null
+  placementDetailSide.value = nextChannel
+    ? preferredPlacementDetailSide(nextChannel)
+    : null
+  animatePlacementCamera(nextChannel)
+  nextTick(() => {
+    positionPlacementDetail()
+    requestRender()
+  })
+  updateVisualStates()
+}
+
+function closePlacementResultDetail() {
+  if (!inspectionChannel.value) return
+  inspectionChannel.value = null
+  placementDetailAnchor = null
+  placementDetailAnchorChannel = null
+  placementDetailSide.value = null
+  animatePlacementCamera(null)
+  updateVisualStates()
+  requestRender()
+}
+
+function handlePlacementOutsidePointer(event: PointerEvent) {
+  if (!placementResultMode.value || !inspectionChannel.value) return
+  const target = event.target
+  if (!(target instanceof Element)) return
+  if (
+    target.closest('.placement-result-detail')
+    || target.closest('.placement-result-marker')
+    || target.closest('.fallback-speaker')
+    || target.closest('canvas')
+  ) return
+  closePlacementResultDetail()
+}
+
+function handlePlacementKeydown(event: KeyboardEvent) {
+  if (event.key !== 'Escape') return
+  if (!placementResultMode.value || !inspectionChannel.value) return
+  event.preventDefault()
+  closePlacementResultDetail()
 }
 
 function activateSpeaker(channelId: SpeakerChannelId) {
+  if (placementResultMode.value) {
+    togglePlacementResultInspection(channelId)
+    return
+  }
   if (!canActivateSpeaker.value) return
   if (props.verificationMode) {
     emit('speaker-activate', channelId)
@@ -1666,6 +2688,10 @@ function activateSpeaker(channelId: SpeakerChannelId) {
 }
 
 function selectInspection(channelId: SpeakerChannelId, audition = false) {
+  if (placementResultMode.value) {
+    togglePlacementResultInspection(channelId)
+    return
+  }
   if (!canActivateSpeaker.value) return
   if (props.verificationMode) {
     activateSpeaker(channelId)
@@ -1677,6 +2703,7 @@ function selectInspection(channelId: SpeakerChannelId, audition = false) {
 }
 
 async function auditionSpeaker(channelId: SpeakerChannelId) {
+  if (placementResultMode.value) return
   if (auditionBusy.value) return
   auditionError.value = ''
   const deviceId = props.auditionOutputDeviceId
@@ -1719,6 +2746,30 @@ function fallbackPosition(position: [number, number, number]) {
   return {
     left: `${Math.max(8, Math.min(92, 50 + position[0] * 13))}%`,
     top: `${Math.max(8, Math.min(88, 48 + position[2] * 11))}%`,
+  }
+}
+
+function fallbackSpeakerPosition(speaker: DisplaySpeaker) {
+  if (props.placementMode && isPlacementHeroChannel(speaker.id)) {
+    const isCenter = speaker.id === 'center'
+    const isSurround = speaker.id === 'surround-left' || speaker.id === 'surround-right'
+    return {
+      left: speaker.position[0] < 0
+        ? isSurround ? '27%' : '34%'
+        : speaker.position[0] > 0
+          ? isSurround ? '73%' : '66%'
+          : '50%',
+      top: isCenter ? '34%' : isSurround ? '56%' : '34%',
+    }
+  }
+  return fallbackPosition(speaker.position)
+}
+
+function fallbackPlacementLabelPosition(speaker: DisplaySpeaker) {
+  const position = fallbackPosition(speaker.position)
+  return {
+    left: position.left,
+    top: `${Math.max(6, Number.parseFloat(position.top) - 11)}%`,
   }
 }
 
@@ -1776,7 +2827,7 @@ function disposeObject(object: THREE.Object3D) {
 }
 
 watch(
-  () => [props.layout, props.roomScan],
+  () => [props.layout, props.roomScan, props.placementMode],
   () => rebuildLayout(),
   { deep: true },
 )
@@ -1812,7 +2863,7 @@ watch(
   },
 )
 watch(() => props.showAngles, () => {
-  if (angleGuides) angleGuides.visible = props.showAngles
+  if (angleGuides) angleGuides.visible = props.showAngles || props.placementMode
   requestRender()
 })
 watch(
@@ -1820,15 +2871,43 @@ watch(
   () => syncMeasurementMarkers(),
   { deep: true },
 )
+watch(
+  () => props.placementSummary,
+  () => {
+    if (props.placementMode) {
+      inspectionChannel.value = null
+      placementDetailAnchor = null
+      placementDetailAnchorChannel = null
+      placementDetailSide.value = null
+      applyPlacementCameraPose()
+      updateVisualStates(false)
+    }
+  },
+  { deep: true },
+)
+watch(
+  () => inspectionChannel.value,
+  () => {
+    if (!placementResultMode.value) return
+    nextTick(() => {
+      positionPlacementDetail()
+      requestRender()
+    })
+  },
+)
 
 onMounted(() => {
   initializeScene()
+  document.addEventListener('pointerdown', handlePlacementOutsidePointer, true)
+  document.addEventListener('keydown', handlePlacementKeydown)
   waveformTimer = window.setInterval(() => {
     const active = isAudioActive()
     if (waveformActive.value !== active) waveformActive.value = active
   }, 120)
 })
 onUnmounted(() => {
+  document.removeEventListener('pointerdown', handlePlacementOutsidePointer, true)
+  document.removeEventListener('keydown', handlePlacementKeydown)
   if (waveformTimer !== null) window.clearInterval(waveformTimer)
   waveformTimer = null
   if (animationFrame) window.cancelAnimationFrame(animationFrame)
@@ -1880,7 +2959,7 @@ onUnmounted(() => {
   overflow: hidden;
   border: 1px solid #cfdde3;
   border-radius: 16px;
-  background: linear-gradient(180deg, #fbfdfe 0%, #eff5f8 100%);
+  background: var(--scene-canvas);
   box-shadow: 0 16px 42px rgba(28, 73, 91, .1), inset 0 1px 0 rgba(255, 255, 255, .9);
   color: #173d4e;
   text-align: left;
@@ -1897,7 +2976,7 @@ header strong { margin-top: 4px; color: #183f50; font-size: 15px; }
 header p { margin: 4px 0 0; color: #63808b; font-size: 11px; line-height: 1.45; }
 .eyebrow { color: #147e9b; font-size: 9px; font-weight: 700; letter-spacing: 0; text-transform: uppercase; }
 .view-hint { padding: 5px 8px; border: 1px solid #c6dbe3; border-radius: 999px; background: rgba(255, 255, 255, .72); color: #416a79; font-size: 9px; white-space: nowrap; }
-.stage { position: relative; height: 310px; background: radial-gradient(circle at 50% 36%, #fff 0, #edf5f8 48%, #dfeaf0 100%); }
+.stage { position: relative; height: 310px; background: var(--scene-canvas); }
 .scene-hotspots {
   position: absolute;
   inset: 0;
@@ -1978,9 +3057,9 @@ header p { margin: 4px 0 0; color: #63808b; font-size: 11px; line-height: 1.45; 
   position: absolute;
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
-  transform: translate(55%, -35%);
+  width: 31px;
+  height: 31px;
+  transform: translate(13px, -8px);
   border-radius: 50%;
   background: #2eaa50;
   box-shadow: 0 0 0 2px rgba(255, 255, 255, .92), 0 3px 9px rgba(24, 105, 48, .24);
@@ -1988,13 +3067,419 @@ header p { margin: 4px 0 0; color: #63808b; font-size: 11px; line-height: 1.45; 
 }
 .verification-check svg,
 .fallback-check svg {
-  width: 17px;
-  height: 17px;
   fill: none;
   stroke: currentColor;
   stroke-width: 2.5;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+.verification-check svg {
+  width: 31px;
+  height: 31px;
+}
+.fallback-check svg {
+  width: 17px;
+  height: 17px;
+}
+.placement-labels {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  overflow: hidden;
+  pointer-events: none;
+}
+.placement-label {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  color: #0052ff;
+  font-size: clamp(17px, 1.7vw, 23px);
+  font-weight: 650;
+  line-height: 1.15;
+  white-space: nowrap;
+  transition: color 160ms ease, opacity 160ms ease;
+}
+.placement-label.active {
+  color: #0047f2;
+}
+.placement-label.subdued { opacity: .38; }
+.placement-result-markers {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  overflow: hidden;
+  pointer-events: none;
+}
+.placement-result-marker {
+  position: absolute;
+  margin: 0;
+  padding: 3px 8px;
+  translate: -50% calc(-100% + clamp(3px, .55vh, 6px));
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #0052ff;
+  font: inherit;
+  font-size: clamp(17px, 1.7vw, 23px);
+  font-weight: 650;
+  line-height: 1.15;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  transition:
+    color 160ms ease,
+    background-color 160ms ease,
+    border-color 160ms ease;
+}
+.placement-result-marker:not(.has-bubble):hover {
+  background: rgba(1, 100, 252, .07);
+  color: #0046dc;
+}
+.placement-marker-passed {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+}
+.placement-marker-check {
+  display: inline-grid;
+  flex: none;
+  width: clamp(16px, 1.4vw, 19px);
+  height: clamp(16px, 1.4vw, 19px);
+  color: #2eb89c;
+  place-items: center;
+}
+.placement-marker-passed .placement-marker-label {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + 6px);
+  padding: 2px 6px;
+  transform: translateY(-50%);
+  border: 1px solid #d5e4ee;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .94);
+  color: #24506a;
+  font-size: clamp(12px, .95vw, 14px);
+  font-weight: 600;
+  line-height: 1.25;
+  display: none;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.placement-result-marker:not(.has-bubble):hover .placement-marker-passed .placement-marker-label,
+.placement-result-marker:not(.has-bubble):focus-visible .placement-marker-passed .placement-marker-label {
+  display: block;
+}
+.placement-marker-check svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.placement-marker-check circle {
+  fill: currentColor;
+  stroke: none;
+}
+.placement-marker-check path {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.placement-result-marker:focus-visible {
+  outline: 2px solid #0164fc;
+  outline-offset: 3px;
+}
+.placement-result-marker.has-bubble {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  box-sizing: border-box;
+  min-width: clamp(150px, 16.6vw, 228px);
+  translate: -50% calc(-100% + 1px);
+  padding:
+    clamp(5px, .75vh, 8px)
+    clamp(10px, 1.1vw, 15px)
+    clamp(5px, .65vh, 7px);
+  border: 1px solid var(--marker-border);
+  border-radius: 8px;
+  background: var(--marker-bg);
+  color: var(--marker-ink);
+  line-height: 1;
+  text-align: left;
+}
+.placement-result-marker.expanded {
+  color: var(--marker-ink, #0052ff);
+  background: rgba(255, 255, 255, .78);
+  border-radius: 6px;
+}
+.placement-result-marker.has-bubble::after {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  width: 0;
+  height: 0;
+  transform: translateX(-50%);
+  border-top: 8px solid var(--marker-border);
+  border-right: 7px solid transparent;
+  border-left: 7px solid transparent;
+  content: '';
+  pointer-events: none;
+}
+.placement-result-marker.has-bubble:hover {
+  background: var(--marker-bg-hover);
+}
+.placement-result-marker.tone-balance {
+  --marker-bg: #f1f7ff;
+  --marker-bg-hover: #e8f2ff;
+  --marker-border: #4b99f2;
+  --marker-ink: #001bb2;
+}
+.placement-result-marker.tone-placement {
+  --marker-bg: #fff7ec;
+  --marker-bg-hover: #ffefd9;
+  --marker-border: #efb34e;
+  --marker-ink: #8c3c00;
+}
+.placement-marker-caption {
+  font-size: clamp(14px, 1.45vw, 20px);
+  font-weight: 600;
+  line-height: 1.1;
+}
+.placement-marker-action {
+  display: flex;
+  align-items: center;
+  gap: clamp(2px, .35vw, 5px);
+  margin-top: clamp(2px, .55vh, 6px);
+  font-size: clamp(17px, 1.75vw, 24px);
+  font-weight: 650;
+  line-height: 1.06;
+}
+.placement-marker-action svg {
+  flex: none;
+  width: clamp(13px, 1.15vw, 16px);
+  height: clamp(13px, 1.15vw, 16px);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.placement-result-detail {
+  --detail-accent: #0164fc;
+  --detail-border: rgba(166, 189, 222, .72);
+  --detail-bg: #fff;
+  position: absolute;
+  z-index: 9;
+  box-sizing: border-box;
+  width: clamp(240px, 28vw, 372px);
+  padding: 14px 16px 15px 18px;
+  border: 1px solid var(--detail-border);
+  border-radius: 8px;
+  background: var(--detail-bg);
+  color: #284761;
+  font-size: clamp(12.5px, 1.06vw, 15px);
+  line-height: 1.55;
+  pointer-events: auto;
+}
+.placement-result-detail.tone-balance {
+  --detail-accent: #0060ed;
+}
+.placement-result-detail.tone-placement {
+  --detail-accent: #d28a20;
+}
+.placement-result-detail.tone-passed {
+  --detail-accent: #168d78;
+}
+.placement-result-detail-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 28px;
+}
+.placement-detail-cabinet {
+  display: grid;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  color: var(--detail-accent);
+  place-items: center;
+}
+.placement-detail-cabinet svg {
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.placement-result-detail-heading strong {
+  color: #163653;
+  font-size: clamp(16px, 1.32vw, 19px);
+  font-weight: 700;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.placement-detail-metric {
+  margin: 8px 0 0;
+  color: #193b58;
+  font-size: clamp(13px, 1.16vw, 16px);
+  font-weight: 650;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.placement-detail-advice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 6px;
+  color: #4a6279;
+  font-size: clamp(12.5px, 1.02vw, 14px);
+  line-height: 1.45;
+}
+.placement-detail-advice:first-of-type {
+  margin-top: 9px;
+}
+.placement-detail-advice-icon {
+  display: grid;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  color: #66819b;
+  place-items: center;
+}
+.placement-detail-advice-icon svg {
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.55;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.placement-result-detail .placement-detail-trim {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 12px;
+  padding: 9px 11px;
+  border-radius: 6px;
+  background: rgba(1, 100, 252, .075);
+  white-space: nowrap;
+}
+.placement-detail-trim-label {
+  color: #3b6da8;
+  font-size: clamp(11.5px, .9vw, 13px);
+  font-weight: 500;
+  line-height: 1.35;
+}
+.placement-detail-trim-value {
+  color: #0052ff;
+  font-size: clamp(13px, 1.1vw, 15.5px);
+  font-weight: 650;
+  line-height: 1.35;
+}
+.placement-result-detail-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: grid;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #647b92;
+  cursor: pointer;
+  place-items: center;
+}
+.placement-result-detail-close:hover { background: rgba(23, 63, 113, .08); }
+.placement-result-detail-close:focus-visible {
+  outline: 2px solid var(--detail-accent);
+  outline-offset: 1px;
+}
+.placement-result-detail-close svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+@media (max-width: 1000px) {
+  .placement-result-marker {
+    padding: 2px 6px;
+    font-size: 16px;
+  }
+  .placement-result-marker.has-bubble {
+    min-width: 140px;
+    padding: 4px 7px 3px;
+    border-radius: 8px;
+  }
+  .placement-result-marker.has-bubble::after {
+    border-top-width: 6px;
+    border-right-width: 5px;
+    border-left-width: 5px;
+  }
+  .placement-marker-caption { font-size: 12px; }
+  .placement-marker-action {
+    gap: 2px;
+    margin-top: 1px;
+    font-size: 15px;
+  }
+  .placement-marker-action svg {
+    width: 11px;
+    height: 11px;
+  }
+  .placement-result-detail {
+    padding: 12px 12px 12px 14px;
+  }
+  .placement-detail-cabinet {
+    width: 21px;
+    height: 21px;
+  }
+  .placement-result-detail-heading strong {
+    font-size: 15px;
+  }
+  .placement-detail-metric {
+    margin-top: 7px;
+    font-size: 12.5px;
+  }
+  .placement-detail-advice {
+    gap: 6px;
+    margin-top: 5px;
+    font-size: 12px;
+    line-height: 1.42;
+  }
+  .placement-detail-advice:first-of-type {
+    margin-top: 8px;
+  }
+  .placement-detail-advice-icon {
+    width: 16px;
+    height: 16px;
+  }
+  .placement-result-detail .placement-detail-trim {
+    margin-top: 10px;
+    padding: 8px 10px;
+  }
+  .placement-detail-trim-label {
+    font-size: 11.5px;
+  }
+  .placement-detail-trim-value {
+    font-size: 12.5px;
+  }
+  .fallback-result-bubble {
+    min-width: 0;
+    padding: 4px 7px 3px;
+    border-radius: 8px;
+  }
+  .fallback-result-bubble span { font-size: 12px; }
+  .fallback-result-bubble strong {
+    margin-top: 1px;
+    font-size: 15px;
+  }
 }
 .waveform-ring {
   position: absolute;
@@ -2014,7 +3499,7 @@ header p { margin: 4px 0 0; color: #63808b; font-size: 11px; line-height: 1.45; 
   height: 12px;
   margin: -6px 0 0 -1px;
   border-radius: 2px;
-  background: linear-gradient(to bottom, #17a4c4, rgba(23, 164, 196, .16));
+  background: #17a4c4;
   transform: rotate(var(--angle)) translateY(-34px) scaleY(var(--scale));
   animation: waveform-pulse var(--duration) ease-in-out var(--delay) infinite alternate;
 }
@@ -2027,6 +3512,8 @@ header p { margin: 4px 0 0; color: #63808b; font-size: 11px; line-height: 1.45; 
 }
 canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
 canvas:active { cursor: grabbing; }
+.speaker-layout.placement-mode canvas,
+.speaker-layout.placement-mode canvas:active { cursor: default; }
 .active-callout {
   position: absolute;
   right: 14px;
@@ -2300,6 +3787,135 @@ canvas:active { cursor: grabbing; }
 .speaker-layout.embedded .fallback-speaker.verified:not(.verification-selected) {
   border-color: #2eaa50;
 }
+.speaker-layout.placement-mode .fallback-speaker.placement-muted {
+  opacity: .14;
+  filter: saturate(.35);
+}
+.speaker-layout.embedded.placement-mode .fallback-speaker.placement-hero,
+.speaker-layout.embedded.placement-mode .fallback-speaker.placement-hero.active {
+  --fallback-placement-ring: #0092fe;
+  width: auto;
+  min-width: 68px;
+  height: 38px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: #0052ff;
+  font-size: clamp(17px, 1.7vw, 23px);
+  font-weight: 650;
+  letter-spacing: 0;
+}
+.speaker-layout.embedded.placement-mode .fallback-speaker.placement-hero.placement-tone-passed {
+  --fallback-placement-ring: #2eb89c;
+}
+.speaker-layout.embedded.placement-mode .fallback-speaker.placement-hero.placement-tone-placement {
+  --fallback-placement-ring: #f8b015;
+}
+.fallback-placement-name {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+}
+.fallback-passed-label {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + 6px);
+  padding: 2px 6px;
+  transform: translateY(-50%);
+  border: 1px solid #d5e4ee;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, .94);
+  color: #24506a;
+  font-size: clamp(12px, .95vw, 14px);
+  font-weight: 600;
+  line-height: 1.25;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+  white-space: nowrap;
+}
+.fallback-speaker:hover .fallback-passed-label,
+.fallback-speaker:focus-visible .fallback-passed-label,
+.fallback-speaker.inspected .fallback-passed-label {
+  opacity: 1;
+  visibility: visible;
+}
+.speaker-layout.placement-mode .fallback-speaker.placement-hero::after {
+  position: absolute;
+  top: calc(100% + 18px);
+  left: 50%;
+  width: min(12vw, 112px);
+  height: 38px;
+  transform: translateX(-50%);
+  border: 4px solid var(--fallback-placement-ring);
+  border-radius: 50%;
+  content: '';
+  pointer-events: none;
+}
+.fallback-result-bubble {
+  --fallback-bubble-bg: #f1f7ff;
+  --fallback-bubble-border: #4b99f2;
+  --fallback-bubble-ink: #001bb2;
+  position: absolute;
+  bottom: calc(100% + clamp(10px, 4.8vh, 52px));
+  left: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  box-sizing: border-box;
+  min-width: clamp(140px, 20.1vw, 276px);
+  padding:
+    clamp(5px, .8vh, 9px)
+    clamp(14px, 1.65vw, 23px)
+    clamp(5px, .7vh, 8px);
+  transform: translateX(-50%);
+  border: 1px solid var(--fallback-bubble-border);
+  border-radius: 8px;
+  background: var(--fallback-bubble-bg);
+  color: var(--fallback-bubble-ink);
+  line-height: 1;
+  text-align: left;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+.fallback-result-bubble::after {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  width: 0;
+  height: 0;
+  transform: translateX(-50%);
+  border-top: 7px solid var(--fallback-bubble-border);
+  border-right: 6px solid transparent;
+  border-left: 6px solid transparent;
+  content: '';
+}
+.fallback-result-bubble.tone-placement {
+  --fallback-bubble-bg: #fff7ec;
+  --fallback-bubble-border: #efb34e;
+  --fallback-bubble-ink: #8c3c00;
+}
+.fallback-result-bubble span {
+  font-size: clamp(13px, 1.6vw, 22px);
+  font-weight: 600;
+  line-height: 1.1;
+}
+.fallback-result-bubble strong {
+  margin-top: clamp(2px, .55vh, 6px);
+  font-size: clamp(16px, 2.2vw, 30px);
+  font-weight: 650;
+  line-height: 1.06;
+}
+.speaker-layout.placement-mode .fallback-speaker.placement-hero.active::after {
+  animation: placement-ring-pulse 820ms ease-in-out infinite;
+}
+@keyframes placement-ring-pulse {
+  50% {
+    transform: translateX(-50%) scale(1.1);
+  }
+}
 @media (max-width: 640px) {
   .stage { height: 250px; }
   .view-hint { display: none; }
@@ -2307,6 +3923,7 @@ canvas:active { cursor: grabbing; }
 }
 @media (prefers-reduced-motion: reduce) {
   .speaker-list button, .fallback-speaker { transition: none; }
+  .speaker-layout.placement-mode .fallback-speaker.placement-hero.active::after { animation: none; }
 }
 .placement-pin {
   position: absolute; z-index: 2; display: flex; gap: 4px; padding: 6px;
@@ -2319,5 +3936,25 @@ canvas:active { cursor: grabbing; }
   background: white; border-top: 2px solid #0067b8; color: #15334a; font-size: 13px;
 }
 .placement-note p { margin: 5px 0 0; line-height: 1.5; }
-.placement-note button { float: right; border: none; background: none; color: inherit; font-size: 18px; }
+.placement-note .placement-note-close {
+  display: grid;
+  float: right;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  place-items: center;
+}
+.placement-note-close svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
 </style>

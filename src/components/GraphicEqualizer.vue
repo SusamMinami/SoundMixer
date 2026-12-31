@@ -820,11 +820,7 @@ function drawResponses(context: CanvasRenderingContext2D, current: EqualizerLayo
   context.lineTo(current.right, zeroY)
   context.lineTo(current.left, zeroY)
   context.closePath()
-  const fill = context.createLinearGradient(0, current.top, 0, current.bottom)
-  fill.addColorStop(0, 'rgba(7, 92, 255, 0.22)')
-  fill.addColorStop(0.48, 'rgba(7, 92, 255, 0.105)')
-  fill.addColorStop(1, 'rgba(7, 92, 255, 0.035)')
-  context.fillStyle = fill
+  context.fillStyle = 'rgba(7, 92, 255, 0.09)'
   context.fill()
 
   traceResponse(context, autoResponseDb.value, current)
@@ -841,9 +837,6 @@ function drawResponses(context: CanvasRenderingContext2D, current: EqualizerLayo
   context.lineJoin = 'round'
   context.strokeStyle = '#075cff'
   context.lineWidth = 2.35
-  context.shadowColor = 'rgba(7, 92, 255, 0.18)'
-  context.shadowBlur = 7
-  context.shadowOffsetY = 2
   context.stroke()
   context.restore()
 }
@@ -1033,13 +1026,8 @@ defineExpose({
   min-height: 0;
   overflow: hidden;
   border: 1px solid rgba(190, 207, 229, 0.82);
-  border-radius: 16px;
-  background:
-    radial-gradient(ellipse 82% 74% at 54% 43%, rgba(255, 255, 255, 0.96) 0%, rgba(247, 251, 255, 0.7) 61%, transparent 100%),
-    linear-gradient(180deg, #fcfdff 0%, #f7faff 47%, #edf5ff 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.94),
-    0 1px 2px rgba(27, 58, 98, 0.05);
+  border-radius: 8px;
+  background: #f7faff;
   isolation: isolate;
 }
 
@@ -1143,17 +1131,14 @@ defineExpose({
   gap: 12px;
   padding: 6px 10px;
   border: 1px solid rgba(188, 207, 230, 0.62);
-  border-radius: 9px;
-  background: rgba(249, 252, 255, 0.78);
-  box-shadow: 0 1px 1px rgba(29, 62, 104, 0.035);
+  border-radius: 6px;
+  background: #f9fcff;
   color: #405b77;
   font-size: 12.5px;
   font-weight: 560;
   line-height: 1;
   white-space: nowrap;
   pointer-events: none;
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
 }
 
 .eq-legend span {
@@ -1186,21 +1171,16 @@ defineExpose({
   height: 40px;
   gap: 8px;
   border: 1px solid rgba(150, 189, 238, 0.78);
-  border-radius: 11px;
-  background: linear-gradient(180deg, rgba(250, 253, 255, 0.975), rgba(232, 244, 255, 0.955));
-  box-shadow:
-    0 5px 16px rgba(37, 84, 148, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.96);
+  border-radius: 8px;
+  background: #eef6ff;
   pointer-events: none;
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
 }
 
 .value-bubble::after {
   position: absolute;
   width: 8px;
   height: 8px;
-  background: #e8f4ff;
+  background: #eef6ff;
   border: 1px solid rgba(150, 189, 238, 0.78);
   content: "";
   transform: rotate(45deg);
@@ -1251,15 +1231,10 @@ defineExpose({
   gap: 3px;
   padding: 3px;
   border: 1px solid rgba(174, 197, 228, 0.76);
-  border-radius: 999px;
-  background: rgba(251, 253, 255, 0.79);
-  box-shadow:
-    0 4px 16px rgba(33, 77, 134, 0.1),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  border-radius: 8px;
+  background: #f9fcff;
   white-space: nowrap;
   transform: translateX(-50%);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
 }
 
 .preset-dock button {
@@ -1268,7 +1243,7 @@ defineExpose({
   height: 26px;
   padding: 0;
   border: 0;
-  border-radius: 999px;
+  border-radius: 6px;
   outline: none;
   background: transparent;
   color: #405d7b;
@@ -1279,8 +1254,7 @@ defineExpose({
   cursor: pointer;
   transition:
     background-color 150ms ease,
-    color 150ms ease,
-    box-shadow 150ms ease;
+    color 150ms ease;
 }
 
 .preset-dock button:hover:not(.active) {
@@ -1289,8 +1263,7 @@ defineExpose({
 }
 
 .preset-dock button.active {
-  background: linear-gradient(180deg, #1267ff, #0757eb);
-  box-shadow: 0 2px 7px rgba(7, 84, 226, 0.28);
+  background: #075cff;
   color: #ffffff;
 }
 
@@ -1314,7 +1287,7 @@ defineExpose({
   }
 
   .eq-frame {
-    border-radius: 13px;
+    border-radius: 6px;
   }
 }
 

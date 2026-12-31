@@ -185,8 +185,10 @@
           @click="resetEqualizer"
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-            <path d="M3 3v5h5" />
+            <path d="M3 12a9 9 0 0 1 15-6.7L21 8" />
+            <path d="M21 3v5h-5" />
+            <path d="M21 12a9 9 0 0 1-15 6.7L3 16" />
+            <path d="M3 21v-5h5" />
           </svg>
           <span>重置</span>
         </button>
@@ -230,12 +232,7 @@
 
           <div class="response-more">
             <div class="tools-surface">
-              <section class="tools-head">
-                <div>
-                  <span class="eyebrow">更多工具</span>
-                  <h2>测量、应用与上混</h2>
-                  <p>保留现有测量与系统应用功能，保存仍可通过右下角按钮完成。</p>
-                </div>
+              <div class="tools-head">
                 <div class="tools-actions">
                   <button
                     type="button"
@@ -276,7 +273,7 @@
                     {{ busy ? '正在应用…' : '应用到系统' }}
                   </button>
                 </div>
-              </section>
+              </div>
 
               <div
                 v-if="
@@ -306,11 +303,7 @@
 
               <section v-if="hasMultichannelLayout" class="tools-section upmix-settings">
                 <div class="section-header">
-                  <div>
-                    <span class="eyebrow">2.0 → {{ config.deviceType }} 上混</span>
-                    <h2>立体声环绕上混</h2>
-                    <p>频域分解中心与环境声，原生多声道内容自动旁路。</p>
-                  </div>
+                  <h2>环绕上混</h2>
                   <label v-if="platformCapabilities.supports_system_upmix" class="switch-row">
                     <input v-model="config.upmixEnabled" type="checkbox">
                     <span>{{ config.upmixEnabled ? '保存上混参数' : '不保存' }}</span>
@@ -431,7 +424,6 @@
           aria-labelledby="unsaved-title"
           aria-describedby="unsaved-description"
         >
-          <span class="eyebrow">尚未保存</span>
           <h2 id="unsaved-title">{{ pendingCopy.title }}</h2>
           <p id="unsaved-description">{{ pendingCopy.description }}</p>
           <div class="confirm-actions">
@@ -573,13 +565,15 @@ const equalizerEditorKey = computed(() => (
   `${loadedProfileId.value ?? 'draft'}:${equalizerKeySeed.value}`
 ))
 const currentFrequencyLabel = computed(() => (
-  equalizer.value?.frequencyLabel || '20 Hz'
+  equalizer.value?.frequencyLabel || '—'
 ))
-const currentGain = computed(() => {
+const currentGain = computed<number | null>(() => {
   const value = equalizer.value?.gain
-  return typeof value === 'number' && Number.isFinite(value) ? value : 0
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
 })
-const formattedGain = computed(() => formatGain(currentGain.value))
+const formattedGain = computed(() => (
+  currentGain.value === null ? '—' : formatGain(currentGain.value)
+))
 const canUndo = computed(() => Boolean(equalizer.value?.canUndo))
 const isDirty = computed(() => {
   const curveChanged = baselineCurve.value.length > 0 && config.customCurve.some(
@@ -1078,9 +1072,7 @@ onUnmounted(() => {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background:
-    radial-gradient(ellipse 58% 58% at 53% 61%, rgba(220, 234, 253, .74), transparent 72%),
-    linear-gradient(103deg, #fcfdfe 0%, #f8fafe 30%, #f0f5fd 66%, #f4f8fe 100%);
+  background: #f4f8fd;
   color: var(--ink);
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
@@ -1103,16 +1095,10 @@ onUnmounted(() => {
   display: flex;
   flex: none;
   align-items: center;
-  height: 72px;
-  padding: 0 31px 0 27px;
+  height: 64px;
+  padding: 0 24px;
   border-bottom: 1px solid var(--line);
-  background: linear-gradient(
-    96deg,
-    rgba(252, 253, 255, .95) 0%,
-    rgba(247, 249, 254, .9) 32%,
-    rgba(244, 248, 254, .92) 100%
-  );
-  box-shadow: 0 1px 0 rgba(255, 255, 255, .72);
+  background: #f8fbff;
 }
 
 .back-button {
@@ -1120,24 +1106,23 @@ onUnmounted(() => {
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 177px;
-  height: 45px;
-  gap: 12px;
-  padding: 0 2px 2px 0;
+  width: 148px;
+  height: 40px;
+  gap: 9px;
+  padding: 0 12px 0 8px;
   border: 1px solid #d1d9e5;
-  border-radius: 14px;
-  background: linear-gradient(180deg, #fbfcfe 0%, #f6f8fd 100%);
-  box-shadow: 0 1px 2px rgba(25, 55, 90, .03);
+  border-radius: 8px;
+  background: #f8fbff;
   color: #050a12;
-  font-size: 22px;
+  font-size: 18px;
   font-weight: 600;
   letter-spacing: 0;
   transition: border-color .15s ease, background-color .15s ease, color .15s ease;
 }
 
 .back-button svg {
-  width: 30px;
-  height: 30px;
+  width: 22px;
+  height: 22px;
   fill: none;
   stroke: currentColor;
   stroke-width: 2;
@@ -1160,14 +1145,14 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   min-width: 0;
-  gap: 25px;
-  margin-left: 65px;
+  gap: 16px;
+  margin-left: 36px;
 }
 
 .profile-label {
   flex: none;
   color: #30364a;
-  font-size: 20px;
+  font-size: 16px;
   font-weight: 500;
   line-height: 1.2;
 }
@@ -1176,7 +1161,7 @@ onUnmounted(() => {
   position: relative;
   display: flex;
   align-items: center;
-  width: 146px;
+  width: 140px;
   min-width: 0;
 }
 
@@ -1184,9 +1169,9 @@ onUnmounted(() => {
   appearance: none;
   -webkit-appearance: none;
   width: 100%;
-  height: 48px;
-  min-height: 48px;
-  padding: 0 30px 4px 0;
+  height: 40px;
+  min-height: 40px;
+  padding: 0 28px 0 0;
   overflow: hidden;
   border: 0;
   border-radius: 0;
@@ -1195,7 +1180,7 @@ onUnmounted(() => {
   color: #050a12;
   cursor: pointer;
   font: inherit;
-  font-size: 24px;
+  font-size: 20px;
   font-weight: 700;
   letter-spacing: 0;
   text-overflow: ellipsis;
@@ -1218,9 +1203,9 @@ html[data-platform] .complete-page .profile-select select {
 .select-chevron {
   position: absolute;
   top: 50%;
-  right: 8px;
-  width: 24px;
-  height: 24px;
+  right: 6px;
+  width: 20px;
+  height: 20px;
   fill: none;
   stroke: #050a12;
   stroke-width: 2.2;
@@ -1232,11 +1217,11 @@ html[data-platform] .complete-page .profile-select select {
 
 .device-display {
   min-width: 0;
-  max-width: 270px;
+  max-width: 280px;
   margin-left: auto;
   overflow: hidden;
   color: #3a4055;
-  font-size: 23px;
+  font-size: 18px;
   font-weight: 500;
   line-height: 1.3;
   text-overflow: ellipsis;
@@ -1249,24 +1234,17 @@ html[data-platform] .complete-page .profile-select select {
   display: flex;
   flex: none;
   align-items: center;
-  height: 79px;
-  padding: 0 24px 0 25px;
+  height: 60px;
+  padding: 0 24px;
   border-bottom: 1px solid #d0dcea;
-  background: linear-gradient(
-    97deg,
-    rgba(253, 254, 255, .95) 0%,
-    rgba(247, 250, 254, .86) 34%,
-    rgba(239, 245, 253, .92) 72%,
-    rgba(243, 247, 253, .94) 100%
-  );
-  box-shadow: 0 1px 0 rgba(255, 255, 255, .68);
+  background: #f8fbff;
 }
 
 .tab-list {
   display: flex;
   align-self: stretch;
   align-items: stretch;
-  gap: 34px;
+  gap: 24px;
 }
 
 .tab-button {
@@ -1275,12 +1253,12 @@ html[data-platform] .complete-page .profile-select select {
   align-self: stretch;
   align-items: center;
   justify-content: center;
-  width: 109px;
-  padding: 5px 2px 0 0;
+  width: 96px;
+  padding: 0;
   border: 0;
   background: transparent;
   color: #30364a;
-  font-size: 26px;
+  font-size: 20px;
   font-weight: 500;
   letter-spacing: 0;
   line-height: 1.2;
@@ -1289,7 +1267,7 @@ html[data-platform] .complete-page .profile-select select {
 }
 
 .tab-button:nth-child(2) {
-  width: 128px;
+  width: 112px;
 }
 
 .tab-button:hover {
@@ -1304,11 +1282,11 @@ html[data-platform] .complete-page .profile-select select {
 .tab-button.active::after {
   position: absolute;
   right: 0;
-  bottom: 1px;
+  bottom: 0;
   left: 0;
-  height: 6px;
-  border-radius: 3px;
-  background: linear-gradient(90deg, #004ffa 0%, #0058fd 55%, #0053fc 100%);
+  height: 3px;
+  border-radius: 2px 2px 0 0;
+  background: #0057fb;
   content: "";
 }
 
@@ -1316,9 +1294,8 @@ html[data-platform] .complete-page .profile-select select {
   display: flex;
   align-self: stretch;
   align-items: center;
-  gap: 20px;
+  gap: 12px;
   margin-left: auto;
-  padding-top: 10px;
 }
 
 .tab-select {
@@ -1330,20 +1307,17 @@ html[data-platform] .complete-page .profile-select select {
 .tab-select select {
   appearance: none;
   -webkit-appearance: none;
-  width: 205px;
-  height: 48px;
-  padding: 0 44px 4px 27px;
+  width: 188px;
+  height: 38px;
+  padding: 0 38px 0 14px;
   overflow: hidden;
   border: 1px solid #c9d2e2;
-  border-radius: 14px;
-  background: linear-gradient(180deg, #f4f7fc 0%, #edf2fa 100%);
-  box-shadow:
-    0 1px 2px rgba(29, 61, 101, .04),
-    inset 0 1px 0 rgba(255, 255, 255, .72);
+  border-radius: 8px;
+  background: #f8fbff;
   color: #050a12;
   cursor: pointer;
   font: inherit;
-  font-size: 22px;
+  font-size: 17px;
   font-weight: 600;
   letter-spacing: 0;
   text-overflow: ellipsis;
@@ -1353,33 +1327,28 @@ html[data-platform] .complete-page .profile-select select {
 
 html[data-platform] .complete-page .tab-select select {
   border: 1px solid #c9d2e2;
-  border-radius: 14px;
-  background: linear-gradient(180deg, #f4f7fc 0%, #edf2fa 100%);
-  box-shadow:
-    0 1px 2px rgba(29, 61, 101, .04),
-    inset 0 1px 0 rgba(255, 255, 255, .72);
+  border-radius: 8px;
+  background: #f8fbff;
   color: #050a12;
 }
 
 .tab-select:hover select {
   border-color: #9eb2ca;
-  background: linear-gradient(180deg, #fbfcff 0%, #f1f6fd 100%);
+  background: #f1f6fd;
 }
 
 .tab-select .select-chevron {
-  right: 13px;
-  width: 24px;
-  height: 24px;
+  right: 10px;
+  width: 18px;
+  height: 18px;
 }
 
 .tab-actions.show-view-selector .channel-select select {
-  width: 192px;
-  padding-left: 28px;
+  width: 176px;
 }
 
 .response-view-select select {
-  width: 181px;
-  padding-left: 29px;
+  width: 164px;
 }
 
 .equalizer-workspace {
@@ -1396,9 +1365,7 @@ html[data-platform] .complete-page .tab-select select {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background:
-    radial-gradient(ellipse 52% 60% at 55% 62%, rgba(218, 233, 253, .8), transparent 72%),
-    linear-gradient(105deg, #fcfdff 0%, #f6f9fe 31%, #eff5fd 69%, #f3f8fe 100%);
+  background: #f4f8fd;
 }
 
 .equalizer-component {
@@ -1437,7 +1404,7 @@ html[data-platform] .complete-page .tab-select select {
   margin-top: 4px;
   padding: 7px 12px;
   border: 1px solid #bfd0e3;
-  border-radius: 10px;
+  border-radius: 7px;
   background: #fff;
   color: #075cff;
   font-size: 13px;
@@ -1450,21 +1417,20 @@ html[data-platform] .complete-page .tab-select select {
   display: flex;
   flex: none;
   align-items: center;
-  height: 110px;
-  padding: 0 23px 12px 36px;
+  height: 92px;
+  padding: 0 24px;
   border-top: 1px solid #d1dcea;
-  background: linear-gradient(100deg, #fcfdff 0%, #f8fafd 56%, #f5f8fd 100%);
-  box-shadow: 0 -1px 0 rgba(255, 255, 255, .76);
+  background: #f8fbff;
 }
 
 .band-readout {
   display: flex;
   flex: none;
   align-items: center;
-  width: 90px;
-  margin-right: 13px;
+  width: 82px;
+  margin-right: 10px;
   color: #050a12;
-  font-size: 22px;
+  font-size: 18px;
   font-weight: 600;
   letter-spacing: 0;
   white-space: nowrap;
@@ -1473,16 +1439,14 @@ html[data-platform] .complete-page .tab-select select {
 .gain-stepper {
   display: grid;
   flex: none;
-  grid-template-columns: 55px minmax(0, 1fr) 55px;
+  grid-template-columns: 46px minmax(0, 1fr) 46px;
   align-items: center;
-  width: 246px;
-  height: 50px;
-  margin-top: 2px;
+  width: 216px;
+  height: 44px;
   overflow: hidden;
   border: 1px solid #c2cbda;
-  border-radius: 14px;
-  background: linear-gradient(180deg, #fcfcfe 0%, #f3f6fb 100%);
-  box-shadow: 0 1px 2px rgba(29, 61, 101, .04);
+  border-radius: 8px;
+  background: #fff;
 }
 
 .stepper-button {
@@ -1531,9 +1495,9 @@ html[data-platform] .complete-page .tab-select select {
 .gain-value {
   display: grid;
   height: 100%;
-  padding: 0 0 2px 6px;
+  padding: 0 0 0 6px;
   color: #050a12;
-  font-size: 22px;
+  font-size: 18px;
   font-weight: 600;
   letter-spacing: 0;
   place-items: center;
@@ -1545,16 +1509,14 @@ html[data-platform] .complete-page .tab-select select {
   flex: none;
   align-items: center;
   justify-content: center;
-  height: 46px;
+  height: 42px;
   gap: 8px;
-  padding: 0 0 2px;
+  padding: 0 12px;
   border: 1px solid #c2cbda;
-  border-radius: 14px;
-  background: linear-gradient(180deg, #fbfcff 0%, #f1f5fb 100%);
-  box-shadow: 0 1px 2px rgba(29, 61, 101, .04);
-  margin-bottom: 2px;
+  border-radius: 8px;
+  background: #f8fbff;
   color: #050a12;
-  font-size: 20px;
+  font-size: 17px;
   font-weight: 500;
   letter-spacing: 0;
   white-space: nowrap;
@@ -1562,14 +1524,14 @@ html[data-platform] .complete-page .tab-select select {
 }
 
 .dock-button svg {
-  width: 28px;
-  height: 28px;
+  width: 20px;
+  height: 20px;
   stroke-width: 2;
 }
 
 .dock-button:hover:not(:disabled) {
   border-color: #9fb4cc;
-  background: linear-gradient(180deg, #ffffff 0%, #f4f8fd 100%);
+  background: #edf4fc;
   color: #0055fb;
 }
 
@@ -1579,49 +1541,42 @@ html[data-platform] .complete-page .tab-select select {
 }
 
 .undo-button {
-  width: 117px;
+  width: 98px;
   margin-left: auto;
 }
 
 .reset-button {
-  width: 116px;
-  margin-left: 28px;
+  width: 98px;
+  margin-left: 10px;
 }
 
 .save-button {
   display: inline-grid;
   flex: none;
-  width: 158px;
-  height: 60px;
-  margin-left: 30px;
-  padding: 0 0 2px 3px;
-  border: 1px solid rgba(0, 62, 218, .2);
-  border-radius: 16px;
-  background: linear-gradient(180deg, #055cfe 0%, #0355fc 56%, #004cfa 100%);
-  box-shadow:
-    0 2px 4px rgba(0, 74, 224, .15),
-    inset 0 1px 0 rgba(255, 255, 255, .18);
+  width: 126px;
+  height: 48px;
+  margin-left: 14px;
+  padding: 0;
+  border: 1px solid #0052e8;
+  border-radius: 8px;
+  background: #0057fb;
   color: #fff;
-  font-size: 27px;
+  font-size: 20px;
   font-weight: 600;
   letter-spacing: 0;
   line-height: 1;
   place-items: center;
-  transition: filter .15s ease, box-shadow .15s ease;
+  transition: background-color .15s ease, border-color .15s ease;
 }
 
 .save-button:hover:not(:disabled) {
-  filter: brightness(1.035);
-  box-shadow:
-    0 3px 7px rgba(0, 74, 224, .2),
-    inset 0 1px 0 rgba(255, 255, 255, .2);
+  border-color: #0048c8;
+  background: #004bd8;
 }
 
 .save-button:disabled {
   cursor: not-allowed;
-  filter: saturate(.55);
   opacity: .45;
-  box-shadow: none;
 }
 
 .response-workspace {
@@ -1648,9 +1603,7 @@ html[data-platform] .complete-page .tab-select select {
   overflow-y: auto;
   scrollbar-color: #b9c9da transparent;
   scrollbar-width: thin;
-  background:
-    radial-gradient(ellipse 48% 52% at 52% 55%, rgba(224, 235, 252, .72), transparent 73%),
-    linear-gradient(102deg, #fbfcfe 0%, #f5f8fe 32%, #eff5fd 70%, #f4f8fe 100%);
+  background: #f4f8fd;
 }
 
 .response-viewport {
@@ -1678,50 +1631,25 @@ html[data-platform] .complete-page .tab-select select {
 }
 
 .response-more {
-  padding: 24px 34px 86px;
+  padding: 20px 28px 78px;
   border-top: 1px solid #d4dfed;
-  background:
-    radial-gradient(ellipse 54% 50% at 57% 36%, rgba(219, 234, 253, .52), transparent 76%),
-    linear-gradient(105deg, #fbfcfe 0%, #f5f9fe 48%, #f3f7fd 100%);
+  background: #f4f8fd;
 }
 
 .tools-surface {
   display: grid;
   width: min(1040px, 100%);
   margin: 0 auto;
-  gap: 14px;
+  gap: 18px;
 }
 
 .tools-head {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
+  align-items: center;
+  justify-content: flex-end;
   gap: 20px;
-  padding: 4px 0 10px;
+  padding: 0 0 14px;
   border-bottom: 1px solid #cfdbeb;
-}
-
-.tools-head .eyebrow,
-.confirm-dialog .eyebrow {
-  color: #075cff;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: .06em;
-}
-
-.tools-head h2 {
-  margin: 5px 0 4px;
-  color: var(--ink);
-  font-size: 20px;
-  font-weight: 650;
-  letter-spacing: 0;
-}
-
-.tools-head p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.5;
 }
 
 .tools-actions {
@@ -1734,18 +1662,19 @@ html[data-platform] .complete-page .tab-select select {
 
 .tools-section,
 .apo-warning {
-  padding: 18px;
-  border: 1px solid #cbd7e6;
-  border-radius: 12px;
-  background: rgba(252, 253, 255, .84);
-  box-shadow: 0 1px 2px rgba(29, 61, 101, .035);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .apo-warning {
   display: flex;
   align-items: center;
   gap: 10px;
-  border-color: #e3c993;
+  padding: 12px 14px;
+  border: 1px solid #e3c993;
+  border-radius: 8px;
   background: #fff8ea;
   color: #724c09;
 }
@@ -1768,23 +1697,16 @@ html[data-platform] .complete-page .tab-select select {
 
 .section-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 18px;
 }
 
 .section-header h2 {
-  margin: 5px 0 3px;
-  font-size: 18px;
+  margin: 0;
+  font-size: 16px;
   font-weight: 650;
   letter-spacing: 0;
-}
-
-.section-header p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.45;
 }
 
 .switch-row {
@@ -1802,7 +1724,7 @@ html[data-platform] .complete-page .tab-select select {
   margin-top: 14px;
   padding: 12px;
   border: 1px solid #cbd9e8;
-  border-radius: 10px;
+  border-radius: 8px;
   background: #edf5fb;
   color: #31546e;
 }
@@ -1826,7 +1748,7 @@ html[data-platform] .complete-page .tab-select select {
 .upmix-modes button {
   padding: 11px 12px;
   border: 1px solid #cbd7e5;
-  border-radius: 10px;
+  border-radius: 8px;
   background: #fff;
   color: #243c55;
   text-align: left;
@@ -1839,7 +1761,6 @@ html[data-platform] .complete-page .tab-select select {
 .upmix-modes button.active {
   border-color: #0a64c8;
   background: #e9f3ff;
-  box-shadow: inset 3px 0 0 #0a64c8;
 }
 
 .upmix-modes strong,
@@ -1917,9 +1838,8 @@ html[data-platform] .complete-page .tab-select select {
   max-width: min(620px, calc(100% - 32px));
   padding: 9px 12px 9px 14px;
   border: 1px solid #e2b8b4;
-  border-radius: 10px;
+  border-radius: 8px;
   background: #fff4f2;
-  box-shadow: 0 6px 18px rgba(120, 35, 25, .12);
   color: #9e2b22;
   font-size: 12px;
   transform: translateX(-50%);
@@ -1947,7 +1867,6 @@ html[data-platform] .complete-page .tab-select select {
   display: grid;
   padding: 20px;
   background: rgba(18, 37, 58, .28);
-  backdrop-filter: blur(2px);
   place-items: center;
 }
 
@@ -1958,12 +1877,11 @@ html[data-platform] .complete-page .tab-select select {
   border-top: 3px solid #0a64c8;
   border-radius: 8px;
   background: #fff;
-  box-shadow: 0 18px 46px rgba(16, 42, 67, .22);
   color: var(--ink);
 }
 
 .confirm-dialog h2 {
-  margin: 6px 0 8px;
+  margin: 0 0 8px;
   color: #142d47;
   font-size: 19px;
   font-weight: 650;
@@ -2014,112 +1932,111 @@ html[data-platform] .complete-page .tab-select select {
   background: #9d352d;
 }
 
+.complete-page button:focus-visible,
+.complete-page select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
 @media (max-width: 900px) {
   .app-header {
-    padding-right: 22px;
-    padding-left: 20px;
+    padding: 0 18px;
   }
 
   .back-button {
-    width: 160px;
-    gap: 9px;
-    font-size: 20px;
-  }
-
-  .back-button svg {
-    width: 26px;
-    height: 26px;
-  }
-
-  .profile-field {
-    gap: 16px;
-    margin-left: 32px;
-  }
-
-  .profile-label {
-    font-size: 18px;
-  }
-
-  .profile-select {
     width: 136px;
-  }
-
-  .profile-select select {
-    font-size: 21px;
-  }
-
-  .device-display {
-    max-width: 200px;
-    font-size: 18px;
-  }
-
-  .view-tabs {
-    padding-right: 18px;
-    padding-left: 18px;
-  }
-
-  .tab-list {
-    gap: 24px;
-  }
-
-  .tab-actions {
-    gap: 14px;
-  }
-
-  .tab-actions.show-view-selector .channel-select select {
-    width: 176px;
-  }
-
-  .response-view-select select {
-    width: 164px;
-  }
-
-  .equalizer-dock {
-    height: 92px;
-    padding: 0 16px 8px 20px;
-  }
-
-  .band-readout {
-    width: 80px;
-    margin-right: 8px;
-    font-size: 18px;
-  }
-
-  .gain-stepper {
-    grid-template-columns: 46px minmax(0, 1fr) 46px;
-    width: 210px;
-    height: 46px;
-  }
-
-  .gain-value {
-    font-size: 18px;
-  }
-
-  .dock-button {
-    gap: 8px;
-    height: 42px;
     font-size: 17px;
   }
 
+  .profile-field {
+    gap: 12px;
+    margin-left: 24px;
+  }
+
+  .profile-label {
+    font-size: 15px;
+  }
+
+  .profile-select {
+    width: 128px;
+  }
+
+  .profile-select select {
+    font-size: 18px;
+  }
+
+  .device-display {
+    max-width: 180px;
+    font-size: 16px;
+  }
+
+  .view-tabs {
+    padding: 0 18px;
+  }
+
+  .tab-list {
+    gap: 18px;
+  }
+
+  .tab-actions {
+    gap: 8px;
+  }
+
+  .tab-actions.show-view-selector .channel-select select {
+    width: 156px;
+  }
+
+  .response-view-select select {
+    width: 146px;
+  }
+
+  .equalizer-dock {
+    height: 84px;
+    padding: 0 16px;
+  }
+
+  .band-readout {
+    width: 70px;
+    margin-right: 6px;
+    font-size: 16px;
+  }
+
+  .gain-stepper {
+    grid-template-columns: 40px minmax(0, 1fr) 40px;
+    width: 184px;
+    height: 40px;
+  }
+
+  .gain-value {
+    font-size: 16px;
+  }
+
+  .dock-button {
+    gap: 6px;
+    height: 38px;
+    padding: 0 9px;
+    font-size: 15px;
+  }
+
   .dock-button svg {
-    width: 19px;
-    height: 19px;
+    width: 17px;
+    height: 17px;
   }
 
   .undo-button {
-    width: 96px;
+    width: 82px;
   }
 
   .reset-button {
-    width: 96px;
-    margin-left: 12px;
+    width: 82px;
+    margin-left: 8px;
   }
 
   .save-button {
-    width: 118px;
-    height: 48px;
-    margin-left: 12px;
-    font-size: 21px;
+    width: 102px;
+    height: 42px;
+    margin-left: 10px;
+    font-size: 18px;
   }
 
   .floating-save {
@@ -2133,12 +2050,7 @@ html[data-platform] .complete-page .tab-select select {
   }
 
   .tools-head {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .tools-actions {
-    justify-content: flex-start;
+    align-items: center;
   }
 
   .upmix-modes,
@@ -2149,126 +2061,42 @@ html[data-platform] .complete-page .tab-select select {
 
 @media (max-height: 760px) {
   .app-header {
-    height: 62px;
+    height: 56px;
   }
 
   .back-button {
-    width: 160px;
-    height: 40px;
-    gap: 9px;
-    font-size: 19px;
-  }
-
-  .back-button svg {
-    width: 26px;
-    height: 26px;
-  }
-
-  .profile-field {
-    gap: 16px;
-  }
-
-  .profile-label {
-    font-size: 18px;
-  }
-
-  .profile-select {
-    width: 136px;
+    height: 36px;
   }
 
   .profile-select select {
-    height: 40px;
-    min-height: 40px;
-    font-size: 21px;
-  }
-
-  .device-display {
-    font-size: 18px;
+    height: 36px;
+    min-height: 36px;
   }
 
   .view-tabs {
-    height: 66px;
+    height: 52px;
   }
 
   .tab-button {
-    font-size: 22px;
-    padding-top: 3px;
-  }
-
-  .tab-button.active::after {
-    height: 5px;
-  }
-
-  .tab-actions {
-    padding-top: 5px;
+    font-size: 18px;
   }
 
   .tab-select select {
-    height: 42px;
-    padding-left: 24px;
-    font-size: 19px;
-  }
-
-  .tab-select .select-chevron {
-    right: 12px;
-    width: 20px;
-    height: 20px;
-  }
-
-  .tab-actions.show-view-selector .channel-select select {
-    width: 180px;
-  }
-
-  .response-view-select select {
-    width: 170px;
+    height: 34px;
+    font-size: 15px;
   }
 
   .equalizer-dock {
-    height: 86px;
-    padding-bottom: 8px;
-  }
-
-  .band-readout {
-    width: 82px;
-    margin-right: 12px;
-    font-size: 18px;
+    height: 78px;
   }
 
   .gain-stepper {
-    grid-template-columns: 48px minmax(0, 1fr) 48px;
-    width: 220px;
-    height: 44px;
-  }
-
-  .gain-value {
-    font-size: 18px;
-  }
-
-  .dock-button {
-    gap: 9px;
-    height: 42px;
-    font-size: 17px;
-  }
-
-  .dock-button svg {
-    width: 19px;
-    height: 19px;
-  }
-
-  .undo-button {
-    width: 104px;
-  }
-
-  .reset-button {
-    width: 104px;
-    margin-left: 16px;
+    height: 38px;
   }
 
   .save-button {
-    width: 128px;
-    height: 46px;
-    margin-left: 16px;
-    font-size: 21px;
+    height: 40px;
+    font-size: 18px;
   }
 
   .floating-save {

@@ -877,7 +877,6 @@ useLocalControl({
 .route-arrow-out { right: 20.1%; }
 .route-arrow.active {
   background: var(--accent);
-  animation: route-flow-pulse 1.25s ease-in-out infinite;
 }
 
 .select-wrap {
@@ -901,7 +900,6 @@ useLocalControl({
   appearance: none;
   -webkit-appearance: none;
   background: #fff;
-  box-shadow: 0 1px 2px rgba(31, 42, 62, .08);
   color: var(--ink);
   font-family: inherit;
   font-size: 14px;
@@ -909,17 +907,16 @@ useLocalControl({
   line-height: 26px;
   text-align: left;
   text-overflow: ellipsis;
-  transition: border-color .16s ease, background-color .16s ease, box-shadow .16s ease;
+  transition: border-color .16s ease, background-color .16s ease;
 }
 .upmix-console .select-wrap select:hover:not(:disabled) { border-color: #a7b3c4; }
 .upmix-console .select-wrap select:focus-visible {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(7, 92, 255, .2);
-  outline: 0;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .upmix-console .select-wrap select:disabled {
   background: #f3f6fa;
-  box-shadow: none;
   color: #718096;
   cursor: not-allowed;
   opacity: 1;
@@ -1016,7 +1013,6 @@ useLocalControl({
   overflow: hidden;
   border-radius: 6px;
   background: #fff;
-  box-shadow: 0 1px 2px rgba(31, 42, 62, .08);
 }
 .output-mode-picker button {
   position: relative;
@@ -1050,7 +1046,7 @@ useLocalControl({
 .output-mode-picker button.active:hover:not(:disabled) { background: var(--accent-strong); }
 .output-mode-picker button:focus-visible {
   z-index: 2;
-  outline: 2px solid rgba(7, 92, 255, .38);
+  outline: 2px solid var(--accent);
   outline-offset: -3px;
 }
 .output-mode-picker button.unavailable:not(.active) {
@@ -1141,14 +1137,13 @@ useLocalControl({
   height: 18px;
   border-radius: 50%;
   background: #fff;
-  box-shadow: 0 1px 2px rgba(21, 31, 48, .22);
   content: "";
   transition: transform .16s ease;
 }
 .switch-control input:checked + .switch-track { background: var(--accent); }
 .switch-control input:checked + .switch-track::after { transform: translateX(18px); }
 .switch-control input:focus-visible + .switch-track {
-  outline: 2px solid rgba(7, 92, 255, .32);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 .switch-control input:disabled + .switch-track { opacity: .48; }
@@ -1343,7 +1338,7 @@ useLocalControl({
 }
 .check-control input:checked + .check-box svg { opacity: 1; transform: scale(1); }
 .check-control input:focus-visible + .check-box {
-  outline: 2px solid rgba(7, 92, 255, .32);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 .check-control input:disabled + .check-box { opacity: .5; }
@@ -1360,7 +1355,6 @@ useLocalControl({
   border: 0;
   border-radius: 6px;
   background: var(--accent);
-  box-shadow: 0 1px 2px rgba(17, 62, 145, .16);
   color: #fff;
   font-family: inherit;
   font-size: 16px;
@@ -1371,12 +1365,11 @@ useLocalControl({
 .power-button:hover:not(:disabled) { background: var(--accent-strong); }
 .power-button:active:not(:disabled) { background: var(--accent-pressed); }
 .power-button:focus-visible {
-  outline: 2px solid rgba(7, 92, 255, .4);
+  outline: 2px solid #0b3b75;
   outline-offset: 2px;
 }
 .power-button:disabled {
   background: #cbdcfd;
-  box-shadow: none;
   color: #6275a1;
   cursor: not-allowed;
 }
@@ -1384,14 +1377,10 @@ useLocalControl({
 .power-button.stop:hover:not(:disabled) { background: #173959; }
 .power-button.stop:disabled {
   background: #1e456f;
-  box-shadow: none;
   color: #fff;
   opacity: .58;
 }
 
-@keyframes route-flow-pulse {
-  50% { opacity: .42; }
-}
 @container (max-width: 280px) {
   .output-mode-picker button { padding-inline: 2px; font-size: 13px; }
 }
@@ -1411,6 +1400,5 @@ useLocalControl({
   .output-mode-picker button,
   .power-button,
   .progress-track i { transition: none; }
-  .route-arrow.active { animation: none; }
 }
 </style>

@@ -10,6 +10,7 @@
             :label="currentStep > 1 ? '上一步' : '返回首页'"
             @click="$emit('back')"
           />
+          <span class="wizard-title-divider" aria-hidden="true"></span>
           <div class="wizard-title">{{ title }}</div>
         </div>
         <div class="first-step-progress">
@@ -24,7 +25,7 @@
             <div class="progress-fill" :style="{ width: `${progress}%` }"></div>
           </div>
           <div class="step-indicator">
-            步骤 {{ currentStep }}/{{ totalSteps }}
+            步骤 {{ currentStep }} / {{ totalSteps }}
           </div>
         </div>
       </header>
@@ -58,6 +59,10 @@
             @click="$emit('next')"
           >
             {{ nextText }}
+            <svg class="next-arrow" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 12h16" />
+              <path d="m13 5 7 7-7 7" />
+            </svg>
           </button>
         </div>
       </footer>
@@ -106,6 +111,10 @@
             @click="$emit('next')"
           >
             {{ nextText }}
+            <svg class="next-arrow" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 12h16" />
+              <path d="m13 5 7 7-7 7" />
+            </svg>
           </button>
         </div>
       </footer>
@@ -229,6 +238,24 @@ const progress = computed(() => (
   flex-wrap: wrap;
 }
 
+.next-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.next-arrow {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .wizard-footer .skip-btn,
 .wizard-footer .next-btn {
   min-height: 36px;
@@ -260,7 +287,7 @@ const progress = computed(() => (
   padding: 0 22px;
 }
 
-.route-frame.is-docked .wizard-title {
+.route-frame.is-docked .wizard-header .wizard-title {
   margin-bottom: 8px;
   font-size: 21px;
 }
@@ -332,13 +359,22 @@ const progress = computed(() => (
   gap: 28px;
 }
 
+.wizard-title-divider {
+  width: 1px;
+  height: 14px;
+  flex: none;
+  background: var(--metro-accent, #0a64c8);
+}
+
 .first-step-heading .wizard-title {
+  flex: 0 1 auto;
+  min-width: 0;
   margin: 0;
   overflow: hidden;
   color: var(--metro-text, #102a43);
-  font-size: 16px;
-  font-weight: 650;
-  line-height: 1.2;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -349,8 +385,10 @@ const progress = computed(() => (
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--metro-muted, #526a82);
-  font-size: 11.5px;
+  color: var(--metro-text, #102a43);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
 }
 
 .first-step-heading :deep(.page-back-button:hover:not(:disabled)) {
@@ -426,7 +464,6 @@ const progress = computed(() => (
   line-height: 1.4;
   text-align: center;
   text-overflow: ellipsis;
-  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.8);
   white-space: nowrap;
   pointer-events: none;
 }
@@ -475,5 +512,30 @@ const progress = computed(() => (
     flex-basis: 190px;
     min-width: 140px;
   }
+}
+
+.signal-step .device-first-pane {
+  display: flex;
+  width: 100%;
+  padding: 20px 0;
+  border: 0;
+  background: transparent;
+}
+.signal-step :deep(.signal-monitor) {
+  padding: 10px 0;
+  border: 0;
+  background: transparent;
+}
+.signal-step :deep(.signal-monitor canvas) { max-height: clamp(96px, 18vh, 180px); }
+.signal-step :deep(.microphone-state) { color: #88540a; font-size: 13px; font-weight: 600; }
+.signal-step :deep(.microphone-state.ready) { color: #08774d; }
+.signal-step :deep(.microphone-state)::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: currentColor;
 }
 </style>
