@@ -1626,8 +1626,8 @@ onBeforeUnmount(() => {
 <style scoped>
 .analysis-panel {
   overflow: hidden;
-  border: 1px solid #cbd9e9;
-  border-radius: 8px;
+  border: 1px solid var(--metro-border, #c5d2e0);
+  border-radius: 0;
   background: #f6faff;
   color: #17324e;
 }
@@ -1639,17 +1639,17 @@ header {
   padding: 14px 18px 10px;
 }
 .chart-controls { display: grid; justify-items: end; gap: 8px; }
-.tabs { display: flex; padding: 3px; border: 1px solid #cbd9e9; border-radius: 8px; background: #edf4fb; }
-.tabs button { padding: 7px 10px; border: 0; border-radius: 6px; background: transparent; color: #52677f; font-size: 11px; cursor: pointer; transition: background-color .2s ease, color .2s ease; }
+.tabs { display: flex; padding: 3px; border: 1px solid var(--metro-border, #c5d2e0); border-radius: 0; background: var(--metro-subtle, #edf3f8); }
+.tabs button { padding: 7px 10px; border: 0; border-radius: 0; background: transparent; color: #52677f; font-size: 11px; cursor: pointer; transition: background-color .2s ease, color .2s ease; }
 .tabs button.active { background: #0063ff; color: #fff; }
 .comparison-tabs button.active { background: #0c9b6e; color: #fff; }
 .tabs button:focus-visible { outline: 2px solid #0063ff; outline-offset: 2px; }
 .tabs button:disabled { color: #8192a6; cursor: not-allowed; opacity: .55; }
 .chart-controls label { display: flex; align-items: center; gap: 7px; color: #60758b; font-size: 11px; }
-.chart-controls select { padding: 5px 7px; border: 1px solid #cbd9e9; border-radius: 6px; background: #fff; color: #17324e; font-size: 11px; }
-.chart-stage { position: relative; margin: 0 12px; overflow: hidden; border: 1px solid #d2dfed; border-radius: 8px; }
+.chart-controls select { padding: 5px 7px; border: 1px solid var(--metro-border, #c5d2e0); border-radius: 0; background: var(--metro-surface, #fff); color: var(--metro-text, #102a43); font-size: 11px; }
+.chart-stage { position: relative; margin: 0 12px; overflow: hidden; border: 1px solid var(--metro-border, #c5d2e0); border-radius: 0; }
 canvas { display: block; width: 100%; height: auto; background: #f6faff; cursor: crosshair; }
-.tooltip { position: absolute; top: 18px; z-index: 2; display: grid; gap: 2px; min-width: 122px; padding: 9px 10px; transform: translateX(-50%); border: 1px solid #b9cce2; border-radius: 6px; background: #fff; color: #415a74; font-size: 10px; pointer-events: none; }
+.tooltip { position: absolute; top: 18px; z-index: 2; display: grid; gap: 2px; min-width: 122px; padding: 9px 10px; transform: translateX(-50%); border: 1px solid var(--metro-border-strong, #8ea5bc); border-radius: 0; background: var(--metro-surface, #fff); color: #415a74; font-size: 10px; pointer-events: none; }
 .tooltip strong { margin-bottom: 2px; color: #17324e; font-size: 12px; }
 .legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 18px; min-height: 34px; padding: 10px 16px; color: #566b82; font-size: 10px; }
 .legend i { display: inline-block; width: 18px; height: 3px; margin-right: 6px; vertical-align: middle; }
@@ -1729,8 +1729,8 @@ canvas { display: block; width: 100%; height: auto; background: #f6faff; cursor:
   height: 30px;
   gap: 5px;
   padding: 0 13px;
-  border: 1px solid rgba(191, 206, 227, .85);
-  border-radius: 6px;
+  border: 1px solid var(--metro-border, #c5d2e0);
+  border-radius: 0;
   background: #f7faff;
   color: #34475e;
   cursor: pointer;
@@ -1885,8 +1885,8 @@ canvas { display: block; width: 100%; height: auto; background: #f6faff; cursor:
   min-width: 0;
   padding: 11px 12px 10px;
   transform: none;
-  border: 1px solid rgba(188, 204, 227, .82);
-  border-radius: 8px;
+  border: 1px solid var(--metro-border-strong, #8ea5bc);
+  border-radius: 0;
   background: #fff;
   color: #526176;
   font: inherit;
@@ -1977,8 +1977,8 @@ canvas { display: block; width: 100%; height: auto; background: #f6faff; cursor:
   gap: 22px;
   margin: 16px 24px 0;
   padding: 12px 16px;
-  border: 1px solid #c6d5e8;
-  border-radius: 6px;
+  border: 1px solid var(--metro-border, #c5d2e0);
+  border-radius: 0;
 }
 
 .comparison-bars {
@@ -2018,7 +2018,7 @@ canvas { display: block; width: 100%; height: auto; background: #f6faff; cursor:
   height: 11px;
   min-width: 0;
   overflow: hidden;
-  border-radius: 3px;
+  border-radius: 0;
   background: #d5dfed;
 }
 

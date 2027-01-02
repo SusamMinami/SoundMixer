@@ -56,12 +56,23 @@ pub fn list_output_devices() -> Result<Vec<AudioOutputDevice>, String> {
         .and_then(|device| device.name().ok());
     #[cfg(target_os = "windows")]
     let endpoints = windows_output_endpoints();
-    let devices: Vec<AudioOutputDevice> = host
-        .output_devices()
+    // On macOS CPAL's output_devices and default_output_config both
+    // instantiate AudioUnits. A stalled device can block the entire UI.
+    #[cfg(target_os = "macos")]
+    let candidates = host.devices();
+    #[cfg(not(target_os = "macos"))]
+    let candidates = host.output_devices();
+    let devices: Vec<AudioOutputDevice> = candidates
         .map_err(|error| format!("无法枚举输出设备: {error}"))?
         .filter_map(|device| {
             let name = device.name().ok()?;
-            let config = device.default_output_config().ok()?;
+            #[cfg(target_os = "macos")]
+            let (sample_rate, channels) = crate::macos_process_tap::output_format(&name)?;
+            #[cfg(not(target_os = "macos"))]
+            let (sample_rate, channels) = {
+                let config = device.default_output_config().ok()?;
+                (config.sample_rate().0, config.channels())
+            };
             #[cfg(target_os = "windows")]
             let endpoint = endpoints
                 .iter()
@@ -77,8 +88,8 @@ pub fn list_output_devices() -> Result<Vec<AudioOutputDevice>, String> {
                 #[cfg(target_os = "macos")]
                 is_hdmi: macos_output_is_hdmi(&name),
                 name,
-                sample_rate: config.sample_rate().0,
-                channels: config.channels(),
+                sample_rate,
+                channels,
                 #[cfg(target_os = "windows")]
                 endpoint_id: endpoint.map(|endpoint| endpoint.id.clone()),
                 #[cfg(not(target_os = "windows"))]

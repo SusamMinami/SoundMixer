@@ -256,7 +256,7 @@ default slots       64
 slot metadata       codec / data_type / period_samples / valid_length
 ```
 
-`8,192` 字节覆盖 DTS type III 的 `2,048 samples * 4 carrier bytes`，同时覆盖 AC-3 的 6,144 字节和 DTS type I 的 2,048 字节。默认 64 slot 对 AC-3 约为 2,048 ms，对 DTS type I 约为 683 ms；这同样只是容量上限，不是启动预填充目标。
+`8,192` 字节覆盖 DTS type III 的 `2,048 samples * 4 carrier bytes`，同时覆盖 AC-3 的 6,144 字节和 DTS type I 的 2,048 字节。默认按 2 秒容量向上取整，AC-3 为 63 槽，DTS type I 为 188 槽。启动预填充仍分别为 2 和 6 槽。
 
 内存所有权保持单向：
 

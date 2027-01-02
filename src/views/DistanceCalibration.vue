@@ -282,7 +282,7 @@ onUnmounted(() => {
 
 <style scoped>
 .distance-page { width: 760px; max-width: 100%; display: grid; gap: 14px; }
-.explanation-card, .test-card { padding: 20px; border: 1px solid #e5e5e7; border-radius: 16px; background: #fff; }
+.explanation-card, .test-card { padding: 20px; border: 1px solid #e5e5e7; border-radius: 0; background: #fff; }
 .eyebrow { color: #0066cc; font-size: 10px; font-weight: 700; letter-spacing: .65px; text-transform: uppercase; }
 h2, h3 { margin: 7px 0; color: #1d1d1f; }
 h2 { font-size: 21px; }

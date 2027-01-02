@@ -1,6 +1,7 @@
 mod ffmpeg;
 mod iec61937;
 pub mod realtime;
+pub mod feedback;
 
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;

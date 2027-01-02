@@ -474,7 +474,7 @@ onUnmounted(() => {
   padding: 0;
   overflow: hidden;
   border: 1px solid #aebccf;
-  border-radius: 8px;
+  border-radius: 0;
   background: #f8fbff;
   color: #172e48;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text",
@@ -547,7 +547,7 @@ h2 {
   margin-top: 4px;
   padding: 0 10px;
   border: 1px solid #c5d0e0;
-  border-radius: 6px;
+  border-radius: 0;
   outline: none;
   background: #fff;
   color: #18293e;
@@ -632,7 +632,7 @@ h2 {
   appearance: none;
   -webkit-appearance: none;
   border: 1px solid #9caabd;
-  border-radius: 4.5px;
+  border-radius: 0;
   background: #fff;
   cursor: inherit;
   transition: border-color 120ms ease, background-color 120ms ease;
@@ -683,7 +683,7 @@ h2 {
 .btn-cancel,
 .btn-primary {
   height: 36px;
-  border-radius: 6px;
+  border-radius: 0;
   font-family: inherit;
   font-size: 13px;
   font-weight: 600;

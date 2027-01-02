@@ -377,6 +377,59 @@ async fn run_encoded_receiver_test(
 }
 
 #[tauri::command]
+async fn run_encoded_receiver_tone_test(
+    state: State<'_, Arc<AppState>>,
+    token: String,
+    safety_confirmed: bool,
+    channel: usize,
+    duration: u32,
+    frequency: u32,
+    level: i32,
+) -> Result<EncodedReceiverTestReport, String> {
+    let mut operation = diagnostic_log::Operation::begin(
+        "run_encoded_receiver_tone_test",
+        diagnostic_log::Details {
+            codec: Some("AC-3"),
+            route: Some("encoded_single_slot"),
+            channel: Some(channel),
+            expected_channels: Some(6),
+            safety_confirmed: Some(safety_confirmed),
+            ..Default::default()
+        },
+    );
+    let state = state.inner().clone();
+    operation.stage("audio_operation_gate");
+    let guard = state.hdmi_operation.clone().try_lock_owned().map_err(|_| {
+        operation.refused();
+        "HDMI 正忙"
+    })?;
+    let (phase, codec) = state.encoded_streaming.diagnostic_mode();
+    operation.mode_snapshot(diagnostic_log::Details {
+        encoded_phase: Some(encoded_phase_label(phase)),
+        encoded_codec: codec.map(EncodedAudioCodec::display_name),
+        ..Default::default()
+    });
+    if phase != EncodedStreamingPhase::Idle {
+        operation.stage("encoded_stream_not_idle");
+        operation.refused();
+        return Err("请先停止上混".into());
+    }
+    operation.stage("receiver_tone_test_task");
+    let result: Result<EncodedReceiverTestReport, String> = tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        state.encoded_receiver_test.play_with_tone(
+            token,
+            safety_confirmed,
+            Some((channel, duration, frequency, level)),
+        )
+    })
+    .await
+    .map_err(|error| format!("独立声道试听任务失败: {error}"))?;
+    operation.finish(result.is_ok());
+    result
+}
+
+#[tauri::command]
 async fn record_encoded_receiver_observation(
     state: State<'_, Arc<AppState>>,
     test_id: String,
@@ -411,6 +464,44 @@ fn encoded_phase_label(phase: EncodedStreamingPhase) -> &'static str {
         EncodedStreamingPhase::RestoringPcm => "restoring_pcm",
         EncodedStreamingPhase::Faulted => "faulted",
     }
+}
+
+async fn active_feedback(
+    state: &AppState,
+    device: &str,
+) -> Option<Arc<encoded_audio_core::feedback::PlaybackFeedback>> {
+    if let Some(feedback) = state.encoded_streaming.feedback(device) {
+        return Some(feedback);
+    }
+    state.eq_backend.upmix_feedback(device).await
+}
+
+#[tauri::command]
+async fn read_upmix_levels(state: State<'_, Arc<AppState>>, device: String) -> Result<[f32; 6], String> {
+    Ok(active_feedback(&state, &device).await.map_or([0.; 6], |f| f.take_peaks()))
+}
+
+#[tauri::command]
+async fn audition_upmix_channel(
+    state: State<'_, Arc<AppState>>,
+    device: String,
+    channel: usize,
+) -> Result<(), String> {
+    let feedback = active_feedback(&state, &device).await.ok_or("当前设备的上混尚未就绪")?;
+    if !feedback.request(channel) {
+        return Err("此声道不可用或前一次试听仍在等待".into());
+    }
+    // Do not leave a cue queued for the next video if the capture clock stops.
+    for _ in 0..25 {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        if !feedback.pending() {
+            return Ok(());
+        }
+    }
+    if feedback.cancel_pending() {
+        return Err("没有收到音频帧，已取消短音。请恢复播放后重试。".into());
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -486,7 +577,7 @@ async fn start_pcm_upmix(
                 "纯上混".to_string(),
             )
         };
-    state.eq_backend.apply(&profile).await?;
+    state.eq_backend.apply_upmix(&profile).await?;
     *state.correction.lock().await = correction;
     *state.user_eq.lock().await = user_eq;
     *state.runtime_profile_name.lock().await = runtime_name;
@@ -496,6 +587,26 @@ async fn start_pcm_upmix(
     let _ = refresh_tray(&app).await;
     operation.finish(true);
     Ok(state.eq_backend.status(Some(&output_device_id)).await)
+}
+
+// The HDMI destination and the player's PCM endpoint are independent.
+// Resolve once before suspending correction, then pin the tap for the session.
+#[cfg(target_os = "macos")]
+fn mac_capture_source<'a>(
+    outputs: &'a [AudioOutputDevice],
+    requested: Option<&str>,
+) -> Result<&'a AudioOutputDevice, String> {
+    let source = outputs
+        .iter()
+        .find(|output| requested.map_or(output.is_default, |id| id == output.id))
+        .ok_or("找不到音频来源，请检查 macOS 声音输出和设备连接")?;
+    if source.channels != 2 || source.sample_rate != 48_000 {
+        return Err(format!(
+            "音频来源「{}」当前为 {} Hz、{} 声道。请在“音频 MIDI 设置”中改为 48 kHz 双声道，或将系统声音输出切换到其他立体声设备。",
+            source.name, source.sample_rate, source.channels
+        ));
+    }
+    Ok(source)
 }
 
 #[tauri::command]
@@ -510,6 +621,7 @@ async fn start_encoded_streaming(
     safety_confirmed: bool,
     audition_cuts: Option<audition::Cuts>,
     capture_device_id: Option<String>,
+    startup_fade: Option<bool>,
 ) -> Result<EncodedStreamingStatus, String> {
     let operation = diagnostic_log::Operation::begin(
         "start_encoded_streaming",
@@ -524,16 +636,22 @@ async fn start_encoded_streaming(
     if audition_cuts.is_some() && profile_id.is_some() {
         return Err("临时试听不能与已保存方案叠加".into());
     }
+    #[cfg(target_os = "macos")]
+    let capture_device_id = {
+        let outputs = list_output_devices()?;
+        Some(mac_capture_source(&outputs, capture_device_id.as_deref())?.id.clone())
+    };
     let (mut profile, correction, user_eq, runtime_name) =
         if let Some(profile_id) = profile_id.as_deref() {
             let saved = state.profiles.load(profile_id)?;
             let correction = saved.correction.clone();
-            if correction.channel_results.len() != 6 {
-                return Err("HDMI 压缩源码只能叠加六声道校正方案".to_string());
+            let five = saved.device_type == "5.0" && saved.output_device_id == output_device_id;
+            if !five && correction.channel_results.len() != 6 {
+                return Err("请选择当前输出的 5.0 方案或六声道校正方案".into());
             }
             let user_eq = saved.user_eq.clone();
             let runtime_name = saved.name.clone();
-            let profile = eq_profile(
+            let mut profile = eq_profile(
                 format!("{} · 实时 {}", saved.name, codec.display_name()),
                 output_device_id,
                 &correction,
@@ -541,6 +659,9 @@ async fn start_encoded_streaming(
                 Some(upmix_config),
                 &user_eq,
             )?;
+            if five {
+                map_hdmi_five(&mut profile, &correction)?;
+            }
             (profile, Some(correction), user_eq, runtime_name)
         } else {
             (
@@ -555,6 +676,7 @@ async fn start_encoded_streaming(
                 "纯上混".to_string(),
             )
         };
+    let startup_fade = startup_fade.unwrap_or(false) && audition_cuts.is_none();
     if let Some(cuts) = audition_cuts {
         audition::apply(&mut profile, &cuts)?;
     }
@@ -567,7 +689,7 @@ async fn start_encoded_streaming(
         let _guard = guard;
         controller_state
             .encoded_streaming
-            .start(profile, codec, safety_confirmed, capture_device_id)
+            .start(profile, codec, safety_confirmed, capture_device_id, startup_fade)
     })
     .await
     .map_err(|error| format!("启动实时码流任务失败: {error}"))??;
@@ -1418,6 +1540,30 @@ fn correction_with_user_target(
         *target += user_gain;
     }
     Ok(correction)
+}
+
+// Keep stored measurements in physical speaker order. The encoder needs an
+// empty LFE slot between the center and surround channels.
+fn map_hdmi_five(profile: &mut EqProfile, correction: &CalibrationResult) -> Result<(), String> {
+    let ids = ["front-left", "front-right", "center", "surround-left", "surround-right"];
+    if correction.channel_results.len() != 5
+        || correction.channel_results.iter().enumerate().any(|(i, ch)| {
+            ch.id != ids[i] || ch.output_channel != i || ch.is_lfe
+        })
+        || profile.peq_channels.len() != 5
+        || profile.channel_names.len() != 5
+        || profile.level_trim_channels_db.len() != 5
+        || profile.delay_channels_ms.len() != 5
+        || !profile.fir_channels.is_empty()
+    {
+        return Err("5.0 方案需要按左前、右前、中置、左环绕、右环绕排列的五路参数均衡".into());
+    }
+    profile.upmix_config.as_mut().ok_or("缺少上混配置")?.lfe_enabled = false;
+    profile.peq_channels.insert(3, Vec::new());
+    profile.channel_names.insert(3, "LFE".into());
+    profile.level_trim_channels_db.insert(3, 0.0);
+    profile.delay_channels_ms.insert(3, 0.0);
+    Ok(())
 }
 
 fn eq_profile(
@@ -2581,8 +2727,11 @@ fn main() {
             run_encoded_audio_self_test,
             arm_encoded_receiver_test,
             run_encoded_receiver_test,
+            run_encoded_receiver_tone_test,
             record_encoded_receiver_observation,
             get_encoded_streaming_status,
+            read_upmix_levels,
+            audition_upmix_channel,
             start_pcm_upmix,
             start_encoded_streaming,
             stop_encoded_streaming,
@@ -2642,6 +2791,61 @@ fn main() {
 mod application_tests {
     use super::*;
     use calibration::ChannelCalibrationResult;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_capture_follows_default_or_explicit_source_without_fallback() {
+        let output = |id: &str, is_default| AudioOutputDevice {
+            id: id.into(),
+            name: id.into(),
+            is_default,
+            sample_rate: 48_000,
+            channels: 2,
+            endpoint_id: None,
+            apo_enabled: None,
+            is_hdmi: id == "TV",
+            is_usb: false,
+            speaker_mask: None,
+            speaker_positions: vec![],
+        };
+        let mut outputs = [output("TV", false), output("Mac", true)];
+        assert_eq!(mac_capture_source(&outputs, None).unwrap().id, "Mac");
+        assert_eq!(mac_capture_source(&outputs, Some("TV")).unwrap().id, "TV");
+        assert!(mac_capture_source(&outputs, Some("missing")).is_err());
+        outputs[1].sample_rate = 44_100;
+        assert!(mac_capture_source(&outputs, None).is_err());
+        outputs[1].is_default = false;
+        assert!(mac_capture_source(&outputs, None).is_err());
+        outputs[0].is_default = true;
+        assert_eq!(mac_capture_source(&outputs, None).unwrap().id, "TV");
+        outputs[0].channels = 6;
+        assert!(mac_capture_source(&outputs, None).is_err());
+    }
+
+    #[test]
+    fn hdmi_five_mapping() {
+        let mut c = test_correction();
+        let mut row = c.channel_results[0].clone();
+        let ids = ["front-left", "front-right", "center", "surround-left", "surround-right"];
+        c.channel_results = ids.iter().enumerate().map(|(i, id)| {
+            row.id = id.to_string();
+            row.output_channel = i;
+            row.clone()
+        }).collect();
+        c.peq_channels = vec![vec![]; 5];
+        c.delay_channels_ms = vec![0., 1., 2., 3., 4.];
+        c.level_trim_channels_db = vec![0., -1., -2., -3., -4.];
+        let config = dsp_core::UpmixConfig { lfe_enabled: true, ..Default::default() };
+        let mut p = eq_profile("test".into(), "tv".into(), &c, ids.map(String::from).to_vec(), Some(config), &[]).unwrap();
+        c.channel_results.swap(3, 4);
+        assert!(map_hdmi_five(&mut p, &c).is_err());
+        c.channel_results.swap(3, 4);
+        map_hdmi_five(&mut p, &c).unwrap();
+        assert_eq!(p.delay_channels_ms, [0., 1., 2., 0., 3., 4.]);
+        assert_eq!(p.level_trim_channels_db, [0., -1., -2., 0., -3., -4.]);
+        assert!(!p.upmix_config.unwrap().lfe_enabled);
+        assert_eq!(p.channel_names[3], "LFE");
+    }
 
     fn test_correction() -> CalibrationResult {
         let channel = |id: &str, output_channel: usize, is_lfe: bool| ChannelCalibrationResult {

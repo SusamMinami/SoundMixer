@@ -532,7 +532,7 @@ onBeforeUnmount(() => chartObserver?.disconnect())
 .finding-line.attention {
   padding: 8px 10px;
   border-left: 3px solid #c27a08;
-  border-radius: 0 6px 6px 0;
+  border-radius: 0;
   background: #fff8ec;
   color: #6e4a00;
 }
@@ -550,7 +550,7 @@ onBeforeUnmount(() => chartObserver?.disconnect())
 .hardware-advisory.attention {
   padding: 10px 12px;
   border-left: 3px solid #c27a08;
-  border-radius: 0 6px 6px 0;
+  border-radius: 0;
   background: #fff8ec;
 }
 .hardware-advisory p {
@@ -580,7 +580,7 @@ onBeforeUnmount(() => chartObserver?.disconnect())
 }
 .hardware-advisory .btn {
   flex: none;
-  border-radius: 6px;
+  border-radius: 0;
   font-size: 12px;
   white-space: nowrap;
 }
@@ -595,9 +595,9 @@ onBeforeUnmount(() => chartObserver?.disconnect())
   align-items: flex-start;
   gap: 8px;
   padding: 11px 12px;
-  border: 1px solid #d5e2f0;
-  border-radius: 7px;
-  background: #fff;
+  border: 1px solid var(--metro-border, #c5d2e0);
+  border-radius: 0;
+  background: var(--metro-surface, #fff);
   color: var(--metro-text, #102a43);
   font: inherit;
   text-align: left;
@@ -606,25 +606,26 @@ onBeforeUnmount(() => chartObserver?.disconnect())
 }
 .curve-presets button:hover,
 .curve-modes button:hover {
-  border-color: #9fc5e8;
-  background: #f7fbff;
+  border-color: var(--metro-border-strong, #8ea5bc);
+  background: var(--metro-subtle, #edf3f8);
 }
 .curve-presets button.active,
 .curve-modes button.active {
-  border-color: #0a64c8;
-  background: #eef6fd;
+  border-color: var(--metro-accent, #0a64c8);
+  background: var(--metro-accent-soft, #e7f1fb);
 }
 .choice-dot {
   flex: none;
   width: 8px;
   height: 8px;
   margin-top: 4px;
-  border: 1.5px solid #9fb8cc;
-  border-radius: 50%;
+  border: 1px solid var(--metro-border-strong, #8ea5bc);
+  border-radius: 0;
+  background: var(--metro-surface, #fff);
 }
 button.active .choice-dot {
-  border-color: #0a64c8;
-  background: #0a64c8;
+  border-color: var(--metro-accent, #0a64c8);
+  background: var(--metro-accent, #0a64c8);
 }
 .curve-presets strong,
 .curve-presets small,
@@ -680,11 +681,11 @@ button.active .choice-dot {
   border: 0; background: transparent;
 }
 .curve-layout :deep(.device-first-scene-caption) { display: none; }
-:global(.workspace.scene-chart:not(.inspecting):has(.curve-layout) .inspect-toggle) { top: 64px; left: 20px; height: 32px; min-height: 32px; border-radius: 5px; }
-:global(.workspace.scene-chart:not(.inspecting):has(.curve-layout) .scan-toggle) { top: 60px; right: 20px; border-radius: 5px; }
+:global(.workspace.scene-chart:not(.inspecting):has(.curve-layout) .inspect-toggle) { top: 64px; left: 20px; height: 32px; min-height: 32px; border-radius: 0; }
+:global(.workspace.scene-chart:not(.inspecting):has(.curve-layout) .scan-toggle) { top: 60px; right: 20px; border-radius: 0; }
 .curve-page { width: min(1100px, 100%); margin-inline: auto; display: grid; gap: 13px; color: var(--metro-text, #102a43); }
 .curve-page h1 { margin: 0; font-size: 25px; text-align: center; font-weight: 650; line-height: 1.2; }
-.curve-presets button { flex-direction: column; gap: 4px; padding: 8px 12px; border-radius: 6px; background: transparent; }
+.curve-presets button { flex-direction: column; gap: 4px; padding: 8px 12px; border-radius: 0; background: transparent; }
 .curve-presets button.active { background: #edf5fe; border-color: var(--metro-accent); }
 .preset-name { display: flex; align-items: center; gap: 7px; }
 .preset-preview { width: 100%; height: 31px; overflow: hidden; }
@@ -719,7 +720,7 @@ button.active .choice-dot {
 .curve-mode-row { display: flex; align-items: center; gap: 14px; }
 .curve-mode-row > strong { flex: none; font-size: 13px; }
 .curve-modes { flex: 1; }
-.curve-modes button { padding: 8px 10px; border-radius: 6px; background: transparent; }
+.curve-modes button { padding: 8px 10px; border-radius: 0; background: transparent; }
 .curve-modes button.active { background: #edf5fe; }
 .measurement-overview { font-size: 12px; }
 .measurement-overview > summary { cursor: pointer; color: var(--metro-muted); font-weight: 600; }

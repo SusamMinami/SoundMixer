@@ -4,7 +4,7 @@ use crate::system_eq::EqProfile;
 use encoded_audio_core::realtime::RealtimeEncoderDiagnostics;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use encoded_audio_core::realtime::{
-    spawn_streaming_realtime_encoder, RealtimeEncoderConfig, RealtimeEncoderState,
+    spawn_streaming_realtime_encoder_with_fade, RealtimeEncoderConfig, RealtimeEncoderState,
     RealtimeEncoderThread,
 };
 use encoded_audio_core::EncodedAudioCodec;
@@ -17,6 +17,8 @@ use encoded_audio_core::{
     build_timed_channel_sequence_carrier_fixture,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -29,6 +31,10 @@ const STREAM_PREFILL_TIMEOUT: Duration = Duration::from_secs(8);
 const STREAM_MONITOR_INTERVAL: Duration = Duration::from_millis(20);
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 const STREAM_UNDERRUN_LIMIT: Duration = Duration::from_millis(100);
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+const STREAM_PAUSE_RATIO_WINDOW: Duration = Duration::from_secs(2);
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+const STREAM_OUTPUT_STALL_LIMIT: Duration = Duration::from_millis(500);
 
 #[cfg(target_os = "windows")]
 #[path = "windows_encoded_audio.rs"]
@@ -264,6 +270,7 @@ pub(crate) struct EncodedStreamingController {
 
 #[cfg(target_os = "macos")]
 struct EncodedStreamingSession {
+    output_device_id: String,
     id: String,
     codec: EncodedAudioCodec,
     device_name: String,
@@ -280,6 +287,7 @@ struct EncodedStreamingSession {
 
 #[cfg(target_os = "windows")]
 struct EncodedStreamingSession {
+    output_device_id: String,
     id: String,
     codec: EncodedAudioCodec,
     device_name: String,
@@ -847,6 +855,27 @@ mod macos {
     }
 }
 
+fn validate_encoded_single_tone_parameters(
+    channel: usize,
+    duration: u32,
+    frequency: u32,
+    level: i32,
+) -> Result<(), String> {
+    if !matches!(channel, 0 | 1 | 2 | 4 | 5) {
+        return Err("独立测试音声道只能是 0、1、2、4 或 5，禁止使用 3（LFE）".to_string());
+    }
+    if !(1..=10).contains(&duration) {
+        return Err("独立测试音时长必须是 1 至 10 的整数秒".to_string());
+    }
+    if !(200..=2_000).contains(&frequency) {
+        return Err("独立测试音频率必须是 200 至 2000 的整数赫兹".to_string());
+    }
+    if !(-60..=-30).contains(&level) {
+        return Err("独立测试音电平必须是 -60 至 -30 的整数 dBFS".to_string());
+    }
+    Ok(())
+}
+
 impl EncodedReceiverTestController {
     pub(crate) fn new(state_dir: &Path) -> Self {
         Self {
@@ -969,6 +998,9 @@ impl EncodedReceiverTestController {
     pub(crate) fn play_with_tone(&self, token:String, safety_confirmed:bool, tone:Option<(usize,u32,u32,i32)>) -> Result<EncodedReceiverTestReport,String> {
         if !safety_confirmed {
             return Err("请先确认功放音量已调至最低并准备听辨各声道".to_string());
+        }
+        if let Some((channel, duration, frequency, level)) = tone {
+            validate_encoded_single_tone_parameters(channel, duration, frequency, level)?;
         }
         let armed = {
             let mut state = self.lock_state();
@@ -1199,6 +1231,24 @@ impl EncodedReceiverTestController {
 }
 
 impl EncodedStreamingController {
+    pub(crate) fn feedback(&self, device: &str) -> Option<Arc<encoded_audio_core::feedback::PlaybackFeedback>> {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        {
+            let state = self.state.lock().ok()?;
+            let session = state.session.as_ref()?;
+            if state.phase != EncodedStreamingPhase::Streaming || session.output_device_id != device {
+                return None;
+            }
+            Some(session.encoder.as_ref()?.feedback())
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = device;
+            None
+        }
+    }
+
+
     pub(crate) fn new(state_dir: &Path) -> Self {
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let _ = state_dir;
@@ -1312,6 +1362,7 @@ impl EncodedStreamingController {
         codec: EncodedAudioCodec,
         safety_confirmed: bool,
         capture_device_id: Option<String>,
+        startup_fade: bool,
     ) -> Result<EncodedStreamingStatus, String> {
         if !safety_confirmed {
             return Err("请先确认功放音量已调低，再启动实时 HDMI 压缩源码上混".to_string());
@@ -1363,9 +1414,10 @@ impl EncodedStreamingController {
         let start_result = (|| -> Result<EncodedStreamingSession, String> {
             let encoder =
                 FfmpegPersistentEncoder::discover(codec).map_err(|error| error.to_string())?;
-            let (writer, reader, encoder_thread) = spawn_streaming_realtime_encoder(
+            let (writer, reader, encoder_thread) = spawn_streaming_realtime_encoder_with_fade(
                 Box::new(encoder),
                 RealtimeEncoderConfig::for_codec(codec),
+                startup_fade,
             )
             .map_err(|error| error.to_string())?;
             let mut encoder_thread = Some(encoder_thread);
@@ -1417,9 +1469,19 @@ impl EncodedStreamingController {
                     break actual;
                 }
                 if Instant::now() >= deadline {
+                    let source = capture.as_ref().expect("active capture").output_device_name();
+                    let hint = if capture_diagnostics.callback_count == 0 {
+                        "未收到音频回调。请确认播放器正向该设备输出，并检查系统音频录制权限。"
+                    } else if capture_diagnostics.non_silent_callback_count == 0 {
+                        "仅收到静音。请检查视频是否暂停、静音或使用了其他输出。"
+                    } else {
+                        "已收到声音，请检查播放是否连续及编码器状态。"
+                    };
                     return Err(format!(
-                        "码流预填充超时，需要 {prefill_target_bursts}，实际 {actual}。输入回调 {}，非静音回调 {}，入队帧 {}。请检查播放源和系统音频录制权限。",
-                        capture_diagnostics.callback_count, capture_diagnostics.non_silent_callback_count, capture_diagnostics.queued_frames
+                        "「{source}」码流预填充超时（{actual}/{prefill_target_bursts}）。{hint} 输入回调 {}，非静音 {}，入队帧 {}。",
+                        capture_diagnostics.callback_count,
+                        capture_diagnostics.non_silent_callback_count,
+                        capture_diagnostics.queued_frames
                     ));
                 }
                 std::thread::sleep(Duration::from_millis(10));
@@ -1449,6 +1511,7 @@ impl EncodedStreamingController {
                 }
             };
             Ok(EncodedStreamingSession {
+                output_device_id,
                 id: session_id.clone(),
                 codec,
                 device_name,
@@ -1497,6 +1560,7 @@ impl EncodedStreamingController {
         codec: EncodedAudioCodec,
         safety_confirmed: bool,
         capture_device_id: Option<String>,
+        startup_fade: bool,
     ) -> Result<EncodedStreamingStatus, String> {
         if !safety_confirmed {
             return Err("请先确认功放音量已调低，再启动实时 HDMI 压缩源码上混".to_string());
@@ -1562,9 +1626,10 @@ impl EncodedStreamingController {
         let start_result = (|| -> Result<EncodedStreamingSession, String> {
             let encoder =
                 FfmpegPersistentEncoder::discover(codec).map_err(|error| error.to_string())?;
-            let (writer, reader, encoder_thread) = spawn_streaming_realtime_encoder(
+            let (writer, reader, encoder_thread) = spawn_streaming_realtime_encoder_with_fade(
                 Box::new(encoder),
                 RealtimeEncoderConfig::for_codec(codec),
+                startup_fade,
             )
             .map_err(|error| error.to_string())?;
             let mut encoder_thread = Some(encoder_thread);
@@ -1643,6 +1708,7 @@ impl EncodedStreamingController {
                 }
             };
             Ok(EncodedStreamingSession {
+                output_device_id,
                 id: session_id.clone(),
                 codec,
                 device_name,
@@ -1690,6 +1756,7 @@ impl EncodedStreamingController {
         _codec: EncodedAudioCodec,
         _safety_confirmed: bool,
         _capture_device_id: Option<String>,
+        _startup_fade: bool,
     ) -> Result<EncodedStreamingStatus, String> {
         Err("实时 HDMI 压缩源码 controller 当前只支持 Windows 与 macOS".to_string())
     }
@@ -1846,6 +1913,11 @@ fn spawn_stream_monitor(
     recovery_path: PathBuf,
     session_id: String,
 ) {
+    let mut output_health = EncodedOutputHealth::default();
+    let mut last_output_callbacks = 0_u64;
+    let mut last_input_callbacks = 0_u64;
+    let mut input_progress_at = Instant::now();
+    let mut output_progress_at = Instant::now();
     std::thread::Builder::new()
         .name("encoded-stream-monitor".to_string())
         .spawn(move || loop {
@@ -1883,12 +1955,32 @@ fn spawn_stream_monitor(
                         return;
                     }
                 };
-                let mut fault = if capture.dropped_frames > 0 {
+                let now = Instant::now();
+                if output.callbacks > last_output_callbacks {
+                    last_output_callbacks = output.callbacks;
+                    output_progress_at = now;
+                }
+                if capture.callback_count > last_input_callbacks {
+                    last_input_callbacks = capture.callback_count;
+                    input_progress_at = now;
+                }
+                let output_stalled =
+                    now.duration_since(output_progress_at) > STREAM_OUTPUT_STALL_LIMIT;
+                let pause_ratio_exceeded = output_health.observe(
+                    now,
+                    encoder.output_audio_bytes,
+                    encoder.output_pause_bytes,
+                );
+                let continuous_underrun = update_underrun_window(
+                    &mut session.pause_started,
+                    &mut session.last_audio_bytes,
+                    &mut session.last_pause_bytes,
+                    encoder.output_audio_bytes,
+                    encoder.output_pause_bytes,
+                    now,
+                );
+                if capture.dropped_frames > 0 {
                     Some("实时 PCM 队列发生丢帧".to_string())
-                } else if output.bytes_written >= 3 * 192_000
-                    && encoder.output_pause_bytes > output.bytes_written / 5
-                {
-                    Some("HDMI 补空超过 20%，请尝试独立的 48 kHz 立体声输入设备".into())
                 } else if encoder.state == RealtimeEncoderState::Faulted {
                     Some(
                         encoder
@@ -1896,23 +1988,20 @@ fn spawn_stream_monitor(
                             .unwrap_or_else(|| "持久编码线程失败".to_string()),
                     )
                 } else if output.callback_error || output.provider_failures > 0 {
-                    Some("HDMI encoded provider 回调失败".to_string())
+                    Some("HDMI 码流写入回调失败".to_string())
+                } else if output_stalled {
+                    Some("HDMI 输出回调停止超过 500 ms".to_string())
+                } else if (pause_ratio_exceeded || continuous_underrun)
+                    && now.duration_since(input_progress_at) > STREAM_UNDERRUN_LIMIT
+                {
+                    Some("音频采集已中断。请将播放器和系统输出设为同一台独立的 48 kHz 立体声设备，再启动上混。".into())
+                } else if pause_ratio_exceeded {
+                    Some("最近 2 秒 HDMI 补空超过 20%。请检查播放连续性和编码负载。".into())
+                } else if continuous_underrun {
+                    Some("HDMI 连续缺少码流超过 100 ms。请检查播放连续性和编码负载。".into())
                 } else {
                     None
-                };
-                if fault.is_none()
-                    && update_underrun_window(
-                        &mut session.pause_started,
-                        &mut session.last_audio_bytes,
-                        &mut session.last_pause_bytes,
-                        encoder.output_audio_bytes,
-                        encoder.output_pause_bytes,
-                        Instant::now(),
-                    )
-                {
-                    fault = Some("IEC burst ring 连续欠载超过 100 ms".to_string());
                 }
-                fault
             };
             if let Some(error) = fault {
                 {
@@ -1956,6 +2045,46 @@ fn update_underrun_window(
     *last_audio_bytes = audio_bytes;
     *last_pause_bytes = pause_bytes;
     false
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[derive(Clone, Copy)]
+struct EncodedOutputSample {
+    observed_at: Instant,
+    audio_bytes: u64,
+    pause_bytes: u64,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[derive(Default)]
+struct EncodedOutputHealth {
+    samples: VecDeque<EncodedOutputSample>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+impl EncodedOutputHealth {
+    fn observe(&mut self, now: Instant, audio_bytes: u64, pause_bytes: u64) -> bool {
+        self.samples.push_back(EncodedOutputSample {
+            observed_at: now,
+            audio_bytes,
+            pause_bytes,
+        });
+        while self.samples.len() >= 2
+            && self.samples[1].observed_at + STREAM_PAUSE_RATIO_WINDOW <= now
+        {
+            self.samples.pop_front();
+        }
+        let Some(oldest) = self.samples.front() else {
+            return false;
+        };
+        if now.duration_since(oldest.observed_at) < STREAM_PAUSE_RATIO_WINDOW {
+            return false;
+        }
+        let audio_delta = audio_bytes.saturating_sub(oldest.audio_bytes);
+        let pause_delta = pause_bytes.saturating_sub(oldest.pause_bytes);
+        let total_delta = audio_delta.saturating_add(pause_delta);
+        total_delta > 0 && pause_delta.saturating_mul(5) > total_delta
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -2245,6 +2374,91 @@ mod streaming_controller_tests {
             base + Duration::from_millis(120),
         ));
         assert!(pause_started.is_none());
+    }
+
+    #[test]
+    fn output_health_detects_recent_pause_bursts_and_forgets_stale_surplus_bits_ut() {
+        let base = Instant::now();
+        let mut health = EncodedOutputHealth::default();
+        assert!(!health.observe(base, 0, 0));
+        assert!(!health.observe(base + Duration::from_millis(500), 96_000, 0));
+        assert!(!health.observe(base + Duration::from_millis(1_000), 192_000, 0));
+        assert!(!health.observe(base + Duration::from_millis(1_500), 240_000, 48_000));
+        assert!(health.observe(base + Duration::from_millis(2_000), 288_000, 96_000));
+
+        let mut audio = 288_000;
+        let mut healthy = false;
+        for elapsed_ms in (2_250..=4_250).step_by(250) {
+            audio += 48_000;
+            healthy = health.observe(base + Duration::from_millis(elapsed_ms), audio, 96_000);
+        }
+        assert!(!healthy);
+    }
+
+    #[test]
+    fn output_health_requires_a_full_window_and_strictly_more_than_twenty_percent_bits_ut() {
+        let base = Instant::now();
+        let mut short_window = EncodedOutputHealth::default();
+        assert!(!short_window.observe(base, 0, 0));
+        assert!(!short_window.observe(base + Duration::from_millis(1_999), 0, 100_000));
+
+        let mut health = EncodedOutputHealth::default();
+        assert!(!health.observe(base, 0, 0));
+        assert!(!health.observe(base + Duration::from_millis(1_000), 96_000, 0));
+        assert!(!health.observe(base + Duration::from_millis(2_000), 153_600, 38_400));
+        assert!(health.observe(base + Duration::from_millis(2_020), 153_600, 38_401));
+    }
+}
+
+#[cfg(test)]
+mod receiver_tone_tests {
+    use super::*;
+
+    #[test]
+    fn single_tone_parameters_match_isolated_ac3_contract_ut() {
+        for channel in [0, 1, 2, 4, 5] {
+            assert!(validate_encoded_single_tone_parameters(channel, 2, 1_000, -48).is_ok());
+        }
+        for channel in [3, 6, usize::MAX] {
+            assert!(validate_encoded_single_tone_parameters(channel, 2, 1_000, -48).is_err());
+        }
+        for duration in [0, 11] {
+            assert!(validate_encoded_single_tone_parameters(0, duration, 1_000, -48).is_err());
+        }
+        for frequency in [199, 2_001] {
+            assert!(validate_encoded_single_tone_parameters(0, 2, frequency, -48).is_err());
+        }
+        for level in [-61, -29] {
+            assert!(validate_encoded_single_tone_parameters(0, 2, 1_000, level).is_err());
+        }
+    }
+
+    #[test]
+    fn single_tone_rejects_unconfirmed_invalid_or_concurrent_requests_without_audio_ut() {
+        let state_dir =
+            std::env::temp_dir().join(format!("soundmixer-tone-unit-{}", uuid::Uuid::new_v4()));
+        let controller = EncodedReceiverTestController::new(&state_dir);
+
+        let unconfirmed = controller
+            .play_with_tone("unused".into(), false, Some((0, 2, 1_000, -48)))
+            .unwrap_err();
+        assert!(unconfirmed.contains("请先确认功放音量"));
+
+        let invalid = controller
+            .play_with_tone("unused".into(), true, Some((3, 2, 1_000, -48)))
+            .unwrap_err();
+        assert!(invalid.contains("禁止使用 3"));
+
+        controller.lock_state().running = true;
+        let concurrent = controller
+            .play_with_tone("unused".into(), true, Some((0, 2, 1_000, -48)))
+            .unwrap_err();
+        assert!(concurrent.contains("已有功放锁定测试正在运行"));
+
+        let state = controller.lock_state();
+        assert!(state.running);
+        assert!(state.armed.is_none());
+        assert!(state.pending_observation.is_none());
     }
 }
 

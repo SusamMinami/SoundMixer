@@ -891,7 +891,7 @@ useSpeakerScene(placementSceneState)
   min-width: clamp(108px, 13.4vw, 184px);
   min-height: clamp(32px, 4vw, 55px);
   padding: 5px 18px;
-  border-radius: 8px;
+  border-radius: 0;
   background: var(--placement-blue);
   color: #fff;
   font-size: clamp(13.5px, 1.75vw, 20px);
@@ -1042,7 +1042,7 @@ useSpeakerScene(placementSceneState)
   width: 20px;
   height: 20px;
   place-items: center;
-  border-radius: 6px;
+  border-radius: 0;
   background: #d8e3f3;
   color: #7087a4;
   transition:
@@ -1152,7 +1152,7 @@ useSpeakerScene(placementSceneState)
   margin-top: 24px;
   padding: 0 24px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 0;
   background: var(--placement-blue);
   color: #fff;
   font-family: inherit;
@@ -1246,7 +1246,7 @@ useSpeakerScene(placementSceneState)
 
 .joint-progress-segment {
   overflow: hidden;
-  border-radius: 4px;
+  border-radius: 0;
   background: #d3deee;
 }
 
@@ -1282,7 +1282,7 @@ useSpeakerScene(placementSceneState)
   margin-top: 15px;
   padding: 0 22px;
   border: 1px solid #a6b7d5;
-  border-radius: 8px;
+  border-radius: 0;
   background: #f9fbff;
   color: #26354f;
   font-family: inherit;
@@ -1458,7 +1458,7 @@ useSpeakerScene(placementSceneState)
   margin: 0 0 14px;
   padding: 11px 15px;
   border: 1px solid #efc0ba;
-  border-radius: 8px;
+  border-radius: 0;
   background: #fff5f3;
   color: #a52a1e;
   font-size: 13px;

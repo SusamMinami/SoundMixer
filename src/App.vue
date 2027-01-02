@@ -55,88 +55,48 @@
       {{ inspecting ? '返回' + (route.path === '/curve' ? '目标曲线' : '方案详情') : placementHints.length ? '查看摆位建议' : '查看音响布局' }}
     </button>
   </div>
-  <div
+  <button
     v-if="isHomePage"
-    class="global-tools"
-    :class="{ 'home-tools': isHomePage }"
+    type="button"
+    class="account-entry"
+    :title="accountHint"
+    :aria-label="accountHint"
+    @click="openAccount"
   >
-    <button
-      v-if="isHomePage"
-      type="button"
-      class="account-entry"
-      :class="{ pro: isPro }"
-      title="账户与授权"
-      :aria-label="`账户：${accountEntryLabel}`"
-      @click="openAccount"
-    >
-      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-        <circle cx="12" cy="7.1" r="5.2" />
-        <path d="M1.5 22.7v-1.3c0-3.45 4.15-5.4 10.5-5.4s10.5 1.95 10.5 5.4v1.3Z" />
-      </svg>
-      <span>{{ accountEntryLabel }}</span>
-    </button>
-    <button
-      type="button"
-      class="version-chip"
-      :class="{ available: updateAvailable, failed: updateFailed }"
-      :disabled="updateBusy"
-      :title="updateHint"
-      :aria-label="updateFailed ? updateHint : undefined"
-      @click="handleVersionClick"
-    >
-      <svg
-        v-if="updateFailed"
-        class="version-icon"
-        viewBox="0 0 24 24"
-        aria-hidden="true"
-        focusable="false"
-      >
-        <path
-          d="M12 3a1 1 0 0 1 .87.5l8.5 14.5A1 1 0 0 1 20.5 19.5h-17A1 1 0 0 1 2.63 18L11.13 3.5A1 1 0 0 1 12 3Z"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-          stroke-linejoin="round"
-        />
-        <path d="M12 9v4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-        <circle cx="12" cy="16.2" r="1" fill="currentColor" />
-      </svg>
-      <svg
-        v-else
-        class="version-icon"
-        viewBox="0 0 24 24"
-        aria-hidden="true"
-        focusable="false"
-      >
-        <path d="M12 2.5v13.2m0 0 4.3-4.3m-4.3 4.3-4.3-4.3" />
-        <path d="M2.5 16.5V22h19v-5.5" />
-      </svg>
-      <span class="version-tag">v{{ appUpdate.currentVersion || '—' }}</span>
-      <span v-if="updateAvailable" class="home-update-dot" aria-hidden="true"></span>
-      <span class="sr-only">{{ versionLabel }}</span>
-    </button>
-  </div>
+    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <circle cx="12" cy="7.1" r="5.2" />
+      <path d="M1.5 22.7v-1.3c0-3.45 4.15-5.4 10.5-5.4s10.5 1.95 10.5 5.4v1.3Z" />
+    </svg>
+    <span>v{{ appUpdate.currentVersion || '—' }}</span>
+    <span v-if="appUpdate.status === 'available'" class="home-update-dot" aria-hidden="true"></span>
+  </button>
   <UpdateNotice v-if="!isCompletePage && !isDeviceSetupPage && !isChannelVerificationPage && !isMicrophonePage && !isPlacementPage" />
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
+import { isTauri } from '@tauri-apps/api/core'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import UpdateNotice from './components/UpdateNotice.vue'
 import {
   appUpdate,
-  checkForUpdates,
   initializeUpdater,
-  openUpdateReview,
 } from './services/appUpdater'
 import { placementHints } from './stores/placement'
 import { getRoomScan } from './stores/roomScan'
 import { config } from './stores/tuning'
 import { suggestTargets } from './models/roomTargets'
+import { platformCapabilities } from './stores/platform'
 import { speakerScene, workspaceOutput } from './stores/speakerScene'
-import { isPro } from './stores/account'
 
 const SpeakerLayout3D = defineAsyncComponent(() => import('./components/SpeakerLayout3D.vue'))
+const nativeTitlebarOverlay = isTauri() && platformCapabilities.platform === 'macos'
+if (nativeTitlebarOverlay) {
+  document.documentElement.dataset.nativeTitlebar = 'overlay'
+} else {
+  delete document.documentElement.dataset.nativeTitlebar
+}
 const DOCKED_ROUTES = new Set([
   '/connect',
   '/hdmi-50',
@@ -236,54 +196,59 @@ watch(
 watch(() => route.fullPath, () => { inspecting.value = false }, { flush: 'sync' })
 const transitionName = computed(() => `route-${transitionDirection.value}`)
 
-const updateAvailable = computed(() => appUpdate.status === 'available')
-const updateFailed = computed(() => appUpdate.status === 'error')
-const updateBusy = computed(() => (
-  appUpdate.status === 'checking'
-  || appUpdate.status === 'downloading'
-  || appUpdate.status === 'installing'
-))
-const versionLabel = computed(() => {
-  switch (appUpdate.status) {
-    case 'checking':
-      return '正在检查更新…'
-    case 'available':
-      return appUpdate.availableVersion ? `新版本 v${appUpdate.availableVersion}` : '有新版本'
-    case 'downloading':
-      return appUpdate.totalBytes
-        ? `下载中 ${Math.min(100, Math.round(appUpdate.downloadedBytes / appUpdate.totalBytes * 100))}%`
-        : '下载中…'
-    case 'installing':
-      return '正在安装…'
-    case 'error':
-      return appUpdate.error || '检查更新失败'
-    default:
-      return '检查更新'
-  }
+const accountHint = computed(() => {
+  const version = appUpdate.currentVersion ? ` · v${appUpdate.currentVersion}` : ''
+  const notice = appUpdate.status === 'available' ? ' · 有新版本' : ''
+  return `账户与授权${version}${notice}`
 })
-const updateHint = computed(() => {
-  if (updateFailed.value) return appUpdate.error || '检查更新失败'
-  if (updateAvailable.value) return '查看更新内容后决定是否安装'
-  return appUpdate.error || '检查是否有新版本'
-})
-const accountEntryLabel = computed(() => isPro.value ? '专业版' : '账户')
-
-async function handleVersionClick() {
-  if (appUpdate.status === 'available') {
-    openUpdateReview()
-    return
-  }
-  if (updateBusy.value) return
-  await checkForUpdates(true)
-}
 
 function openAccount() {
   void router.push('/account')
 }
 
+const TITLEBAR_DRAG_BAR_SELECTOR = '.page-top-bar, .dashboard > .top-layer'
+const TITLEBAR_INTERACTIVE_SELECTOR = [
+  'a',
+  'button',
+  'input',
+  'select',
+  'textarea',
+  'label',
+  'summary',
+  '[contenteditable]:not([contenteditable="false"])',
+  '[tabindex]:not([tabindex="-1"])',
+  '[role="button"]',
+  '[role="link"]',
+  '[role="menuitem"]',
+  '[role="tab"]',
+  '[role="checkbox"]',
+  '[role="radio"]',
+  '[role="switch"]',
+  '[role="option"]',
+  '[role="combobox"]',
+  '[data-titlebar-no-drag]',
+].join(',')
+
+function handleMacTitlebarMouseDown(event: MouseEvent) {
+  if (!nativeTitlebarOverlay || event.button !== 0) return
+  const target = event.target
+  if (!(target instanceof Element)) return
+  const inTopBar = target.closest(TITLEBAR_DRAG_BAR_SELECTOR)
+  const titlebarHeight = Number.parseFloat(
+    getComputedStyle(document.documentElement).getPropertyValue('--titlebar-height'),
+  ) || 34
+  const inAccountTopStrip = event.clientY <= titlebarHeight && target.closest('.account-page')
+  if (!inTopBar && !inAccountTopStrip) return
+  if (target.closest(TITLEBAR_INTERACTIVE_SELECTOR)) return
+  event.preventDefault()
+  void getCurrentWindow().startDragging().catch(() => {})
+}
+
 onMounted(() => {
   void initializeUpdater()
+  window.addEventListener('mousedown', handleMacTitlebarMouseDown, true)
 })
+onUnmounted(() => window.removeEventListener('mousedown', handleMacTitlebarMouseDown, true))
 
 function routeFrameClass(path: string) {
   if (!inWorkspace.value) return 'is-page'
@@ -300,8 +265,6 @@ function routeFrameClass(path: string) {
 .workspace {
   --callout-bottom: 96px;
   --drawer-width: clamp(312px, 38.5vw, 720px);
-  /* 右侧工具实际占 236px + 30px 外边距，再留 28px 安全间隔。 */
-  --home-tools-space: 294px;
   --home-motion-duration: 360ms;
   --home-motion-ease: cubic-bezier(.22, .61, .36, 1);
   --rail: clamp(304px, 37vw, 380px);
@@ -334,7 +297,7 @@ function routeFrameClass(path: string) {
 .workspace.scene-home > .scene {
   --scan-top: 78px;
   --note-bottom: 122px;
-  --callout-bottom: 124px;
+  --callout-bottom: 77px;
 }
 .workspace.inspecting > .scene { --scan-top: 50px; }
 .workspace.scene-home:has(.upmix-trigger[aria-expanded="true"]) > .scene {
@@ -349,7 +312,7 @@ function routeFrameClass(path: string) {
 }
 .workspace.scene-wizard.is-device-setup > .scene {
   left: calc(var(--rail) + 22px);
-  top: 62px;
+  top: calc(var(--titlebar-height, 34px) + 8px);
   right: 16px;
   bottom: 62px;
 }
@@ -365,7 +328,7 @@ function routeFrameClass(path: string) {
 .workspace.scene-wizard.is-channel-verification > .scene {
   --callout-bottom: 20px;
   left: 0;
-  top: 54px;
+  top: var(--titlebar-height, 34px);
   right: 0;
   bottom: 54px;
   transform: none;
@@ -514,202 +477,42 @@ function routeFrameClass(path: string) {
   }
 }
 
-.version-chip {
-  max-width: min(360px, 46vw);
+.account-entry {
   position: fixed;
   z-index: 40;
-  top: 14px;
-  right: 18px;
+  inset: 0 0 auto auto;
   display: flex;
-  min-height: 34px;
   align-items: center;
-  gap: 8px;
-  padding: 5px 12px;
-  border: 1px solid var(--metro-border, #c5d2e0);
-  border-radius: 5px;
-  background: var(--metro-surface, #fff);
-  color: var(--metro-text, #102a43);
-  cursor: pointer;
-  font-size: 11px;
-  font-weight: 600;
-}
-.version-chip:hover:not(:disabled) {
-  border-color: var(--metro-accent, #0a64c8);
-  background: #eef5fc;
-  color: var(--metro-accent, #0a64c8);
-}
-.version-chip:disabled {
-  cursor: default;
-  opacity: 0.85;
-}
-.version-chip.available {
-  border-color: #0a64c8;
-  background: #0a64c8;
-  color: #fff;
-}
-.version-chip.available:hover:not(:disabled) {
-  background: #0957ad;
-  color: #fff;
-}
-.version-chip.failed {
-  width: 34px;
-  padding: 0;
   justify-content: center;
-  border-color: #c0392b;
-  color: #c0392b;
-}
-.version-chip.failed:hover:not(:disabled) {
-  border-color: #c0392b;
-  background: #fdf0ee;
-  color: #c0392b;
-}
-.version-icon {
-  width: 18px;
-  height: 18px;
-  flex: none;
-}
-.version-tag {
-  flex: none;
-  padding: 2px 7px;
-  border-radius: 5px;
-  background: rgba(10, 100, 200, 0.1);
-  color: inherit;
-  font-variant-numeric: tabular-nums;
-}
-.version-chip.available .version-tag {
-  background: rgba(255, 255, 255, 0.2);
-}
-.version-state {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.version-cta {
-  flex: none;
-  padding: 2px 8px;
-  border-radius: 5px;
-  background: #fff;
-  color: #0a64c8;
-  font-weight: 700;
-}
-.global-tools { position: static; }
-.global-tools.home-tools {
-  position: fixed;
-  top: 0;
-  right: 30px;
-  z-index: 40;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 236px;
-  height: 54px;
-  pointer-events: none;
-}
-.home-tools .account-entry,
-.global-tools.home-tools .version-chip {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-start;
-  flex: none;
-  gap: clamp(5px, .48vw, 7px);
-  height: 38px;
-  min-height: 0;
-  margin: 0;
-  padding: 0;
+  gap: 6px;
+  width: var(--home-tools-space, clamp(104px, 12vw, 136px));
+  height: var(--titlebar-height, 34px);
+  padding: 0 6px;
+  background: transparent;
   border: 0;
   border-radius: 0;
-  background: transparent;
-  box-shadow: none;
   color: var(--metro-text, #102a43);
-  font-family: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
-  font-size: clamp(13px, 1.46vw, 20px);
+  font: 500 clamp(13px, 1.2vw, 16px) "Segoe UI", "PingFang SC", sans-serif;
   font-variant-numeric: tabular-nums;
-  font-weight: 500;
-  line-height: 1.2;
-  white-space: nowrap;
   cursor: pointer;
-  pointer-events: auto;
-  transition: color .15s ease;
 }
-.home-tools .account-entry svg,
-.home-tools .version-icon {
+.account-entry:hover, .account-entry:focus-visible {
+  background: #e7f2fc;
+  color: var(--metro-accent, #0a64c8);
+}
+.account-entry svg {
   flex: none;
-  width: clamp(16px, 1.4vw, 18px);
-  height: clamp(16px, 1.4vw, 18px);
+  width: 16px;
+  height: 16px;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.8;
-  stroke-linecap: round;
   stroke-linejoin: round;
 }
-.home-tools .account-entry:hover:not(:disabled),
-.global-tools.home-tools .version-chip:hover:not(:disabled) {
-  border-color: transparent;
-  background: transparent;
-  color: var(--metro-accent, #0a64c8);
-}
-.global-tools.home-tools .version-chip {
-  position: static;
-  z-index: auto;
-  top: auto;
-  right: auto;
-  max-width: none;
-  font-weight: 500;
-}
-.global-tools.home-tools .version-chip:disabled {
-  cursor: default;
-  opacity: .58;
-}
-.global-tools.home-tools .version-chip.available,
-.global-tools.home-tools .version-chip.available:hover:not(:disabled) {
-  border-color: transparent;
-  background: transparent;
-  color: var(--metro-accent, #0a64c8);
-}
-.global-tools.home-tools .version-chip.failed,
-.global-tools.home-tools .version-chip.failed:hover:not(:disabled) {
-  width: auto;
-  padding: 0;
-  justify-content: flex-start;
-  border-color: transparent;
-  background: transparent;
-  color: #b42318;
-}
-.global-tools.home-tools .version-tag,
-.global-tools.home-tools .version-chip.available .version-tag {
-  padding: 0;
-  border-radius: 0;
-  background: transparent;
-  color: inherit;
-}
-.global-tools.home-tools .version-icon { width: clamp(16px, 1.4vw, 18px); height: clamp(16px, 1.4vw, 18px); }
 .home-update-dot {
-  flex: none;
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: currentColor;
-}
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-@media (max-width: 960px) {
-  /* 右侧工具实际占 176px + 22px 外边距，再留 24px 安全间隔。 */
-  .workspace { --home-tools-space: 222px; }
-  .global-tools.home-tools {
-    right: 22px;
-    width: 176px;
-    gap: 4px;
-  }
-  .home-tools .account-entry,
-  .global-tools.home-tools .version-chip { padding: 0; }
-  .global-tools.home-tools .version-chip.failed,
-  .global-tools.home-tools .version-chip.failed:hover:not(:disabled) { padding: 0; }
+  background: var(--metro-accent, #0a64c8);
 }
 </style>

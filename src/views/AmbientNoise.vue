@@ -382,7 +382,7 @@ const back = () => router.push('/connect')
   line-height: 1.55;
 }
 .ambient-page :deep(canvas) {
-  border-radius: 6px;
+  border-radius: 0;
 }
 .result-section {
   display: grid;
@@ -395,7 +395,7 @@ const back = () => router.push('/connect')
   padding: 12px;
   border: 1px solid #e6c88f;
   border-left: 3px solid #c27a08;
-  border-radius: 8px;
+  border-radius: 0;
   background: #fff8ec;
 }
 .status-line {
@@ -455,7 +455,7 @@ const back = () => router.push('/connect')
 .record-progress {
   height: 4px;
   overflow: hidden;
-  border-radius: 6px;
+  border-radius: 0;
   background: #d8e5f1;
 }
 .record-progress span {
@@ -468,14 +468,14 @@ const back = () => router.push('/connect')
 .ambient-page .btn {
   justify-self: center;
   min-width: 180px;
-  border-radius: 6px;
+  border-radius: 0;
 }
 .override {
   display: flex;
   align-items: flex-start;
   gap: 8px;
   padding: 9px 10px;
-  border-radius: 6px;
+  border-radius: 0;
   background: #fff2d8;
   color: #6e4a00;
   font-size: 11px;

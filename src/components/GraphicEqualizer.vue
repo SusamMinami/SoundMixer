@@ -1025,8 +1025,8 @@ defineExpose({
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  border: 1px solid rgba(190, 207, 229, 0.82);
-  border-radius: 8px;
+  border: 1px solid var(--metro-border, #c5d2e0);
+  border-radius: 0;
   background: #f7faff;
   isolation: isolate;
 }
@@ -1096,7 +1096,7 @@ defineExpose({
   z-index: 2;
   width: 2.5px;
   height: 4px;
-  border-radius: 2px;
+  border-radius: 0;
   background: #075cff;
   pointer-events: none;
   transform: translateX(-50%);
@@ -1105,7 +1105,7 @@ defineExpose({
 .plot-surface {
   position: absolute;
   z-index: 3;
-  border-radius: 7px;
+  border-radius: 0;
   outline: none;
   cursor: crosshair;
   touch-action: none;
@@ -1130,8 +1130,8 @@ defineExpose({
   align-items: center;
   gap: 12px;
   padding: 6px 10px;
-  border: 1px solid rgba(188, 207, 230, 0.62);
-  border-radius: 6px;
+  border: 1px solid var(--metro-border, #c5d2e0);
+  border-radius: 0;
   background: #f9fcff;
   color: #405b77;
   font-size: 12.5px;
@@ -1170,8 +1170,8 @@ defineExpose({
   width: 150px;
   height: 40px;
   gap: 8px;
-  border: 1px solid rgba(150, 189, 238, 0.78);
-  border-radius: 8px;
+  border: 1px solid var(--metro-border-strong, #8ea5bc);
+  border-radius: 0;
   background: #eef6ff;
   pointer-events: none;
 }
@@ -1230,8 +1230,8 @@ defineExpose({
   height: 34px;
   gap: 3px;
   padding: 3px;
-  border: 1px solid rgba(174, 197, 228, 0.76);
-  border-radius: 8px;
+  border: 1px solid var(--metro-border, #c5d2e0);
+  border-radius: 0;
   background: #f9fcff;
   white-space: nowrap;
   transform: translateX(-50%);
@@ -1243,7 +1243,7 @@ defineExpose({
   height: 26px;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: 0;
   outline: none;
   background: transparent;
   color: #405d7b;
@@ -1287,7 +1287,7 @@ defineExpose({
   }
 
   .eq-frame {
-    border-radius: 6px;
+    border-radius: 0;
   }
 }
 

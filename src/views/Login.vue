@@ -283,7 +283,7 @@ onUnmounted(cancelSocialLogin)
   margin: auto;
   padding: 22px 24px;
   border: 1px solid var(--metro-border, #c5d2e0);
-  border-radius: 8px;
+  border-radius: 0;
   background: var(--metro-surface, #fff);
   box-shadow: none;
 }
@@ -306,7 +306,7 @@ onUnmounted(cancelSocialLogin)
   padding: 9px 11px;
   border: 0;
   border-left: 3px solid #b97900;
-  border-radius: 0 6px 6px 0;
+  border-radius: 0;
   background: #fff7e8;
   color: #6b4700;
   font-size: 12px;
@@ -329,7 +329,7 @@ onUnmounted(cancelSocialLogin)
   min-height: 38px;
   padding: 8px 10px;
   border: 1px solid var(--metro-border, #c5d2e0);
-  border-radius: 6px;
+  border-radius: 0;
   background: var(--metro-surface, #fff);
   color: var(--metro-text, #102a43);
   font-size: 13px;
@@ -338,7 +338,7 @@ onUnmounted(cancelSocialLogin)
 .account-page .btn {
   width: 100%;
   min-height: 38px;
-  border-radius: 6px;
+  border-radius: 0;
   box-shadow: none;
   font-size: 13px;
 }
@@ -348,7 +348,7 @@ onUnmounted(cancelSocialLogin)
   margin-top: 12px;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: 0;
   background: transparent;
   color: var(--metro-accent, #0a64c8);
   cursor: pointer;
@@ -362,7 +362,7 @@ onUnmounted(cancelSocialLogin)
   margin: 12px 0 0;
   padding: 8px 10px;
   border-left: 3px solid var(--metro-error, #b42318);
-  border-radius: 0 6px 6px 0;
+  border-radius: 0;
   background: #fff3f1;
   color: #81271e;
   font-size: 12px;
@@ -385,7 +385,7 @@ onUnmounted(cancelSocialLogin)
   width: 132px;
   height: 132px;
   border: 1px solid #d5e0ec;
-  border-radius: 6px;
+  border-radius: 0;
   background: #fff;
 }
 .qr-copy { min-width: 0; }
@@ -422,7 +422,7 @@ onUnmounted(cancelSocialLogin)
 }
 .social-login-options summary {
   width: fit-content;
-  border-radius: 4px;
+  border-radius: 0;
   color: var(--metro-muted, #526a82);
   cursor: pointer;
   font-size: 12px;
@@ -441,7 +441,7 @@ onUnmounted(cancelSocialLogin)
   min-height: 34px;
   padding: 6px 8px;
   border: 1px solid var(--metro-border, #c5d2e0);
-  border-radius: 6px;
+  border-radius: 0;
   background: var(--metro-surface, #fff);
   color: var(--metro-text, #102a43);
   font-size: 12px;
@@ -477,7 +477,7 @@ onUnmounted(cancelSocialLogin)
 .account-page :deep(.page-back-button) {
   min-height: 34px;
   padding: 6px 10px;
-  border-radius: 6px;
+  border-radius: 0;
   box-shadow: none;
   font-size: 12px;
 }

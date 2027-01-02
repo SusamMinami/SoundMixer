@@ -183,5 +183,11 @@ test('actual Vue notice template renders reviewed versions and all notes as esca
   assert.match(source, /@click="confirmUpdate\(appUpdate\.reviewId\)"/)
   const app = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8')
   assert.doesNotMatch(app, /confirmUpdate\(|downloadAndInstall\(|installAvailableUpdate\(/)
-  assert.match(app, /openUpdateReview\(\)/)
+  // The redesigned single version/account entry navigates to Account, where
+  // the manual check opens the same review dialog instead of installing.
+  assert.match(app, /@click="openAccount"/)
+  assert.match(app, /router\.push\('\/account'\)/)
+  const account = readFileSync(new URL('../src/views/Account.vue', import.meta.url), 'utf8')
+  assert.match(account, /@click="checkForUpdates\(true\)"/)
+  assert.doesNotMatch(account, /confirmUpdate\(|downloadAndInstall\(|installAvailableUpdate\(/)
 })

@@ -49,12 +49,12 @@ const progress = computed(() => Math.min(100, Math.max(0,
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  height: 54px;
-  min-height: 54px;
-  padding: 0 20px;
+  height: var(--titlebar-height, 34px);
+  min-height: var(--titlebar-height, 34px);
+  padding: 0 20px 0 max(20px, var(--titlebar-safe-left, 0px));
   gap: 20px;
-  border-bottom: 1px solid #d7e1ed;
-  background: #f6f9ff;
+  border-bottom: 1px solid var(--titlebar-border, #c5d2e6);
+  background: var(--titlebar-background, #f2f5fd);
   color: var(--metro-text, #102a43);
   pointer-events: auto;
 }
@@ -149,7 +149,10 @@ const progress = computed(() => Math.min(100, Math.max(0,
   line-height: 1.4;
 }
 @media (max-width: 820px) {
-  .page-top-bar { padding-inline: 16px; }
+  .page-top-bar {
+    padding-right: 16px;
+    padding-left: max(16px, var(--titlebar-safe-left, 0px));
+  }
   .page-top-leading { gap: 16px; }
 }
 @media (prefers-reduced-motion: reduce) {

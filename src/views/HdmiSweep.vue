@@ -4,9 +4,31 @@
     @back="back" @next="path ? router.push('/') : start()">
     <div class="sweep">
       <p class="output-context">{{ device || '—' }} · AC-3</p>
-      <div class="positions" role="group" aria-label="相对主听音位的测量位置">
+      <div class="mode-switch" role="group" aria-label="5.0 测量模式">
         <button
-          v-for="(item, i) in positions"
+          type="button"
+          :aria-pressed="mode === 'quick'"
+          aria-label="快速，仅录制 1 号点位"
+          :disabled="busy"
+          @click="setMode('quick')"
+        >
+          <span class="mode-name">快速</span>
+          <span class="mode-detail">仅 1 号点位</span>
+        </button>
+        <button
+          type="button"
+          :aria-pressed="mode === 'precise'"
+          aria-label="精准，录制全部 5 个点位"
+          :disabled="busy"
+          @click="setMode('precise')"
+        >
+          <span class="mode-name">精准</span>
+          <span class="mode-detail">5 个点位</span>
+        </button>
+      </div>
+      <div v-if="mode === 'precise'" class="positions" role="group" aria-label="精准模式测量位置">
+        <button
+          v-for="(item, i) in availablePositions"
           :key="item.id"
           type="button"
           :aria-pressed="index === i"
@@ -15,13 +37,16 @@
           :disabled="busy || !supported || !connected"
           @click="selectPoint(i)"
         >
-          <span class="position-index" aria-hidden="true">{{ i + 1 }}</span>
           <span>{{ item.label }}</span>
           <span v-if="completed.includes(item.id)" class="position-state">已保存</span>
         </button>
       </div>
       <div class="sweep-guidance">
-        <p>{{ placement }} 保持网页在前台。每点约 32 秒，单独保存，不会自动播放下一点。</p>
+        <p>
+          {{ placement }} 保持网页在前台。
+          {{ mode === 'quick' ? '快速模式只录制 1 号点位，约 32 秒。' : '每点约 32 秒，录音单独保存，不会自动播放下一点。' }}
+        </p>
+        <p>本页只测量并保存手机原始录音，不会自动生成房间校正方案。</p>
         <p>静音 2 秒 → 左前 → 右前 → 中置 → 左环绕 → 右环绕。每路 5 秒，间隔 1 秒，LFE 保持静音。</p>
       </div>
       <AudioWaveform title="手机麦克风" compact />
@@ -62,6 +87,7 @@ const confirmed = ref(false)
 const supported = ref(false)
 const busy = ref(false)
 const path = ref('')
+type MeasurementMode = 'quick' | 'precise'
 const offsets: [number, number, number][] = [[0,0,0], [0,20,0], [0,-20,0], [-20,0,0], [20,0,0]]
 const positions = [
   { id: 'center', label: '主听音位' },
@@ -70,14 +96,20 @@ const positions = [
   { id: 'left', label: '左侧 20 cm' },
   { id: 'right', label: '右侧 20 cm' },
 ]
-const index = ref(Math.max(0, positions.findIndex(p => p.id === route.query.position)))
+const requestedIndex = positions.findIndex(p => p.id === route.query.position)
+const mode = ref<MeasurementMode>(
+  route.query.mode === 'precise' || requestedIndex > 0 ? 'precise' : 'quick',
+)
+const availablePositions = computed(() => mode.value === 'quick' ? positions.slice(0, 1) : positions)
+const index = ref(mode.value === 'quick' ? 0 : Math.max(0, requestedIndex))
 const completed = ref<string[]>([])
-const point = computed(() => positions[index.value])
-const nextPoint = computed(() => positions[index.value + 1])
+const point = computed(() => availablePositions.value[index.value] ?? positions[0])
+const nextPoint = computed(() => mode.value === 'precise' ? availablePositions.value[index.value + 1] : undefined)
+const modeLabel = computed(() => mode.value === 'quick' ? '快速' : '精准')
 const placement = computed(() => index.value === 0 ? '手机固定在主听音位，麦克风与耳朵同高。' :
   '以原始耳位为中心，面向电视，手机放在' + point.value.label + '，高度和朝向不变。')
 function selectPoint(i: number) {
-  if (busy.value || !connected.value || !supported.value || !positions[i]) return
+  if (busy.value || !connected.value || !supported.value || !availablePositions.value[i]) return
   index.value = i
   confirmed.value = false
   path.value = ''
@@ -86,6 +118,18 @@ function selectPoint(i: number) {
 }
 const phase = ref('正在检查 HDMI 和 AC-3 编码器')
 const error = ref('')
+function setMode(next: MeasurementMode) {
+  if (busy.value || mode.value === next) return
+  const keepSavedCenter = index.value === 0 && !!path.value
+  mode.value = next
+  index.value = 0
+  confirmed.value = false
+  if (!keepSavedCenter) path.value = ''
+  if (supported.value && !keepSavedCenter) {
+    error.value = ''
+    phase.value = '等待音量确认'
+  }
+}
 const prepared = computed(() => connected.value && supported.value && !busy.value && !path.value)
 const ready = computed(() => prepared.value && confirmed.value)
 const activeSweepChannel = ref<SpeakerChannelId | null>(null)
@@ -122,10 +166,18 @@ function stopSweepScene() {
 }
 useSpeakerScene(() => ({
   layout: '5.0',
-  measurementMarkers: positions.map((item, i) => ({
-    ...item, index: i + 1, offsetCm: offsets[i],
-    status: index.value === i ? 'current' as const : completed.value.includes(item.id) ? 'complete' as const : 'pending' as const,
-  })),
+  measurementMarkers: availablePositions.value.map(item => {
+    const i = positions.findIndex(position => position.id === item.id)
+    const isCurrent = index.value === i && !path.value
+    return {
+      ...item,
+      index: i + 1,
+      offsetCm: offsets[i],
+      status: isCurrent ? 'current' as const
+        : completed.value.includes(item.id) ? 'complete' as const
+          : index.value === i ? 'current' as const : 'pending' as const,
+    }
+  }),
   activeChannels: activeSweepChannel.value ? [activeSweepChannel.value] : [],
 }))
 const back = () => router.push(path.value ? '/' : { path: '/connect', query: { hdmi: device } })
@@ -140,10 +192,12 @@ const disposeAction = measurementPeer.onRemoteAction(action => {
   if (action === 'primary' && ready.value) void start()
   if (action === 'next' && path.value && nextPoint.value) selectPoint(index.value + 1)
 })
-watch([phase, ready, busy, error, point, path], () => {
+watch([phase, ready, busy, error, point, path, mode, nextPoint], () => {
   measurementPeer.publishWorkflow({
-    stage: 'measurement', eyebrow: 'HDMI 5.0 · ' + point.value.label, title: phase.value,
-    instruction: error.value || (path.value ? '录音已保存。可继续下一点或在电脑上结束。' : placement.value + (busy.value || ready.value ? ' 保持安静。' : ' 检查前置输入和转码器 5.1 模式，在电脑上确认音量。')),
+    stage: 'measurement', eyebrow: 'HDMI 5.0 · ' + modeLabel.value + ' · ' + point.value.label, title: phase.value,
+    instruction: error.value || (path.value
+      ? nextPoint.value ? '录音已保存。可继续下一点或在电脑上结束。' : '录音已保存。可在电脑上结束。'
+      : placement.value + (busy.value || ready.value ? ' 保持安静。' : ' 检查前置输入和转码器 5.1 模式，在电脑上确认音量。')),
     busy: busy.value, levelMode: 'inactive',
     actions: ready.value ? [{ id: 'primary', label: '开始录音和扫频', enabled: true }] :
       path.value && nextPoint.value ? [{ id: 'next', label: '准备' + nextPoint.value.label, enabled: true }] : [],
@@ -252,11 +306,12 @@ onUnmounted(() => {
 useLocalControl({
   'measure.status': () => ({
     position: point.value.id, connected: connected.value, supported: supported.value,
-    busy: busy.value, ready: ready.value, phase: phase.value, path: path.value, error: error.value,
+    mode: mode.value, busy: busy.value, ready: ready.value, phase: phase.value, path: path.value, error: error.value,
   }),
   'measure.prepare': ({ position }) => {
     const i = positions.findIndex(p => p.id === position)
     if (i < 0 || !connected.value || busy.value || !supported.value) throw new Error('当前无法准备测量，请检查连接和输出状态')
+    if (i > 0) setMode('precise')
     selectPoint(i)
     return { position, prepared: true, requires_confirmation: true }
   },
@@ -288,6 +343,40 @@ useLocalControl({
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
+.mode-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: 1px solid #b9c9d8;
+  background: var(--metro-surface, #fff);
+}
+.mode-switch button {
+  display: grid;
+  justify-items: start;
+  gap: 1px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  color: #294761;
+  text-align: left;
+  cursor: pointer;
+}
+.mode-switch button + button { border-left: 1px solid #b9c9d8; }
+.mode-switch button[aria-pressed="true"] {
+  background: var(--metro-accent, #0a64c8);
+  color: #fff;
+}
+.mode-switch button:hover:not(:disabled):not([aria-pressed="true"]) { background: #f1f6fb; }
+.mode-switch button:disabled { cursor: not-allowed; opacity: .55; }
+.mode-switch button:focus-visible {
+  outline: 2px solid var(--metro-accent, #0a64c8);
+  outline-offset: -3px;
+}
+.mode-name { font-size: 12.5px; font-weight: 700; line-height: 1.3; }
+.mode-detail { opacity: .78; font-size: 10.5px; font-weight: 600; line-height: 1.3; }
 .positions {
   display: flex;
   flex-wrap: wrap;
@@ -300,7 +389,7 @@ useLocalControl({
   min-height: 30px;
   padding: 4px 8px;
   border: 1px solid #c9d6e4;
-  border-radius: 6px;
+  border-radius: 0;
   background: var(--metro-surface, #fff);
   box-shadow: none;
   color: #294761;
@@ -326,11 +415,6 @@ useLocalControl({
   cursor: not-allowed;
   opacity: .5;
 }
-.position-index {
-  opacity: .62;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
 .position-state {
   margin-left: 2px;
   opacity: .82;
@@ -353,7 +437,7 @@ useLocalControl({
   gap: 9px;
   padding: 10px 11px;
   border-left: 3px solid #b97900;
-  border-radius: 0 6px 6px 0;
+  border-radius: 0;
   background: #fff7e8;
   color: #5c3e00;
   cursor: pointer;
@@ -401,7 +485,7 @@ useLocalControl({
   justify-self: start;
   min-height: 34px;
   padding: 6px 12px;
-  border-radius: 6px;
+  border-radius: 0;
   box-shadow: none;
   font-size: 12.5px;
 }
@@ -418,7 +502,7 @@ useLocalControl({
   margin: 0;
   padding: 8px 10px;
   border-left: 3px solid var(--metro-error, #b42318);
-  border-radius: 0 6px 6px 0;
+  border-radius: 0;
   background: #fff3f1;
   color: #81271e;
   font-size: 12px;
@@ -426,6 +510,6 @@ useLocalControl({
 }
 :global(.wizard-container:has(.sweep) .next-btn),
 :global(.wizard-container:has(.sweep) .page-back-button) {
-  border-radius: 6px;
+  border-radius: 0;
 }
 </style>

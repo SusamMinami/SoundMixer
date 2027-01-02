@@ -6,6 +6,7 @@ use async_trait::async_trait;
 #[cfg(target_os = "windows")]
 use dsp_core::UpmixMode;
 use dsp_core::{BiquadFilter, MixedPhaseFir, UpmixConfig};
+use encoded_audio_core::feedback::PlaybackFeedback;
 use serde::Serialize;
 #[cfg(target_os = "windows")]
 use std::path::Path;
@@ -57,6 +58,16 @@ pub struct EqRealtimeDiagnostics {
 pub trait SystemEqBackend: Send + Sync {
     async fn status(&self, output_device_id: Option<&str>) -> EqBackendStatus;
     async fn apply(&self, profile: &EqProfile) -> Result<(), String>;
+    async fn apply_upmix(&self, profile: &EqProfile) -> Result<(), String> {
+        self.apply(profile).await
+    }
+    async fn upmix_feedback(
+        &self,
+        device_id: &str,
+    ) -> Option<std::sync::Arc<PlaybackFeedback>> {
+        let _ = device_id;
+        None
+    }
     async fn set_enabled(&self, enabled: bool) -> Result<(), String>;
     async fn prepare_measurement(&self) -> Result<(), String>;
     /// This is a read-only gate; never claims an APO config reload completed.
@@ -624,6 +635,70 @@ impl SystemEqBackend for UnsupportedBackend {
 
     async fn prepare_measurement(&self) -> Result<(), String> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod backend_trait_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct DefaultApplyBackend {
+        applied: AtomicBool,
+    }
+
+    #[async_trait]
+    impl SystemEqBackend for DefaultApplyBackend {
+        async fn status(&self, output_device_id: Option<&str>) -> EqBackendStatus {
+            EqBackendStatus {
+                backend: "test".to_string(),
+                installed: true,
+                configured: false,
+                enabled: false,
+                upmix_enabled: false,
+                selected_device_id: output_device_id.map(str::to_string),
+                selected_device_name: None,
+                device_apo_enabled: None,
+                root_include_registered: false,
+                message: String::new(),
+            }
+        }
+
+        async fn apply(&self, profile: &EqProfile) -> Result<(), String> {
+            assert!(profile.upmix_config.is_some());
+            self.applied.store(true, Ordering::Release);
+            Ok(())
+        }
+
+        async fn set_enabled(&self, _enabled: bool) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn prepare_measurement(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn apply_upmix_defaults_to_apply_bits_ut() {
+        let backend = DefaultApplyBackend {
+            applied: AtomicBool::new(false),
+        };
+        let profile = EqProfile {
+            name: "test".to_string(),
+            output_device_id: None,
+            preamp_db: 0.0,
+            peq_channels: vec![Vec::new(); 6],
+            fir_channels: Vec::new(),
+            channel_names: (1..=6).map(|index| index.to_string()).collect(),
+            level_trim_channels_db: vec![0.0; 6],
+            delay_channels_ms: vec![0.0; 6],
+            upmix_config: Some(UpmixConfig::default()),
+        };
+
+        backend.apply_upmix(&profile).await.unwrap();
+
+        assert!(backend.applied.load(Ordering::Acquire));
     }
 }
 

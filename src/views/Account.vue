@@ -139,7 +139,7 @@ onMounted(() => {
   margin: auto;
   padding: 20px 24px;
   border: 1px solid var(--metro-border, #c5d2e0);
-  border-radius: 8px;
+  border-radius: 0;
   background: var(--metro-surface, #fff);
   box-shadow: none;
 }
@@ -227,7 +227,7 @@ onMounted(() => {
 .account-page .btn {
   min-height: 34px;
   padding: 6px 12px;
-  border-radius: 6px;
+  border-radius: 0;
   box-shadow: none;
   font-size: 12px;
 }
@@ -282,7 +282,7 @@ onMounted(() => {
   margin-top: 9px !important;
   padding: 7px 9px;
   border-left: 3px solid #b97900;
-  border-radius: 0 6px 6px 0;
+  border-radius: 0;
   background: #fff7e8;
   color: #6b4700 !important;
   font-size: 12px !important;
@@ -310,7 +310,7 @@ onMounted(() => {
   margin: 12px 0 0;
   padding: 8px 10px;
   border-left: 3px solid var(--metro-error, #b42318);
-  border-radius: 0 6px 6px 0;
+  border-radius: 0;
   background: #fff3f1;
   color: #81271e;
   font-size: 12px;
@@ -328,7 +328,7 @@ footer {
 .account-page footer :deep(.page-back-button) {
   min-height: 34px;
   padding: 6px 10px;
-  border-radius: 6px;
+  border-radius: 0;
   box-shadow: none;
   font-size: 12px;
 }

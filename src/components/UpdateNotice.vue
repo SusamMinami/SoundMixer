@@ -151,7 +151,7 @@ onMounted(() => {
   width: min(460px, calc(100vw - 44px));
   padding: 11px 13px;
   border: 1px solid var(--metro-border, #c5d2e0);
-  border-radius: 8px;
+  border-radius: 0;
   background: var(--metro-surface, #fff);
   box-shadow: none;
   color: var(--metro-text, #102a43);
@@ -182,7 +182,7 @@ onMounted(() => {
   height: 4px;
   margin-top: 8px;
   overflow: hidden;
-  border-radius: 2px;
+  border-radius: 0;
   background: #dbe5ef;
 }
 .update-notice .progress span {
@@ -208,7 +208,7 @@ onMounted(() => {
 .update-notice .install {
   min-height: 30px;
   padding: 5px 10px;
-  border-radius: 6px;
+  border-radius: 0;
   font-size: 11.5px;
   box-shadow: none;
 }
@@ -216,7 +216,7 @@ onMounted(() => {
   min-height: 30px;
   padding: 5px 7px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 0;
   background: transparent;
   color: var(--metro-muted, #526a82);
   cursor: pointer;
@@ -229,7 +229,7 @@ onMounted(() => {
   color: var(--metro-text);
   background: var(--metro-surface);
   border: 1px solid var(--metro-border-strong);
-  border-radius: 8px;
+  border-radius: 0;
   padding: 22px;
   width: min(480px, calc(100vw - 40px));
   max-height: calc(100vh - 48px);
@@ -263,7 +263,7 @@ onMounted(() => {
 .update-review .btn {
   min-width: 92px;
   min-height: 36px;
-  border-radius: 6px;
+  border-radius: 0;
   box-shadow: none;
 }
 .update-review .btn:focus-visible { outline: 2px solid var(--metro-accent); outline-offset: 2px; }

@@ -25,12 +25,16 @@
       <span class="route-arrow route-arrow-out" :class="{ active: isRunning }" aria-hidden="true"></span>
       <div class="route-node route-output">
         <span>输出</span>
-        <strong>{{ outputLayout === 4 ? '4.0' : '5.1' }}</strong>
+        <strong>{{ targetLayout }}</strong>
       </div>
     </div>
 
     <section class="room-section">
-      <label class="field-label">
+      <div v-if="!eligibleProfiles.length" class="section-label">
+        <span>房间校正</span>
+        <span class="room-empty">尚未校正</span>
+      </div>
+      <label v-else class="field-label">
         <span>房间校正</span>
         <span class="select-wrap">
           <select
@@ -39,9 +43,9 @@
             :disabled="busy || isRunning"
             @change="requestPreview"
           >
-            <option value="">不叠加房间校正</option>
+            <option value="">{{ hasLocalProfile ? '暂不使用校正' : '尚未校正' }}</option>
             <option v-for="profile in eligibleProfiles" :key="profile.id" :value="profile.id">
-              {{ profile.name }}
+              {{ profile.name }}{{ profile.output_device_id === selectedOutput?.id ? '' : ` · ${profile.output_device_name}` }}
             </option>
           </select>
           <svg class="select-chevron" viewBox="0 0 24 24" aria-hidden="true">
@@ -76,12 +80,11 @@
       </div>
     </section>
 
-    <section class="audio-source-section">
-      <label class="audio-source-row">
+    <section v-if="transport === 'encoded'" class="audio-source-section">
+      <label v-if="platformCapabilities.platform === 'windows'" class="audio-source-row">
         <span>音频来源</span>
         <span class="select-wrap audio-source-select">
           <select
-            v-if="platformCapabilities.platform === 'windows' && transport === 'encoded'"
             v-model="captureDeviceId"
             aria-label="音频来源"
             :disabled="busy || isRunning"
@@ -91,29 +94,24 @@
               {{ output.name }}
             </option>
           </select>
-          <select
-            v-else
-            v-model="captureSource"
-            aria-label="音频来源"
-            :disabled="busy || isRunning || transport === 'unavailable'"
-          >
-            <option value="">系统音频</option>
-            <option v-for="output in sourceOptions" :key="output.id" :value="output.id">
-              {{ output.name }}
-            </option>
-          </select>
           <svg class="select-chevron" viewBox="0 0 24 24" aria-hidden="true">
             <path d="m6 9 6 6 6-6" />
           </svg>
         </span>
       </label>
+      <div v-if="macEncoded" class="signal-path" :title="sourceTitle" :aria-label="sourceTitle" role="group">
+        <span>{{ sourceName }}</span>
+        <svg viewBox="0 0 28 12" aria-hidden="true"><path d="M1 6h25m-5-5 5 5-5 5" /></svg>
+        <span>{{ destinationName }}</span>
+      </div>
+      <p v-if="sourceHint && !visibleError" class="source-hint">{{ sourceHint }}</p>
     </section>
 
     <div v-if="selectedOutput && transport !== 'unavailable'" class="quality-options">
-      <label v-if="outputLayout === 6" class="quality-option">
+      <label v-if="showLfe" class="quality-option">
         <span>低频提取（LFE）</span>
         <span class="switch-control">
-          <input v-model="lfeEnabled" type="checkbox" :disabled="busy || isRunning">
+          <input v-model="lfeEnabled" type="checkbox" :disabled="busy || isRunning || physicalFiveZero">
           <span class="switch-track" aria-hidden="true"></span>
         </span>
       </label>
@@ -157,11 +155,12 @@
     </div>
 
     <div class="bottom-controls">
-      <p v-if="cutLabels" class="audition-note">
-        <span>临时试听 · {{ cutLabels }}</span>
+      <p v-if="audition" class="audition-note">
+        <span>临时试听{{ cutLabels ? ` · ${cutLabels}` : '' }}</span>
         <button type="button" :disabled="busy || isRunning" @click="audition = null">清除</button>
       </p>
       <p v-if="visibleError" class="console-error" role="alert">{{ visibleError }}</p>
+      <p v-if="showFadeNote" class="fade-note">开始播放时，音量将在 6 秒内逐渐升高</p>
       <label class="safety-confirmation">
         <span class="check-control">
           <input v-model="safetyConfirmed" type="checkbox" :disabled="busy || isRunning">
@@ -211,7 +210,7 @@ import {
   type UpmixConfig,
   type UpmixMode,
 } from '../services/backend'
-import { setStreamingAudio } from '../stores/audioActivity'
+import { monitorOutput } from '../stores/audioActivity'
 import { platformCapabilities } from '../stores/platform'
 
 const props = defineProps<{
@@ -220,13 +219,14 @@ const props = defineProps<{
   profiles: SavedProfileSummary[]
   preferredProfileId: string
   proEnabled: boolean
+  physicalLayout?: string
 }>()
 const emit = defineEmits<{
   changed: []
   'edit-profile': [profileId: string]
   'status-change': [label: string]
   'active-change': [active: boolean]
-  'preview-layout': [layout: '4.0' | '5.1']
+  'preview-layout': [layout: '4.0' | '5.0' | '5.1']
 }>()
 const profileId = ref('')
 const mode = ref<UpmixMode>('music')
@@ -243,6 +243,34 @@ const effectiveHfRestore = computed({
 const captureSource = ref('')
 const sourceOptions = computed(() => props.outputs.filter(o =>
   o.id !== props.selectedOutput?.id && o.channels === 2 && o.sample_rate === 48000))
+const macEncoded = computed(() => platformCapabilities.platform === 'macos' && transport.value === 'encoded')
+const defaultOutput = computed(() => props.outputs.find(output => output.is_default))
+const currentSource = computed(() => {
+  if (isRunning.value && encodedStatus.value?.capture_device) return encodedStatus.value.capture_device
+  if (macEncoded.value) return captureSource.value || defaultOutput.value?.id
+  return platformCapabilities.platform === 'windows' && transport.value === 'encoded'
+    ? captureDeviceId.value : props.selectedOutput?.id
+})
+const sourceName = computed(() => {
+  if (isRunning.value && encodedStatus.value?.capture_device) return encodedStatus.value.capture_device
+  if (!captureSource.value) return defaultOutput.value?.name || '系统默认输出'
+  return props.outputs.find(output => output.id === captureSource.value)?.name || '设备已断开'
+})
+const destinationName = computed(() => (
+  (isRunning.value && encodedStatus.value?.device_name) || props.selectedOutput?.name || 'HDMI'
+))
+const sourceTitle = computed(() => {
+  const mode = captureSource.value ? '手动选择播放器使用的设备' : '启动时自动读取 macOS 默认输出'
+  return `${mode}，从「${sourceName.value}」采集，送至「${destinationName.value}」。不会更改系统默认输出。`
+})
+const sourceHint = computed(() => {
+  if (!macEncoded.value || isRunning.value || busy.value || isFaulted.value) return ''
+  if (currentSource.value === props.selectedOutput?.id)
+    return '同一 HDMI 采集和输出可能断音。建议将 Mac 声音输出切换到另一台 48 kHz 立体声设备。'
+  if (captureSource.value && captureSource.value !== defaultOutput.value?.id)
+    return '请确认播放器使用的是所选设备。'
+  return ''
+})
 const safetyConfirmed = ref(false)
 const audition = ref<AuditionCuts | null>(null)
 const cutLabels = computed(() => Object.entries(audition.value ?? {}).flatMap(([ch, v]) => [
@@ -279,28 +307,48 @@ const explicitCodec = computed<EncodedAudioCodec | null>(() => (
     : null
 ))
 const explicitEncodedMode = computed(() => explicitCodec.value !== null)
+const physicalFiveZero = computed(() => (
+  platformCapabilities.platform === 'macos'
+  && props.physicalLayout === '5.0'
+  && props.selectedOutput?.is_hdmi === true
+  && props.selectedOutput.channels === 2
+))
+function isPhysicalFiveZeroProfile(profile: SavedProfileSummary) {
+  return physicalFiveZero.value
+    && profile.output_device_id === props.selectedOutput?.id
+    && profile.device_type === '5.0'
+    && profile.channel_count === 5
+}
 const eligibleProfiles = computed(() => {
   const output = props.selectedOutput
   if (!output) return []
   if (explicitEncodedMode.value) {
     if (platformCapabilities.platform === 'windows') return []
-    return props.profiles.filter((profile) => profile.channel_count === 6)
+    return props.profiles.filter((profile) => (
+      profile.channel_count === 6 || isPhysicalFiveZeroProfile(profile)
+    ))
   }
   return props.profiles.filter((profile) => (
-    (profile.channel_count === 4 || profile.channel_count === 6)
-    && (
-      (
-        output.channels === profile.channel_count
-        && profile.output_device_id === output.id
-      )
-      || (
-        output.channels !== profile.channel_count
-        && platformCapabilities.platform === 'macos'
-        && profile.channel_count === 6
+    isPhysicalFiveZeroProfile(profile)
+    || (
+      (profile.channel_count === 4 || profile.channel_count === 6)
+      && (
+        (
+          output.channels === profile.channel_count
+          && profile.output_device_id === output.id
+        )
+        || (
+          output.channels !== profile.channel_count
+          && platformCapabilities.platform === 'macos'
+          && profile.channel_count === 6
+        )
       )
     )
   ))
 })
+const hasLocalProfile = computed(() => eligibleProfiles.value.some(
+  profile => profile.output_device_id === props.selectedOutput?.id,
+))
 const selectedControlProfile = computed(
   () => eligibleProfiles.value.find((profile) => profile.id === profileId.value) ?? null,
 )
@@ -358,7 +406,10 @@ const outputLayout = computed(() => {
   if (props.selectedOutput?.channels === 4) return 4
   return 6
 })
-const targetLayout = computed(() => outputLayout.value === 4 ? '4.0' : '5.1')
+const showLfe = computed(() => outputLayout.value === 6 && !physicalFiveZero.value)
+const targetLayout = computed<'4.0' | '5.0' | '5.1'>(() => (
+  physicalFiveZero.value ? '5.0' : outputLayout.value === 4 ? '4.0' : '5.1'
+))
 function requestPreview() {
   emit('preview-layout', targetLayout.value)
 }
@@ -385,6 +436,10 @@ const pcmActive = computed(() => eqStatus.value?.upmix_enabled === true)
 const isRunning = computed(() => encodedPhaseActive.value || pcmActive.value)
 const isFaulted = computed(() => (
   encodedStatus.value?.phase === 'faulted'
+))
+const showFadeNote = computed(() => (
+  !audition.value && !isFaulted.value && !isRunning.value && !busy.value
+  && (transport.value === 'encoded' || (transport.value === 'pcm' && platformCapabilities.platform === 'macos'))
 ))
 const selectedModeDescription = computed(() => {
   const option = upmixModes.find((item) => item.id === mode.value) ?? upmixModes[0]
@@ -579,7 +634,7 @@ function buildUpmixConfig(): UpmixConfig {
     return {
       ...saved,
       sample_rate: transport.value === 'encoded' ? 48_000 : output?.sample_rate ?? 48_000,
-      lfe_enabled: outputLayout.value === 6 && lfeEnabled.value,
+      lfe_enabled: !physicalFiveZero.value && outputLayout.value === 6 && lfeEnabled.value,
       hf_restore_enabled: hfRestoreEnabled.value,
     }
   }
@@ -596,7 +651,7 @@ function buildUpmixConfig(): UpmixConfig {
     surround_gain_db: values[1],
     center_focus: values[2],
     ambience: values[3],
-    lfe_enabled: outputLayout.value === 6 && lfeEnabled.value,
+    lfe_enabled: !physicalFiveZero.value && outputLayout.value === 6 && lfeEnabled.value,
     hf_restore_enabled: hfRestoreEnabled.value,
     lfe_gain_db: -10,
     lfe_cutoff_hz: 100,
@@ -641,7 +696,7 @@ async function refreshRuntime() {
     if (isRunning.value) localError.value = error instanceof Error ? error.message : String(error)
   }
 }
-async function start(once = false) {
+async function start(once = false, dailyPlayback = true) {
   const output = props.selectedOutput
   if (!output || blockingReason(once || safetyConfirmed.value)) return
   runtimeRequest++
@@ -653,11 +708,13 @@ async function start(once = false) {
     if (transport.value === 'encoded') {
       const codec = effectiveCodec.value
       if (!codec) throw new Error('没有可用的 HDMI 源码编码与传输格式')
+      // A null Mac source resolves the current default at start, even if the
+      // system changed devices since this view last refreshed.
       const captureDevice = platformCapabilities.platform === 'windows'
-        ? captureDeviceId.value || captureSource.value || null
-        : captureSource.value || null
+        ? captureDeviceId.value : captureSource.value || null
       encodedStatus.value = await startEncodedStreaming(
-        profileId.value || null, output.id, codec, buildUpmixConfig(), true, audition.value, captureDevice,
+        profileId.value || null, output.id, codec, buildUpmixConfig(), true,
+        audition.value, captureDevice, dailyPlayback && !audition.value,
       )
       safetyConfirmed.value = false
     } else {
@@ -704,6 +761,7 @@ watch(
     props.outputs,
     props.profiles,
     props.preferredProfileId,
+    props.physicalLayout,
     outputMode.value,
   ],
   () => {
@@ -712,32 +770,55 @@ watch(
   },
   { immediate: true, deep: true },
 )
+watch(() => props.preferredProfileId, (preferred) => {
+  if (audition.value) return
+  profileId.value = eligibleProfiles.value.some((profile) => profile.id === preferred)
+    ? preferred
+    : ''
+}, { flush: 'sync' })
 watch(selectedControlProfile, (profile) => {
   mode.value = profile?.upmix_config?.mode ?? 'music'
-  lfeEnabled.value = profile?.upmix_config?.lfe_enabled ?? false
+  lfeEnabled.value = !physicalFiveZero.value && (profile?.upmix_config?.lfe_enabled ?? false)
   hfRestoreEnabled.value = profile?.upmix_config?.hf_restore_enabled ?? false
   safetyConfirmed.value = false
 }, { immediate: true })
+watch(physicalFiveZero, (disabled) => {
+  lfeEnabled.value = disabled
+    ? false
+    : selectedControlProfile.value?.upmix_config?.lfe_enabled ?? false
+  safetyConfirmed.value = false
+})
 watch([profileId, () => props.selectedOutput?.id], () => { audition.value = null })
+watch(audition, value => {
+  if (!value) captureSource.value = ''
+})
 watch(() => props.selectedOutput?.id, () => {
+  profileId.value = ''
   captureSource.value = ''
   captureDeviceId.value = ''
   eqStatus.value = null
   void refreshRuntime()
 }, { flush: 'sync' })
+watch(() => defaultOutput.value?.id, () => {
+  if (macEncoded.value && !captureSource.value && !isRunning.value) safetyConfirmed.value = false
+})
 watch([outputMode, mode, lfeEnabled, hfRestoreEnabled, audition, captureSource, captureDeviceId], () => {
   safetyConfirmed.value = false
   localError.value = ''
 })
 watch(() => props.selectedOutput?.id, () => {
   safetyConfirmed.value = false
-  lfeEnabled.value = selectedControlProfile.value?.upmix_config?.lfe_enabled ?? false
+  lfeEnabled.value = !physicalFiveZero.value
+    && (selectedControlProfile.value?.upmix_config?.lfe_enabled ?? false)
   hfRestoreEnabled.value = selectedControlProfile.value?.upmix_config?.hf_restore_enabled ?? false
 })
 watch([transport, () => props.selectedOutput?.id], () => void probeEncodedPath(), { immediate: true })
 watch(phaseLabel, (label) => emit('status-change', label), { immediate: true })
 watch(isRunning, (active) => emit('active-change', active), { immediate: true })
-watch(isRunning, (active) => setStreamingAudio(active), { immediate: true })
+watch(() => playingLayout.value ? props.selectedOutput?.id ?? null : null, (device) => {
+  if (device) localError.value = ''
+  monitorOutput(device)
+}, { immediate: true })
 
 onMounted(() => {
   void refreshRuntime()
@@ -745,7 +826,7 @@ onMounted(() => {
 })
 onUnmounted(() => {
   if (pollTimer !== null) window.clearInterval(pollTimer)
-  setStreamingAudio(false)
+  monitorOutput(null)
 })
 
 async function prepareAudition(device: string, preset: string, cuts: AuditionCuts, source = '') {
@@ -764,46 +845,97 @@ async function prepareAudition(device: string, preset: string, cuts: AuditionCut
   lfeEnabled.value = false
   captureSource.value = source
   if (platformCapabilities.platform === 'windows') captureDeviceId.value = source
-  audition.value = Object.keys(cuts).length ? cuts : null
-  return { device, source: source || device, preset, cuts, requires_confirmation: true, lfe: false, started: false }
+  // An audition with no EQ cuts still needs the unaltered test signal.
+  audition.value = cuts
+  return { device, source: currentSource.value, preset, cuts, requires_confirmation: true, lfe: false, started: false }
 }
-defineExpose({ prepareAudition, playingLayout, targetLayout, transport, transportReady, lfeEnabled, hfRestoreEnabled })
+async function prepareSurround() {
+  if (busy.value || isRunning.value) {
+    return { outputMode: outputMode.value, requires_confirmation: true, started: false }
+  }
+  outputMode.value = 'auto'
+  safetyConfirmed.value = false
+  localError.value = ''
+  await nextTick()
+  requestPreview()
+  return { outputMode: 'auto', requires_confirmation: true, started: false }
+}
+defineExpose({
+  prepareAudition,
+  prepareSurround,
+  playingLayout,
+  targetLayout,
+  transport,
+  transportReady,
+  lfeEnabled,
+  hfRestoreEnabled,
+})
 
 useLocalControl({
   panel: () => ({
     device: props.selectedOutput?.id, codec: effectiveCodec.value ?? 'ac3', lfe: lfeEnabled.value,
     preset: { music: 'music', cinema: 'movie', ambient: 'ambience' }[mode.value],
-    source: (platformCapabilities.platform === 'windows' ? captureDeviceId.value : captureSource.value) || props.selectedOutput?.id,
+    source: currentSource.value,
     cuts: audition.value, confirmed: safetyConfirmed.value, busy: busy.value,
     blocked: startBlockingReason.value, error: localError.value,
   }),
   'upmix.start': ({ device, preset, source = '', confirm_low_volume }) => {
     const selected = { music: 'music', movie: 'cinema', ambience: 'ambient' }[preset]
-    const expectedSource = (platformCapabilities.platform === 'windows' ? captureDeviceId.value : captureSource.value) || device
+    const expectedSource = platformCapabilities.platform === 'windows' ? captureDeviceId.value : captureSource.value
     if (transport.value !== 'encoded' || props.selectedOutput?.id !== device || !selected || selected !== mode.value || source !== expectedSource)
       throw new Error('请在首页选中匹配的 HDMI 设备和上混预设')
     const once = confirm_low_volume === true
     const reason = blockingReason(once || safetyConfirmed.value)
     if (busy.value || isRunning.value || isFaulted.value || reason)
       throw new Error(reason || '请检查上混状态')
-    void start(once)
+    void start(once, false)
     return { accepted: true, device, preset, codec: effectiveCodec.value ?? 'ac3', lfe: lfeEnabled.value }
   },
 })
 </script>
 
 <style scoped>
+.room-section .section-label { margin: 0; }
+.room-section .room-empty { color: var(--muted); font-weight: 400; }
+.signal-path {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+.signal-path span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.signal-path svg {
+  flex: 1 0 24px;
+  height: 12px;
+  width: 28px;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.4;
+}
+.source-hint, .fade-note {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.fade-note { margin: 6px 0; }
+
 .upmix-console {
-  --ink: #05080d;
-  --ink-soft: #263445;
-  --muted: #58677a;
-  --accent: #075cff;
-  --accent-strong: #004eda;
-  --accent-pressed: #0041bd;
-  --accent-soft: #edf4ff;
-  --line: #d8deea;
-  --line-strong: #c6cedb;
-  --danger: #a12b22;
+  --ink: var(--metro-text, #102a43);
+  --ink-soft: #294b68;
+  --muted: var(--metro-muted, #526a82);
+  --accent: var(--metro-accent, #0a64c8);
+  --accent-strong: var(--metro-accent-hover, #0757ae);
+  --accent-pressed: var(--metro-accent-pressed, #06498f);
+  --accent-soft: var(--metro-accent-soft, #e7f1fb);
+  --line: var(--metro-border, #c5d2e0);
+  --line-strong: var(--metro-border-strong, #8ea5bc);
+  --danger: var(--metro-error, #b42318);
   box-sizing: border-box;
   container-type: inline-size;
   display: flex;
@@ -814,8 +946,8 @@ useLocalControl({
   padding: 0;
   overflow: visible;
   color: var(--ink);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
-    "Hiragino Sans GB", "Microsoft YaHei UI", sans-serif;
+  font-family: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI",
+    -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
   font-size: 13px;
   font-variant-numeric: tabular-nums;
   line-height: 1.4;
@@ -901,11 +1033,11 @@ useLocalControl({
   margin: 0;
   padding: 0 30px 0 11px;
   border: 1px solid var(--line-strong);
-  border-radius: 6px;
+  border-radius: 0;
   outline: 0;
   appearance: none;
   -webkit-appearance: none;
-  background: #fff;
+  background: var(--metro-surface, #fff);
   color: var(--ink);
   font-family: inherit;
   font-size: 14px;
@@ -915,15 +1047,15 @@ useLocalControl({
   text-overflow: ellipsis;
   transition: border-color .16s ease, background-color .16s ease;
 }
-.upmix-console .select-wrap select:hover:not(:disabled) { border-color: #a7b3c4; }
+.upmix-console .select-wrap select:hover:not(:disabled) { border-color: var(--accent); }
 .upmix-console .select-wrap select:focus-visible {
   border-color: var(--accent);
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 .upmix-console .select-wrap select:disabled {
-  background: #f3f6fa;
-  color: #718096;
+  background: var(--metro-subtle, #edf3f8);
+  color: #70869c;
   cursor: not-allowed;
   opacity: 1;
 }
@@ -934,9 +1066,9 @@ useLocalControl({
   width: 12px;
   height: 12px;
   fill: none;
-  stroke: #111827;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+  stroke: var(--ink);
+  stroke-linecap: square;
+  stroke-linejoin: miter;
   stroke-width: 2;
   pointer-events: none;
   transform: translateY(-50%);
@@ -1017,8 +1149,8 @@ useLocalControl({
   min-width: 0;
   height: 28px;
   overflow: hidden;
-  border-radius: 6px;
-  background: #fff;
+  border-radius: 0;
+  background: var(--metro-surface, #fff);
 }
 .output-mode-picker button {
   position: relative;
@@ -1027,9 +1159,9 @@ useLocalControl({
   margin: 0;
   padding: 0 4px;
   overflow: hidden;
-  border: 1px solid #c5ccd8;
+  border: 1px solid var(--line);
   border-radius: 0;
-  background: #fff;
+  background: var(--metro-surface, #fff);
   color: var(--ink);
   font-family: inherit;
   font-size: 14px;
@@ -1042,7 +1174,7 @@ useLocalControl({
   transition: background-color .15s ease, border-color .15s ease, color .15s ease, opacity .15s ease;
 }
 .output-mode-picker button + button { margin-left: -1px; }
-.output-mode-picker button:hover:not(:disabled) { background: #f4f8ff; }
+.output-mode-picker button:hover:not(:disabled) { background: var(--accent-soft); }
 .output-mode-picker button.active {
   z-index: 1;
   border-color: var(--accent);
@@ -1056,8 +1188,8 @@ useLocalControl({
   outline-offset: -3px;
 }
 .output-mode-picker button.unavailable:not(.active) {
-  background: #f7f8fb;
-  color: #8a95a6;
+  background: #f3f6f9;
+  color: #7b8fa4;
 }
 .output-mode-picker button:disabled {
   cursor: not-allowed;
@@ -1131,28 +1263,36 @@ useLocalControl({
   position: absolute;
   inset: 0;
   display: block;
-  border-radius: 999px;
-  background: #c8cace;
-  transition: background-color .16s ease, opacity .16s ease;
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: #e5ebf1;
+  transition: background-color .16s ease, border-color .16s ease, opacity .16s ease;
 }
 .switch-track::after {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background: #fff;
+  width: 16px;
+  height: 16px;
+  border: 1px solid #aebfd0;
+  border-radius: 0;
+  background: var(--metro-surface, #fff);
   content: "";
-  transition: transform .16s ease;
+  transition: transform .16s ease, border-color .16s ease;
 }
-.switch-control input:checked + .switch-track { background: var(--accent); }
-.switch-control input:checked + .switch-track::after { transform: translateX(18px); }
+.switch-control input:checked + .switch-track {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.switch-control input:checked + .switch-track::after {
+  border-color: transparent;
+  transform: translateX(18px);
+}
 .switch-control input:focus-visible + .switch-track {
   outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline-offset: 1px;
 }
-.switch-control input:disabled + .switch-track { opacity: .48; }
+.switch-control input:disabled + .switch-track { opacity: .5; }
 .quality-option:has(input:disabled) { cursor: not-allowed; }
 
 .priming-progress {
@@ -1160,8 +1300,8 @@ useLocalControl({
   margin-top: 10px;
   padding: 9px 10px;
   border: 1px solid var(--line);
-  border-radius: 6px;
-  background: #f4f8fd;
+  border-radius: 0;
+  background: var(--metro-subtle, #edf3f8);
 }
 .priming-progress > div:first-child {
   display: flex;
@@ -1177,8 +1317,8 @@ useLocalControl({
   height: 4px;
   margin-top: 7px;
   overflow: hidden;
-  border-radius: 999px;
-  background: #d7e3f3;
+  border-radius: 0;
+  background: #cbd8e6;
 }
 .upmix-console .progress-track i {
   display: block;
@@ -1195,13 +1335,13 @@ useLocalControl({
   margin-top: 10px;
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: 0;
   background: var(--line);
 }
 .live-diagnostics span {
   min-width: 0;
   padding: 8px 10px;
-  background: #f7faff;
+  background: var(--metro-subtle, #edf3f8);
 }
 .live-diagnostics small,
 .live-diagnostics strong { display: block; }
@@ -1278,9 +1418,10 @@ useLocalControl({
 .console-error {
   margin: 0 0 10px;
   padding: 8px 10px;
-  border-left: 3px solid #c0392b;
-  border-radius: 4px;
-  background: #fdf2f0;
+  border: 1px solid #e5bbb5;
+  border-left: 3px solid var(--danger);
+  border-radius: 0;
+  background: #fdf4f2;
   color: var(--danger);
   font-size: 12px;
   line-height: 1.5;
@@ -1321,9 +1462,9 @@ useLocalControl({
   inset: 0;
   display: grid;
   place-items: center;
-  border: 1.5px solid #aeb4bf;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, .65);
+  border: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: var(--metro-surface, #fff);
   transition: border-color .15s ease, background-color .15s ease;
 }
 .check-box svg {
@@ -1332,8 +1473,8 @@ useLocalControl({
   fill: none;
   opacity: 0;
   stroke: #fff;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+  stroke-linecap: square;
+  stroke-linejoin: miter;
   stroke-width: 2.1;
   transform: scale(.7);
   transition: opacity .15s ease, transform .15s ease;
@@ -1345,7 +1486,7 @@ useLocalControl({
 .check-control input:checked + .check-box svg { opacity: 1; transform: scale(1); }
 .check-control input:focus-visible + .check-box {
   outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline-offset: 1px;
 }
 .check-control input:disabled + .check-box { opacity: .5; }
 .safety-confirmation:has(input:disabled) { cursor: not-allowed; }
@@ -1359,7 +1500,7 @@ useLocalControl({
   margin-top: 11px;
   padding: 0 14px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 0;
   background: var(--accent);
   color: #fff;
   font-family: inherit;
@@ -1371,22 +1512,28 @@ useLocalControl({
 .power-button:hover:not(:disabled) { background: var(--accent-strong); }
 .power-button:active:not(:disabled) { background: var(--accent-pressed); }
 .power-button:focus-visible {
-  outline: 2px solid #0b3b75;
+  outline: 2px solid var(--accent-pressed);
   outline-offset: 2px;
 }
 .power-button:disabled {
-  background: #cbdcfd;
-  color: #6275a1;
+  background: #dce8f5;
+  color: #637d9a;
   cursor: not-allowed;
 }
-.power-button.stop { background: #1e456f; }
-.power-button.stop:hover:not(:disabled) { background: #173959; }
+.power-button.stop { background: #294b68; }
+.power-button.stop:hover:not(:disabled) { background: #1d3a55; }
 .power-button.stop:disabled {
-  background: #1e456f;
+  background: #294b68;
   color: #fff;
   opacity: .58;
 }
 
+@media (max-height: 710px) {
+  .room-section, .output-mode-section, .audio-source-section { padding-block: 9px; }
+  .field-label > span:first-child, .output-mode-section .section-label { margin-bottom: 6px; }
+  .quality-option { height: 39px; }
+  .bottom-controls { padding-bottom: 0; }
+}
 @container (max-width: 280px) {
   .output-mode-picker button { padding-inline: 2px; font-size: 13px; }
 }

@@ -1146,7 +1146,7 @@ onUnmounted(() => {
   padding: 0 24px 0 0;
   overflow: hidden;
   border: 0;
-  border-radius: 4px;
+  border-radius: 0;
   background: transparent;
   box-shadow: none;
   color: inherit;
@@ -1157,7 +1157,7 @@ onUnmounted(() => {
 }
 html[data-platform] .complete-page .profile-select select {
   border: 0;
-  border-radius: 4px;
+  border-radius: 0;
   background: transparent;
   box-shadow: none;
   color: inherit;
@@ -1254,7 +1254,7 @@ html[data-platform] .complete-page .profile-select select {
   bottom: 0;
   left: 0;
   height: 3px;
-  border-radius: 2px 2px 0 0;
+  border-radius: 0;
   background: #0057fb;
   content: "";
 }
@@ -1280,9 +1280,9 @@ html[data-platform] .complete-page .profile-select select {
   height: 38px;
   padding: 0 38px 0 14px;
   overflow: hidden;
-  border: 1px solid #c9d2e2;
-  border-radius: 8px;
-  background: #f8fbff;
+  border: 1px solid var(--metro-border, #c5d2e0);
+  border-radius: 0;
+  background: var(--metro-surface, #fff);
   color: #050a12;
   cursor: pointer;
   font: inherit;
@@ -1295,15 +1295,15 @@ html[data-platform] .complete-page .profile-select select {
 }
 
 html[data-platform] .complete-page .tab-select select {
-  border: 1px solid #c9d2e2;
-  border-radius: 8px;
-  background: #f8fbff;
+  border: 1px solid var(--metro-border, #c5d2e0);
+  border-radius: 0;
+  background: var(--metro-surface, #fff);
   color: #050a12;
 }
 
 .tab-select:hover select {
-  border-color: #9eb2ca;
-  background: #f1f6fd;
+  border-color: var(--metro-border-strong, #8ea5bc);
+  background: var(--metro-subtle, #edf3f8);
 }
 
 .tab-select .select-chevron {
@@ -1372,10 +1372,10 @@ html[data-platform] .complete-page .tab-select select {
 .text-action {
   margin-top: 4px;
   padding: 7px 12px;
-  border: 1px solid #bfd0e3;
-  border-radius: 7px;
-  background: #fff;
-  color: #075cff;
+  border: 1px solid var(--metro-border, #c5d2e0);
+  border-radius: 0;
+  background: var(--metro-surface, #fff);
+  color: var(--metro-accent, #0a64c8);
   font-size: 13px;
   font-weight: 600;
 }
@@ -1413,9 +1413,9 @@ html[data-platform] .complete-page .tab-select select {
   width: 216px;
   height: 44px;
   overflow: hidden;
-  border: 1px solid #c2cbda;
-  border-radius: 8px;
-  background: #fff;
+  border: 1px solid var(--metro-border, #c5d2e0);
+  border-radius: 0;
+  background: var(--metro-surface, #fff);
 }
 
 .stepper-button {
@@ -1438,8 +1438,8 @@ html[data-platform] .complete-page .tab-select select {
 }
 
 .stepper-button:hover:not(:disabled) {
-  background: rgba(0, 87, 251, .065);
-  color: #0055fb;
+  background: var(--metro-accent-soft, #e7f1fb);
+  color: var(--metro-accent, #0a64c8);
 }
 
 .stepper-button:disabled {
@@ -1481,9 +1481,9 @@ html[data-platform] .complete-page .tab-select select {
   height: 42px;
   gap: 8px;
   padding: 0 12px;
-  border: 1px solid #c2cbda;
-  border-radius: 8px;
-  background: #f8fbff;
+  border: 1px solid var(--metro-border, #c5d2e0);
+  border-radius: 0;
+  background: var(--metro-subtle, #edf3f8);
   color: #050a12;
   font-size: 17px;
   font-weight: 500;
@@ -1499,9 +1499,9 @@ html[data-platform] .complete-page .tab-select select {
 }
 
 .dock-button:hover:not(:disabled) {
-  border-color: #9fb4cc;
-  background: #edf4fc;
-  color: #0055fb;
+  border-color: var(--metro-border-strong, #8ea5bc);
+  background: var(--metro-accent-soft, #e7f1fb);
+  color: var(--metro-accent, #0a64c8);
 }
 
 .dock-button:disabled {
@@ -1526,9 +1526,9 @@ html[data-platform] .complete-page .tab-select select {
   height: 48px;
   margin-left: 14px;
   padding: 0;
-  border: 1px solid #0052e8;
-  border-radius: 8px;
-  background: #0057fb;
+  border: 1px solid var(--metro-accent, #0a64c8);
+  border-radius: 0;
+  background: var(--metro-accent, #0a64c8);
   color: #fff;
   font-size: 20px;
   font-weight: 600;
@@ -1539,8 +1539,8 @@ html[data-platform] .complete-page .tab-select select {
 }
 
 .save-button:hover:not(:disabled) {
-  border-color: #0048c8;
-  background: #004bd8;
+  border-color: var(--metro-accent-hover, #0757ae);
+  background: var(--metro-accent-hover, #0757ae);
 }
 
 .save-button:disabled {
@@ -1690,7 +1690,7 @@ html[data-platform] .complete-page .tab-select select {
   gap: 10px;
   padding: 12px 14px;
   border: 1px solid #e3c993;
-  border-radius: 8px;
+  border-radius: 0;
   background: #fff8ea;
   color: #724c09;
 }
@@ -1734,13 +1734,21 @@ html[data-platform] .complete-page .tab-select select {
   white-space: nowrap;
 }
 
+.switch-row input[type="checkbox"],
+.upmix-controls .lfe-option input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--metro-accent, #0a64c8);
+}
+
 .upmix-unavailable {
   display: grid;
   gap: 4px;
   margin-top: 14px;
   padding: 12px;
-  border: 1px solid #cbd9e8;
-  border-radius: 8px;
+  border: 1px solid var(--metro-border, #c5d2e0);
+  border-radius: 0;
   background: #edf5fb;
   color: #31546e;
 }
@@ -1763,20 +1771,22 @@ html[data-platform] .complete-page .tab-select select {
 
 .upmix-modes button {
   padding: 11px 12px;
-  border: 1px solid #cbd7e5;
-  border-radius: 8px;
-  background: #fff;
+  border: 1px solid var(--metro-border, #c5d2e0);
+  border-radius: 0;
+  background: var(--metro-surface, #fff);
   color: #243c55;
   text-align: left;
 }
 
 .upmix-modes button:hover {
-  border-color: #88a9ce;
+  border-color: var(--metro-border-strong, #8ea5bc);
+  background: var(--metro-subtle, #edf3f8);
 }
 
 .upmix-modes button.active {
-  border-color: #0a64c8;
-  background: #e9f3ff;
+  border-color: var(--metro-accent, #0a64c8);
+  background: var(--metro-accent-soft, #e7f1fb);
+  box-shadow: inset 3px 0 0 var(--metro-accent, #0a64c8);
 }
 
 .upmix-modes strong,
@@ -1854,7 +1864,8 @@ html[data-platform] .complete-page .tab-select select {
   max-width: min(620px, calc(100% - 32px));
   padding: 9px 12px 9px 14px;
   border: 1px solid #e2b8b4;
-  border-radius: 8px;
+  border-left: 3px solid var(--metro-error, #b42318);
+  border-radius: 0;
   background: #fff4f2;
   color: #9e2b22;
   font-size: 12px;
@@ -1870,7 +1881,7 @@ html[data-platform] .complete-page .tab-select select {
   flex: none;
   padding: 3px 7px;
   border: 1px solid #dcb1ad;
-  border-radius: 6px;
+  border-radius: 0;
   background: #fff;
   color: #8b241d;
   font-size: 11px;
@@ -1891,7 +1902,7 @@ html[data-platform] .complete-page .tab-select select {
   padding: 22px;
   border: 1px solid #aebfd3;
   border-top: 3px solid #0a64c8;
-  border-radius: 8px;
+  border-radius: 0;
   background: #fff;
   color: var(--ink);
 }
@@ -1923,7 +1934,7 @@ html[data-platform] .complete-page .tab-select select {
   min-height: 36px;
   padding: 7px 14px;
   border: 1px solid #b8c8da;
-  border-radius: 7px;
+  border-radius: 0;
   font-size: 13px;
   font-weight: 600;
 }

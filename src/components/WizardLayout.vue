@@ -321,7 +321,7 @@ defineEmits(['next', 'back', 'skip'])
   min-width: 106px;
   min-height: 32px;
   padding: 5px 16px;
-  border-radius: 6px;
+  border-radius: 0;
   font-size: 13.5px;
 }
 

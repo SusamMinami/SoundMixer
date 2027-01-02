@@ -378,6 +378,7 @@ export interface EncodedStreamingStatus {
   device_name: string | null
   prefill_target_bursts: number
   prefill_actual_bursts: number
+  capture_device?: string | null
   capture_callbacks: number
   capture_dropped_frames: number
   encoder: RealtimeEncoderDiagnostics | null
@@ -854,6 +855,7 @@ export function startEncodedStreaming(
   safetyConfirmed: boolean,
   auditionCuts: AuditionCuts | null = null,
   captureDeviceId: string | null = null,
+  startupFade = false,
 ): Promise<EncodedStreamingStatus> {
   return requireTauri<EncodedStreamingStatus>('start_encoded_streaming', {
     profileId,
@@ -863,6 +865,7 @@ export function startEncodedStreaming(
     safetyConfirmed,
     auditionCuts,
     captureDeviceId,
+    startupFade,
   })
 }
 

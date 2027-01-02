@@ -1068,7 +1068,7 @@ if (hdmi) useLocalControl({
   min-width: 132px;
   min-height: 40px;
   padding: 7px 24px;
-  border-radius: 8px;
+  border-radius: 0;
   background: var(--connect-blue);
   color: #fff;
   font-size: 15px;
@@ -1136,7 +1136,7 @@ if (hdmi) useLocalControl({
   box-sizing: border-box;
   overflow: hidden;
   border: 1px solid #b9c8df;
-  border-radius: 7px;
+  border-radius: 0;
   background: #edf3fb;
 }
 
@@ -1227,7 +1227,7 @@ if (hdmi) useLocalControl({
   appearance: none;
   -webkit-appearance: none;
   border: 1px solid #c2d1e1;
-  border-radius: 6px;
+  border-radius: 0;
   background-color: #fff;
   box-shadow: none;
   color: var(--connect-ink);
@@ -1273,7 +1273,7 @@ if (hdmi) useLocalControl({
   place-items: center;
   padding: 8px;
   border: 1px solid #d4dfed;
-  border-radius: 7px;
+  border-radius: 0;
   background: #fff;
   box-shadow: none;
 }
@@ -1285,7 +1285,7 @@ if (hdmi) useLocalControl({
   max-width: 100% !important;
   max-height: 100% !important;
   object-fit: contain;
-  border-radius: 4px;
+  border-radius: 0;
   transition: opacity 140ms ease;
 }
 
@@ -1312,7 +1312,7 @@ if (hdmi) useLocalControl({
   gap: 7px;
   padding: 4px 3px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 0;
   background: transparent;
   color: var(--connect-blue);
   font: inherit;
@@ -1396,7 +1396,7 @@ if (hdmi) useLocalControl({
   height: 24px;
   display: grid;
   place-items: center;
-  border-radius: 6px;
+  border-radius: 0;
   background: #e8f1fc;
   color: #145fab;
   font-size: 12px;
@@ -1468,7 +1468,7 @@ if (hdmi) useLocalControl({
 
 .certificate-guide summary {
   width: fit-content;
-  border-radius: 5px;
+  border-radius: 0;
   color: #49627e;
   cursor: pointer;
   font-weight: 600;
@@ -1482,7 +1482,7 @@ if (hdmi) useLocalControl({
   margin: 10px 0 0;
   padding: 8px 10px;
   border: 1px solid #efc0ba;
-  border-radius: 6px;
+  border-radius: 0;
   background: #fff5f3;
   color: #a52a1e;
   font-size: 12.5px;
@@ -1622,7 +1622,7 @@ if (hdmi) useLocalControl({
   min-height: 28px;
   padding: 3px 10px;
   border: 1px solid #c5d3e2;
-  border-radius: 6px;
+  border-radius: 0;
   background: #fff;
   color: #294761;
   font-size: 12px;
@@ -1730,7 +1730,7 @@ if (hdmi) useLocalControl({
   min-height: 38px;
   padding: 0 10px;
   border: 1px solid #c2d1e1;
-  border-radius: 6px;
+  border-radius: 0;
   background: #fff;
   color: var(--connect-ink);
   font: inherit;
@@ -1747,7 +1747,7 @@ if (hdmi) useLocalControl({
   min-height: 38px;
   padding: 6px 13px;
   border: 1px solid #c2d1e1;
-  border-radius: 6px;
+  border-radius: 0;
   background: #fff;
   color: var(--connect-ink);
   font: inherit;
@@ -1788,7 +1788,7 @@ if (hdmi) useLocalControl({
   min-height: 38px;
   padding: 7px 11px;
   border: 1px solid #c2d1e1;
-  border-radius: 6px;
+  border-radius: 0;
   background: #f8fbff;
   cursor: pointer;
   transition: border-color 160ms ease, background-color 160ms ease;
@@ -1879,7 +1879,7 @@ if (hdmi) useLocalControl({
   flex: none;
   padding: 4px 3px;
   border: 0;
-  border-radius: 5px;
+  border-radius: 0;
   background: transparent;
   color: var(--connect-blue);
   cursor: pointer;

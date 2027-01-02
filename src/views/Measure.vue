@@ -1049,7 +1049,7 @@ useSpeakerScene(() => ({
 }
 .formal-measurement :deep(.first-step-footer .next-btn) {
   min-height: 36px;
-  border-radius: 6px;
+  border-radius: 0;
   background: var(--m-accent);
   color: white;
 }
@@ -1089,7 +1089,7 @@ useSpeakerScene(() => ({
 :global(.workspace.scene-wizard:has(.formal-measurement) > .scene .verification-bubble) {
   padding: 6px 12px;
   transform: translate(-50%, calc(-100% - 7px));
-  border-radius: 6px;
+  border-radius: 0;
   box-shadow: none;
   font-size: 14px;
 }
@@ -1116,7 +1116,7 @@ useSpeakerScene(() => ({
 }
 :global(.workspace.scene-wizard:has(.formal-measurement) > .scene .fallback-bubble) {
   box-shadow: none;
-  border-radius: 6px;
+  border-radius: 0;
 }
 :global(.workspace.scene-wizard:has(.formal-measurement.is-review) > .scene.embedded) {
   visibility: hidden;
@@ -1132,7 +1132,7 @@ useSpeakerScene(() => ({
   bottom: 65px;
   right: 18px;
   padding: 5px 8px;
-  border-radius: 5px;
+  border-radius: 0;
   font-size: 11px;
 }
 :global(.workspace.scene-wizard:has(.formal-measurement.is-review) > .scan-toggle) { display: none; }
@@ -1190,7 +1190,7 @@ useSpeakerScene(() => ({
   margin-top: 8px;
   padding: 8px 16px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 0;
   background: var(--m-accent);
   color: #fff;
   font-size: 16px;
@@ -1228,7 +1228,7 @@ useSpeakerScene(() => ({
   display: inline-block;
   padding: 4px 6px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 0;
   background: transparent;
   color: #0758df;
   font-size: 12px;
@@ -1270,7 +1270,7 @@ useSpeakerScene(() => ({
   min-width: 0;
   padding: 5px 9px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 0;
   background: transparent;
   color: var(--m-text);
   font-size: 12px;
@@ -1294,7 +1294,7 @@ useSpeakerScene(() => ({
 .measure-progress { display: flex; flex-direction: column; gap: 4px; width: min(460px, 100%); margin: 0 auto; }
 .progress-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; color: var(--m-muted); font-size: 12px; }
 .progress-row strong { color: var(--m-text); font-weight: 650; font-variant-numeric: tabular-nums; }
-.progress-track { height: 5px; overflow: hidden; border-radius: 4px; background: #d6e2f0; }
+.progress-track { height: 5px; overflow: hidden; border-radius: 0; background: #d6e2f0; }
 .progress-track span { display: block; height: 100%; border-radius: inherit; background: var(--m-accent); transition: width .15s ease; }
 .failed-channel-list {
   display: grid;
@@ -1312,7 +1312,7 @@ useSpeakerScene(() => ({
   width: 100%;
   padding: 7px 10px;
   border: 1px solid #efc8c2;
-  border-radius: 6px;
+  border-radius: 0;
   background: #fff5f3;
   color: var(--m-text);
   text-align: left;
@@ -1347,12 +1347,12 @@ useSpeakerScene(() => ({
   height: auto;
   max-height: calc(100vh - 245px);
   border: 1px solid #d3e0ed;
-  border-radius: 6px;
+  border-radius: 0;
   background: #f7fbff;
 }
 .result-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 8px; color: var(--m-muted); font-size: 11px; line-height: 1.4; }
 .result-legend span.latest { color: var(--m-text); font-weight: 600; }
-.result-legend i { display: inline-block; width: 16px; height: 3px; margin-right: 6px; border-radius: 2px; vertical-align: middle; }
+.result-legend i { display: inline-block; width: 16px; height: 3px; margin-right: 6px; border-radius: 0; vertical-align: middle; }
 .result-legend .average { background: #0164fc; }
 .recovery-banner {
   display: flex;

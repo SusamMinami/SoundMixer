@@ -62,13 +62,14 @@
         </span>
         <button
           type="button"
+          v-if="eqStatus?.configured && !upmixSessionActive && !encodedSurround"
           class="mini-btn"
           :disabled="correctionToggleDisabled"
           :title="toggleCorrectionTitle"
-          :aria-label="correctionEnabled ? '暂时旁路系统校正' : '重新开启系统校正'"
+          :aria-label="correctionEnabled ? '暂时旁路系统校正' : '恢复系统校正'"
           @click="toggleCorrection"
         >
-          {{ correctionEnabled ? '旁路' : '重新开启' }}
+          {{ correctionEnabled ? '旁路校正' : '恢复校正' }}
         </button>
       </section>
 
@@ -103,6 +104,7 @@
           :outputs="outputs"
           :profiles="profiles"
           :preferred-profile-id="selectedProfileId"
+          :physical-layout="layoutChoice"
           :pro-enabled="isPro"
           @preview-layout="previewLayout = $event"
           @changed="handleUpmixChanged"
@@ -141,7 +143,7 @@
                   {{ dashboardBusy ? '正在读取方案…' : '此输出还没有方案' }}
                 </option>
                 <option v-else-if="!activeProfileForOutput" value="">
-                  示例 · 2.0（未校准）
+                  请选择校正方案
                 </option>
                 <option
                   v-for="profile in profilesForOutput"
@@ -175,7 +177,7 @@
               继续测量
             </button>
             <button
-              v-if="selectedProfile"
+              v-if="selectedProfile && selectedProfile.device_type !== '5.0'"
               type="button"
               class="btn btn-secondary adjust-profile-btn"
               :disabled="dashboardBusy || !!profileBusy || upmixSessionActive"
@@ -183,23 +185,30 @@
             >
               调整方案
             </button>
-            <button type="button" class="btn btn-primary"
+            <button
+              v-if="hdmiSweepAvailable"
+              type="button"
+              class="btn btn-primary"
+              :disabled="dashboardBusy || !!profileBusy || upmixSessionActive"
+              @click="openHdmiSweep"
+            >
+              <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M12 2.8v18.4M2.8 12h18.4" />
+              </svg>
+              <span>新建测量</span>
+            </button>
+            <button
+              v-else
+              type="button"
+              class="btn btn-primary"
               :disabled="dashboardBusy || !!profileBusy || upmixSessionActive || measurementDeviceType === null"
-              :title="measurementDeviceType === null ? '5.0 暂不支持正式校正，可使用独立诊断扫频' : undefined"
-              @click="startMeasurement">
+              :title="measurementDeviceType === null ? '5.0 暂不支持正式校正' : undefined"
+              @click="startMeasurement"
+            >
               <svg class="btn-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                 <path d="M12 2.8v18.4M2.8 12h18.4" />
               </svg>
               <span>{{ measurementDeviceType === null ? '5.0 正式校正暂不支持' : '新建测量' }}</span>
-            </button>
-            <button
-              v-if="platformCapabilities.platform === 'macos' && selectedOutput?.is_hdmi && displayedLayout === '5.0'"
-              type="button"
-              class="btn btn-secondary"
-              :disabled="upmixSessionActive || dashboardBusy"
-              @click="openHdmiSweep"
-            >
-              HDMI 5.0 独立扫频
             </button>
           </div>
         </section>
@@ -325,6 +334,10 @@ const displayedLayout = computed<SpeakerLayoutId>(() => (
     ? automaticLayout.value
     : layoutChoice.value
 ))
+const stereoHdmi = computed(() => platformCapabilities.platform === 'macos'
+  && !!selectedOutput.value?.is_hdmi && selectedOutput.value.channels === 2)
+const encodedSurround = computed(() => stereoHdmi.value
+  && (displayedLayout.value === '5.0' || displayedLayout.value === '5.1'))
 const inactiveChannels = computed(() => {
   // Show routing for stereo input, not a live level meter or a claim about the AVR's bass management.
   const layout = displayedLayout.value
@@ -336,6 +349,7 @@ const sceneCaption = computed(() => {
   const layout = displayedLayout.value
   const panel = upmixPanel.value
   const target = playingLayout.value ?? previewLayout.value ?? (upmixExpanded.value ? panel?.targetLayout : null)
+  if (encodedSurround.value && !playingLayout.value) return 'HDMI 双声道 · 点击音箱可单独试听 · 日常播放请启用上混'
   if (layout === '5.0' && target === '5.1') return playingLayout.value
     ? '5.1 上混输出 · 5.0 音箱布局' : '5.0 布局 · 5.1 上混待启用'
   if (target && target !== layout && layoutChoice.value !== 'auto') {
@@ -347,6 +361,13 @@ const sceneCaption = computed(() => {
 })
 function saveLayout() {
   rememberLayout(selectedOutputId.value, layoutChoice.value)
+  if (selectedProfile.value?.device_type === '5.0' && layoutChoice.value !== '5.0') {
+    selectedProfileId.value = activeProfileForOutput.value?.id ?? ''
+  }
+  if (stereoHdmi.value && (layoutChoice.value === '5.0' || layoutChoice.value === '5.1')) {
+    upmixExpanded.value = true
+    upmixPanel.value?.prepareSurround()
+  }
   previewLayout.value = null
 }
 watch([selectedOutputId, expandedLayoutsAvailable], ([id]) => {
@@ -363,6 +384,11 @@ const measurementDeviceType = computed(() => formalMeasurementDeviceType(
   sceneProfile.value?.device_type === 'bluetooth-pc',
   !!selectedOutput.value,
 ))
+const hdmiSweepAvailable = computed(() => (
+  platformCapabilities.platform === 'macos'
+  && !!selectedOutput.value?.is_hdmi
+  && displayedLayout.value === '5.0'
+))
 const recoveredRecordCount = computed(
   () => Object.keys(measurementRecordResults.value).length,
 )
@@ -370,13 +396,17 @@ const correctionStateLabel = computed(() => {
   if (profileBusy.value) return '正在应用方案'
   if (dashboardBusy.value && !eqStatus.value) return '正在读取状态'
   if (!selectedOutputId.value) return '等待输出'
+  if (playingLayout.value) return '上混已开启'
+  if (encodedSurround.value) return '上混待启用'
   if (!eqStatus.value?.installed) return '系统校正不可用'
-  if (!eqStatus.value.configured) return '等待应用'
+  if (!eqStatus.value.configured) return '尚未校正'
   return correctionEnabled.value ? '校正已开启' : '已旁路'
 })
 const correctionStateTone = computed(() => {
   if (profileBusy.value) return 'waiting'
   if ((dashboardBusy.value && !eqStatus.value) || !selectedOutputId.value) return 'waiting'
+  if (playingLayout.value) return 'active'
+  if (encodedSurround.value) return 'waiting'
   if (!eqStatus.value?.installed) return 'unavailable'
   if (!eqStatus.value.configured) return 'waiting'
   return correctionEnabled.value ? 'active' : 'bypassed'
@@ -414,6 +444,7 @@ const profileSelectTitle = computed(() => {
   if (profileBusy.value) return `正在应用「${name}」…`
   if (dashboardBusy.value) return '正在读取方案，请稍候'
   if (upmixSessionActive.value) return '请先停止上混，再切换房间校正方案'
+  if (stereoHdmi.value) return name + ' · 环绕方案随上混启用'
   const status = activeProfileForOutput.value?.id === selectedProfileId.value
     ? '当前生效'
     : '选择后将立即应用'
@@ -465,6 +496,8 @@ const resumeMeasurementTitle = computed(() => {
 
 useSpeakerScene(() => ({
   layout: displayedLayout.value,
+  liveAudition: !!playingLayout.value,
+  hdmiAudition: encodedSurround.value && !playingLayout.value,
   auditionOutputDeviceId: selectedOutputId.value || null,
   inactiveChannels: inactiveChannels.value,
   // Loading a profile would replace the backend correction. Only reuse an
@@ -651,6 +684,15 @@ async function activateProfile(id: string) {
   if (!target) {
     restoreConfirmedSelection()
     setDashboardError(new Error('找不到要应用的房间校正方案'), null)
+    return
+  }
+
+  if (stereoHdmi.value && (target.device_type === '5.0' || target.channel_count === 6)) {
+    layoutChoice.value = target.device_type === '5.0' ? '5.0' : '5.1'
+    selectedProfileId.value = id
+    dashboardError.value = ''
+    retryAction.value = null
+    saveLayout()
     return
   }
 
@@ -872,6 +914,14 @@ useLocalControl({
   --warning: #8a4b08;
   --success: #159957;
   --bar-height: 54px;
+  --top-bar-height: var(--titlebar-height, 34px);
+  --header-background: var(--titlebar-background);
+  --header-border: var(--titlebar-border);
+  --header-ink: #0d1f33;
+  --header-ink-soft: #29445f;
+  --header-muted: #5f748a;
+  --header-icon: #365574;
+  --header-accent: #0067d9;
   --bar-top: 0px;
   --bar-bottom: 0px;
   --bar-font: clamp(13px, 1.46vw, 20px);
@@ -895,16 +945,16 @@ useLocalControl({
   display: flex;
   align-items: stretch;
   width: 100%;
-  height: var(--bar-height);
+  height: var(--top-bar-height);
   margin: var(--bar-top) 0 0;
-  padding: 0 var(--home-tools-space, 258px) 0 var(--bar-pad);
+  padding: 0 var(--home-tools-space, 104px) 0 max(var(--bar-pad), var(--titlebar-safe-left, 0px));
   overflow: hidden;
   border: 0;
-  border-bottom: 1px solid rgba(190, 205, 224, .72);
+  border-bottom: 1px solid var(--header-border);
   border-radius: 0;
-  background: var(--surface);
+  background: var(--header-background);
   box-shadow: none;
-  color: var(--ink);
+  color: var(--header-ink);
 }
 .top-layer > * { min-width: 0; min-height: 0; }
 .top-field { height: 100%; }
@@ -922,7 +972,7 @@ useLocalControl({
   width: clamp(20px, 1.8vw, 24px);
   height: clamp(20px, 1.8vw, 24px);
   fill: none;
-  stroke: #45617d;
+  stroke: var(--header-icon);
   stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -934,7 +984,7 @@ useLocalControl({
   min-width: 0;
   padding: 0;
   box-sizing: border-box;
-  color: var(--ink-soft);
+  color: var(--header-ink-soft);
   pointer-events: auto;
 }
 .decoder-field .inline-select { margin: 0 clamp(8px, .9vw, 12px); }
@@ -969,10 +1019,16 @@ useLocalControl({
   cursor: pointer;
   transition: color .15s ease;
 }
-.decoder-field select { color: var(--ink-soft); font-weight: 500; }
-.inline-select select:hover:not(:disabled) { color: var(--accent); }
+.decoder-field select { color: var(--header-ink-soft); font-weight: 500; }
+.top-layer .inline-select select {
+  height: 100%;
+  min-height: 0;
+  color: var(--header-ink);
+}
+.top-layer .decoder-field .inline-select select { color: var(--header-ink-soft); }
+.top-layer .inline-select select:hover:not(:disabled) { color: var(--header-accent); }
 .inline-select select:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--header-accent);
   outline-offset: 1px;
 }
 .inline-select select:disabled {
@@ -988,7 +1044,7 @@ useLocalControl({
   width: 18px;
   height: 18px;
   fill: none;
-  stroke: #46627e;
+  stroke: var(--header-icon);
   stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -1011,7 +1067,7 @@ useLocalControl({
   color: var(--ink);
 }
 .dashboard .top-layer .decoder-field .inline-select select {
-  color: var(--ink-soft);
+  color: var(--header-ink-soft);
 }
 
 .status-panel {
@@ -1027,7 +1083,7 @@ useLocalControl({
   flex: none;
   align-items: center;
   gap: clamp(5px, .5vw, 7px);
-  color: var(--muted);
+  color: var(--header-muted);
   font-size: var(--bar-font);
   font-weight: 500;
   line-height: 1.2;
@@ -1044,6 +1100,7 @@ useLocalControl({
 .state-pill.active .state-dot {
   color: var(--success);
 }
+.state-pill.waiting .state-dot { color: #7b8fa6; }
 .state-pill.bypassed { color: var(--ink-soft); }
 .state-pill.unavailable { color: var(--warning); }
 .mini-btn,
@@ -1061,7 +1118,7 @@ useLocalControl({
   flex: none;
   align-items: center;
   justify-content: center;
-  height: clamp(28px, 2.5vw, 34px);
+  height: 100%;
   padding: 0 clamp(5px, .55vw, 8px);
   font-size: var(--bar-font);
   font-weight: 500;
@@ -1083,13 +1140,14 @@ useLocalControl({
   flex: 0 0 104px;
   align-items: center;
   justify-content: flex-start;
+  margin-left: auto;
   gap: clamp(7px, .65vw, 9px);
   height: 100%;
   padding: 0 10px 0 clamp(10px, 1vw, 14px);
   border: 0;
   border-radius: 0;
   background: transparent;
-  color: var(--ink);
+  color: var(--accent);
   font-family: inherit;
   font-size: var(--bar-font);
   font-weight: 500;
@@ -1098,10 +1156,17 @@ useLocalControl({
   white-space: nowrap;
   transition: background-color .16s ease, color .16s ease;
 }
-.top-layer > .upmix-trigger:hover { background: #edf5fd; color: var(--accent); }
+.top-layer > .upmix-trigger:hover { background: #edf5fd; color: var(--accent-strong); }
 .top-layer > .upmix-trigger.active {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: transparent;
+  color: var(--header-accent);
+}
+.top-layer .inline-select select {
+  min-height: 0;
+  height: var(--top-bar-height);
+}
+.top-layer > .upmix-trigger:focus-visible {
+  outline-offset: -3px;
 }
 .upmix-label { display: block; }
 .chevron {
@@ -1121,7 +1186,7 @@ useLocalControl({
 
 .upmix-drawer {
   position: absolute;
-  top: var(--bar-height);
+  top: var(--top-bar-height);
   right: 0;
   bottom: var(--bar-height);
   z-index: 10;
@@ -1152,6 +1217,24 @@ useLocalControl({
   transition:
     transform var(--home-motion-duration, 360ms) var(--home-motion-ease, cubic-bezier(.22, .61, .36, 1)),
     visibility 0s linear 0s;
+}
+
+@media (max-width: 860px) {
+  .output-panel { gap: 8px; }
+  .decoder-field .inline-select { margin-inline: 6px; }
+  .status-panel {
+    flex-basis: 160px;
+    min-width: 160px;
+    gap: 4px;
+    padding-inline: 4px;
+    overflow: hidden;
+  }
+  .status-panel .mini-btn { padding-inline: 2px; }
+  .top-layer > .upmix-trigger {
+    flex-basis: 92px;
+    gap: 6px;
+    padding-inline: 8px;
+  }
 }
 .upmix-drawer::-webkit-scrollbar { width: 8px; }
 .upmix-drawer::-webkit-scrollbar-thumb {
@@ -1202,7 +1285,8 @@ useLocalControl({
 }
 .dashboard.upmix-open .scene-caption {
   /* 展开后收拢到音箱下沿与底栏之间，左侧场景缩放时仍不压住箱体。 */
-  bottom: calc(100% + 128px);
+  bottom: calc(100% + 72px);
+  max-width: calc(100% - var(--drawer-width) - 16px);
   left: calc(50% - var(--drawer-width) / 2);
 }
 .dock-grid {
@@ -1281,7 +1365,7 @@ useLocalControl({
   min-height: 0;
   padding: 0 clamp(9px, .95vw, 15px);
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 0;
   font-family: inherit;
   font-size: var(--dock-button-font);
   font-weight: 600;
@@ -1309,7 +1393,6 @@ useLocalControl({
   background: var(--accent-strong);
 }
 .bottom-layer .btn-primary:active:not(:disabled) { background: var(--accent-pressed); }
-.bottom-layer .btn { border-radius: 6px; }
 .bottom-layer .btn-secondary {
   border-color: rgba(0, 103, 184, .52);
   background: rgba(235, 245, 255, .78);
@@ -1343,7 +1426,8 @@ useLocalControl({
   transform: translateX(-50%);
 }
 .dashboard.upmix-open .error-banner {
-  bottom: calc(100% + 128px);
+  bottom: calc(100% + 72px);
+  max-width: calc(100% - var(--drawer-width) - 16px);
   left: calc(50% - var(--drawer-width) / 2);
   width: min(640px, calc(100% - var(--drawer-width) - 24px));
 }

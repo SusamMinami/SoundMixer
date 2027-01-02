@@ -992,8 +992,8 @@ useSpeakerScene(() => ({
   min-height: 32px;
   height: 32px;
   padding: 4px 16px 4px 9px;
-  border: 1px solid #c9d6e4;
-  border-radius: 6px;
+  border: 1px solid var(--metro-border, #c5d2e0);
+  border-radius: 0;
   background-color: var(--metro-surface, #fff);
   color: var(--metro-text, #102a43);
   font-size: 13px;
@@ -1001,7 +1001,7 @@ useSpeakerScene(() => ({
 }
 
 .is-device-first-step .device-select select:hover:not(:disabled) {
-  border-color: #9fb4ca;
+  border-color: var(--metro-border-strong, #8ea5bc);
 }
 
 .is-device-first-step .device-select select:disabled {
@@ -1050,7 +1050,7 @@ useSpeakerScene(() => ({
   margin: 10px 0 0;
   padding: 8px 9px;
   border-left: 3px solid #b42318;
-  border-radius: 0 6px 6px 0;
+  border-radius: 0;
   background: #fff3f1;
 }
 
@@ -1060,7 +1060,7 @@ useSpeakerScene(() => ({
   margin-top: 10px;
   padding: 9px 10px;
   border-left: 3px solid #b42318;
-  border-radius: 0 6px 6px 0;
+  border-radius: 0;
   background: #fff5f3;
   color: #81271e;
   font-size: 11px;
@@ -1084,7 +1084,7 @@ useSpeakerScene(() => ({
   margin-top: 10px;
   padding: 9px 10px;
   border-left: 3px solid var(--metro-accent, #0a64c8);
-  border-radius: 0 6px 6px 0;
+  border-radius: 0;
   background: #f1f7fd;
   color: #294f72;
   font-size: 11px;
@@ -1110,9 +1110,9 @@ useSpeakerScene(() => ({
   justify-self: start;
   min-height: 28px;
   padding: 4px 8px;
-  border: 1px solid #a9bfd8;
-  border-radius: 6px;
-  background: #fff;
+  border: 1px solid var(--metro-border-strong, #8ea5bc);
+  border-radius: 0;
+  background: var(--metro-surface, #fff);
   color: var(--metro-accent, #0a64c8);
   cursor: pointer;
   font-size: 11px;
@@ -1142,9 +1142,9 @@ useSpeakerScene(() => ({
   grid-template-columns: repeat(2, minmax(0, 1fr));
   min-width: 0;
   overflow: hidden;
-  border: 1px solid #bfcfdf;
-  border-radius: 6px;
-  background: #bfcfdf;
+  border: 1px solid var(--metro-border-strong, #8ea5bc);
+  border-radius: 0;
+  background: var(--metro-border-strong, #8ea5bc);
 }
 
 .device-select .mode-options button {
@@ -1219,14 +1219,15 @@ useSpeakerScene(() => ({
 
 .switch-input {
   position: relative;
-  width: 36px;
-  height: 20px;
+  width: 40px;
+  height: 22px;
   flex: none;
   margin: 0;
-  border: 1px solid #b9c8d8;
-  border-radius: 999px;
+  border: 1px solid var(--metro-border-strong, #8ea5bc);
+  border-radius: 0;
   appearance: none;
-  background: #d8e1ea;
+  -webkit-appearance: none;
+  background: #e5ebf1;
   cursor: pointer;
   transition: background-color 150ms ease, border-color 150ms ease;
 }
@@ -1235,12 +1236,13 @@ useSpeakerScene(() => ({
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: #fff;
+  width: 16px;
+  height: 16px;
+  border: 1px solid #aebfd0;
+  border-radius: 0;
+  background: var(--metro-surface, #fff);
   content: "";
-  transition: transform 150ms ease;
+  transition: transform 150ms ease, border-color 150ms ease;
 }
 
 .switch-input:checked {
@@ -1249,7 +1251,8 @@ useSpeakerScene(() => ({
 }
 
 .switch-input:checked::after {
-  transform: translateX(16px);
+  border-color: transparent;
+  transform: translateX(18px);
 }
 
 .switch-input:disabled {
@@ -1344,7 +1347,7 @@ useSpeakerScene(() => ({
   gap: 4px;
   padding: 8px 10px;
   border-left: 3px solid #9db0c3;
-  border-radius: 0 6px 6px 0;
+  border-radius: 0;
   background: #f3f7fb;
   color: var(--device-muted);
   font-size: 11px;
@@ -1376,8 +1379,8 @@ useSpeakerScene(() => ({
   margin-top: 3px;
   padding: 4px 8px;
   border: 1px solid #c2a15f;
-  border-radius: 6px;
-  background: #fff;
+  border-radius: 0;
+  background: var(--metro-surface, #fff);
   color: #795207;
   cursor: pointer;
   font-size: 11px;
@@ -1445,8 +1448,8 @@ useSpeakerScene(() => ({
   min-height: 28px;
   padding: 4px 8px;
   border: 1px solid #adc0d5;
-  border-radius: 6px;
-  background: #fff;
+  border-radius: 0;
+  background: var(--metro-surface, #fff);
   color: #174f83;
   cursor: pointer;
   font-size: 11px;
@@ -1609,7 +1612,7 @@ useSpeakerScene(() => ({
   gap: 7px;
   padding: 9px 10px 10px 12px;
   border-left: 3px solid #b97900;
-  border-radius: 0 6px 6px 0;
+  border-radius: 0;
   background: #fff7e8;
   color: #704b08;
 }
@@ -1646,8 +1649,8 @@ useSpeakerScene(() => ({
   min-height: 30px;
   padding: 5px 9px;
   border: 1px solid #b97900;
-  border-radius: 6px;
-  background: #fff;
+  border-radius: 0;
+  background: var(--metro-surface, #fff);
   color: #704b08;
   cursor: pointer;
   font-size: 11px;
@@ -1690,7 +1693,7 @@ useSpeakerScene(() => ({
   margin: 0;
   padding: 7px 9px;
   border-left: 3px solid #c86a5d;
-  border-radius: 0 6px 6px 0;
+  border-radius: 0;
   background: #fff3f1;
   color: #8d352b;
   font-size: 11px;

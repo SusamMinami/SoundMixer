@@ -478,7 +478,7 @@ useSpeakerScene(() => ({ layout: layoutId.value, activeChannels: calibrationActi
   align-items: flex-start;
   gap: 8px;
   padding: 9px 10px;
-  border-radius: 6px;
+  border-radius: 0;
   background: #fff2d8;
   color: #6e4a00;
   font-size: 11px;
@@ -496,7 +496,7 @@ useSpeakerScene(() => ({ layout: layoutId.value, activeChannels: calibrationActi
 .level-page .btn {
   justify-self: center;
   min-width: 180px;
-  border-radius: 6px;
+  border-radius: 0;
 }
 .waiting-note,
 .program-hint,
@@ -513,7 +513,7 @@ useSpeakerScene(() => ({ layout: layoutId.value, activeChannels: calibrationActi
   color: var(--metro-error, #b42318);
 }
 .level-page :deep(canvas) {
-  border-radius: 6px;
+  border-radius: 0;
 }
 .level-page :is(button, input):focus-visible {
   outline: 2px solid #0a64c8;

@@ -64,6 +64,7 @@
     .auth-result { margin-bottom: 16px; padding: 10px 12px; border-radius: 10px; background: #edf8f0; color: #25663a; font-size: 13px; }
     .auth-error { min-height: 18px; margin-top: 10px; color: #b42318; font-size: 12px; }
     .workflow {
+      margin-top: 16px;
       padding: 16px;
       border-left: 3px solid #0066cc;
       background: #f5f8fc;
@@ -129,7 +130,7 @@
     .privacy { margin-top: 14px; font-size: 11px; text-align: center; }
     .scan-panel button, .scan-overlay button, .scan-overlay input { border-radius: 0; }
     .scan-panel {
-      margin-bottom: 16px;
+      margin: 16px 0 0;
       padding: 16px;
       border: 1px solid #d9e5f2;
       border-radius: 0;
@@ -355,6 +356,8 @@
       .remote-actions { grid-template-columns: 1fr; }
       .remote-actions .primary:last-child:nth-child(odd) { grid-column: auto; }
       .scan-actions.has-secondary { grid-template-columns: 1fr; }
+      #manualRoom label { grid-template-columns: minmax(0, 1fr) 78px 62px; gap: 4px; }
+      #manualRoom input, #manualRoom select { padding: 6px 4px; }
     }
     @media (prefers-reduced-motion: reduce) {
       .meter > div, .workflow-progress span { transition: none; }
@@ -390,6 +393,26 @@
         <div id="authError" class="auth-error" role="alert"></div>
       </section>
       <div id="authResult" class="auth-result" hidden></div>
+      <div id="mic" class="microphone">MIC</div>
+      <div id="captureState" class="capture-state">尚未启用麦克风</div>
+      <div class="meter"><div id="meterFill"></div></div>
+      <div class="level"><span>输入电平</span><span id="levelValue">-∞ dBFS</span></div>
+      <div id="levelAdvice" class="level-advice">尚未取得麦克风权限</div>
+      <button id="permissionButton" disabled>允许麦克风</button>
+      <div id="errorMessage" class="error-message"></div>
+      <p class="privacy">原始 PCM 仅通过点对点 WebRTC 发送给本次配对的电脑，不上传云端。</p>
+      <section class="workflow" aria-live="polite">
+        <span id="workflowEyebrow" class="eyebrow">等待桌面端</span>
+        <h2 id="workflowTitle">准备测量</h2>
+        <p id="workflowInstruction">连接完成后，这里会显示音量、摆位和测量步骤。</p>
+        <div id="placementHint" class="placement-hint" hidden></div>
+        <div id="workflowProgress" class="workflow-progress">
+          <div><span id="workflowProgressFill"></span></div>
+          <small id="workflowProgressText"></small>
+        </div>
+      </section>
+      <div id="pointText" class="point">等待桌面端开始测量</div>
+      <div id="remoteActions" class="remote-actions"></div>
       <section id="scanPanel" class="scan-panel" hidden>
         <div class="scan-panel-header">
           <div>
@@ -415,26 +438,6 @@
         </details>
         <div id="scanResult" class="scan-result" hidden></div>
       </section>
-      <section class="workflow" aria-live="polite">
-        <span id="workflowEyebrow" class="eyebrow">等待桌面端</span>
-        <h2 id="workflowTitle">准备测量</h2>
-        <p id="workflowInstruction">连接完成后，这里会显示音量、摆位和测量步骤。</p>
-        <div id="placementHint" class="placement-hint" hidden></div>
-        <div id="workflowProgress" class="workflow-progress">
-          <div><span id="workflowProgressFill"></span></div>
-          <small id="workflowProgressText"></small>
-        </div>
-      </section>
-      <div id="mic" class="microphone">MIC</div>
-      <div id="captureState" class="capture-state">尚未启用麦克风</div>
-      <div class="meter"><div id="meterFill"></div></div>
-      <div class="level"><span>输入电平</span><span id="levelValue">-∞ dBFS</span></div>
-      <div id="levelAdvice" class="level-advice">尚未取得麦克风权限</div>
-      <div id="pointText" class="point">等待桌面端开始测量</div>
-      <div id="remoteActions" class="remote-actions"></div>
-      <button id="permissionButton" disabled>允许麦克风</button>
-      <div id="errorMessage" class="error-message"></div>
-      <p class="privacy">原始 PCM 仅通过点对点 WebRTC 发送给本次配对的电脑，不上传云端。</p>
     </section>
   </main>
 

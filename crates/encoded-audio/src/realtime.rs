@@ -1,3 +1,4 @@
+use crate::feedback::{PlaybackFeedback, ToneMixer};
 use crate::{
     build_iec61937_pause_burst_for_codec, inspect_encoded_frames, pack_iec61937_burst,
     validate_iec61937_burst, EncodeError, EncodedAudioCodec, Iec61937Burst,
@@ -16,8 +17,9 @@ use std::time::Duration;
 
 pub const MAX_IEC61937_BURST_BYTES: usize = 24_576;
 const DEFAULT_PCM_CAPACITY_FRAMES: usize = 24_576;
-const DEFAULT_BURST_CAPACITY: usize = 64;
+const DEFAULT_BURST_BUFFER_SECONDS: usize = 2;
 const DEFAULT_IDLE_POLL_MICROS: u64 = 500;
+const HDMI_UPMIX_FADE_IN_FRAMES: usize = ENCODED_SAMPLE_RATE as usize * 6;
 
 #[derive(Debug, Clone, Copy)]
 pub struct RealtimeEncoderConfig {
@@ -27,10 +29,13 @@ pub struct RealtimeEncoderConfig {
 }
 
 impl RealtimeEncoderConfig {
-    pub fn for_codec(_codec: EncodedAudioCodec) -> Self {
+    pub fn for_codec(codec: EncodedAudioCodec) -> Self {
+        let burst_capacity = (ENCODED_SAMPLE_RATE as usize * DEFAULT_BURST_BUFFER_SECONDS)
+            .div_ceil(codec.frame_samples())
+            .clamp(2, 256);
         Self {
             pcm_capacity_frames: DEFAULT_PCM_CAPACITY_FRAMES,
-            burst_capacity: DEFAULT_BURST_CAPACITY,
+            burst_capacity,
             idle_poll_micros: DEFAULT_IDLE_POLL_MICROS,
         }
     }
@@ -137,6 +142,7 @@ struct RealtimeCounters {
 }
 
 struct RealtimeControl {
+    feedback: Arc<PlaybackFeedback>,
     codec: EncodedAudioCodec,
     stop_requested: AtomicBool,
     state: AtomicU8,
@@ -148,6 +154,7 @@ impl RealtimeControl {
     fn new(codec: EncodedAudioCodec) -> Self {
         Self {
             codec,
+            feedback: Arc::new(PlaybackFeedback::default()),
             stop_requested: AtomicBool::new(false),
             state: AtomicU8::new(RealtimeEncoderState::Starting.as_u8()),
             counters: RealtimeCounters::default(),
@@ -203,11 +210,51 @@ impl RealtimeControl {
 }
 
 pub struct RealtimePcmQueueWriter {
+    mixer: ToneMixer,
     producer: HeapProd<i32>,
     control: Arc<RealtimeControl>,
+    fade_in: Option<HdmiUpmixFadeIn>,
+}
+
+struct HdmiUpmixFadeIn {
+    started: bool,
+    elapsed_frames: usize,
+}
+
+impl HdmiUpmixFadeIn {
+    const fn new() -> Self {
+        Self {
+            started: false,
+            elapsed_frames: 0,
+        }
+    }
+
+    fn gain_for_frame(&mut self, frame: &[f32]) -> f32 {
+        if !self.started {
+            if !frame.iter().any(|sample| float_to_s32(*sample) != 0) {
+                return 1.0;
+            }
+            self.started = true;
+        }
+        if self.elapsed_frames >= HDMI_UPMIX_FADE_IN_FRAMES {
+            return 1.0;
+        }
+        let position = self.elapsed_frames as f32 / HDMI_UPMIX_FADE_IN_FRAMES as f32;
+        self.elapsed_frames += 1;
+        position * position * (3.0 - 2.0 * position)
+    }
 }
 
 impl RealtimePcmQueueWriter {
+    fn new(producer: HeapProd<i32>, control: Arc<RealtimeControl>, startup_fade: bool) -> Self {
+        Self {
+            producer,
+            control,
+            mixer: ToneMixer::default(),
+            fade_in: startup_fade.then(HdmiUpmixFadeIn::new),
+        }
+    }
+
     /// Queues one complete Process Tap callback without allocating or taking a lock.
     ///
     /// If there is not enough room for the whole callback, all its frames are
@@ -240,9 +287,19 @@ impl RealtimePcmQueueWriter {
                 .fetch_add(frames as u64, Ordering::Relaxed);
             return PcmQueueWrite::DroppedFull { frames };
         }
-        let pushed = self
-            .producer
-            .push_iter(samples.iter().copied().map(float_to_s32));
+        // Publish once per callback and return to the normal bulk path
+        // after startup, without any per-frame ring synchronization.
+        let mut peaks = [0.; ENCODED_CHANNELS];
+        let mut fade = self.fade_in.as_mut().filter(|f| f.elapsed_frames < HDMI_UPMIX_FADE_IN_FRAMES);
+        self.mixer.begin(&self.control.feedback, ENCODED_SAMPLE_RATE);
+        let converted = samples.chunks_exact(ENCODED_CHANNELS).flat_map(|frame| {
+            let gain = fade.as_mut().map_or(1.0, |f| f.gain_for_frame(frame));
+            let mut out: [f32; ENCODED_CHANNELS] = std::array::from_fn(|i| frame[i] * gain);
+            self.mixer.frame(&mut out, ENCODED_SAMPLE_RATE, &mut peaks);
+            out.map(float_to_s32)
+        });
+        let pushed = self.producer.push_iter(converted);
+        self.control.feedback.publish(peaks);
         debug_assert_eq!(pushed, samples.len());
         self.control
             .counters
@@ -416,6 +473,10 @@ pub struct RealtimeEncoderThread {
 }
 
 impl RealtimeEncoderThread {
+    pub fn feedback(&self) -> Arc<PlaybackFeedback> {
+        self.control.feedback.clone()
+    }
+
     pub fn diagnostics(&self) -> RealtimeEncoderDiagnostics {
         self.control.diagnostics()
     }
@@ -445,9 +506,26 @@ impl Drop for RealtimeEncoderThread {
     }
 }
 
+/// Spawns the regular realtime encoder with startup fade disabled.
 pub fn spawn_realtime_encoder(
     encoder: Box<dyn SurroundEncoder>,
     config: RealtimeEncoderConfig,
+) -> Result<
+    (
+        RealtimePcmQueueWriter,
+        Iec61937BurstQueueReader,
+        RealtimeEncoderThread,
+    ),
+    EncodeError,
+> {
+    spawn_realtime_encoder_with_fade(encoder, config, false)
+}
+
+/// Spawns the regular realtime encoder with an explicit PCM startup fade.
+pub fn spawn_realtime_encoder_with_fade(
+    encoder: Box<dyn SurroundEncoder>,
+    config: RealtimeEncoderConfig,
+    startup_fade: bool,
 ) -> Result<
     (
         RealtimePcmQueueWriter,
@@ -482,10 +560,7 @@ pub fn spawn_realtime_encoder(
     let (burst_producer, burst_consumer) =
         HeapRb::<Iec61937BurstSlot>::new(config.burst_capacity).split();
     let control = Arc::new(RealtimeControl::new(codec));
-    let writer = RealtimePcmQueueWriter {
-        producer: pcm_producer,
-        control: control.clone(),
-    };
+    let writer = RealtimePcmQueueWriter::new(pcm_producer, control.clone(), startup_fade);
     let reader = Iec61937BurstQueueReader::new(burst_consumer, control.clone())?;
     let worker_control = control.clone();
     let worker = thread::Builder::new()
@@ -513,9 +588,26 @@ pub fn spawn_realtime_encoder(
     ))
 }
 
+/// Spawns the persistent streaming encoder with startup fade disabled.
 pub fn spawn_streaming_realtime_encoder(
     encoder: Box<dyn StreamingSurroundEncoder>,
     config: RealtimeEncoderConfig,
+) -> Result<
+    (
+        RealtimePcmQueueWriter,
+        Iec61937BurstQueueReader,
+        RealtimeEncoderThread,
+    ),
+    EncodeError,
+> {
+    spawn_streaming_realtime_encoder_with_fade(encoder, config, false)
+}
+
+/// Spawns the persistent streaming encoder with an explicit PCM startup fade.
+pub fn spawn_streaming_realtime_encoder_with_fade(
+    encoder: Box<dyn StreamingSurroundEncoder>,
+    config: RealtimeEncoderConfig,
+    startup_fade: bool,
 ) -> Result<
     (
         RealtimePcmQueueWriter,
@@ -550,10 +642,7 @@ pub fn spawn_streaming_realtime_encoder(
     let (burst_producer, burst_consumer) =
         HeapRb::<Iec61937BurstSlot>::new(config.burst_capacity).split();
     let control = Arc::new(RealtimeControl::new(codec));
-    let writer = RealtimePcmQueueWriter {
-        producer: pcm_producer,
-        control: control.clone(),
-    };
+    let writer = RealtimePcmQueueWriter::new(pcm_producer, control.clone(), startup_fade);
     let reader = Iec61937BurstQueueReader::new(burst_consumer, control.clone())?;
     let worker_control = control.clone();
     let worker = thread::Builder::new()
@@ -1219,7 +1308,7 @@ mod tests {
     fn pcm_queue_write_is_all_or_nothing_bits_ut() {
         let control = Arc::new(RealtimeControl::new(EncodedAudioCodec::Ac3));
         let (producer, _consumer) = HeapRb::<i32>::new(ENCODED_CHANNELS * 2).split();
-        let mut writer = RealtimePcmQueueWriter { producer, control };
+        let mut writer = RealtimePcmQueueWriter::new(producer, control, false);
         assert_eq!(
             writer.push_interleaved_f32(&[0.25; ENCODED_CHANNELS * 2]),
             PcmQueueWrite::Queued { frames: 2 }
@@ -1237,6 +1326,232 @@ mod tests {
             writer.push_interleaved_f32(&[0.0; ENCODED_CHANNELS]),
             PcmQueueWrite::RejectedStopped { frames: 1 }
         );
+    }
+
+    #[test]
+    fn realtime_encoders_keep_startup_fade_disabled_by_default_bits_ut() {
+        let config = RealtimeEncoderConfig {
+            pcm_capacity_frames: EncodedAudioCodec::Ac3.frame_samples() * 2,
+            burst_capacity: 4,
+            idle_poll_micros: 100,
+        };
+        let (writer, _reader, worker) =
+            spawn_realtime_encoder(Box::new(TestAc3Encoder), config).unwrap();
+        assert!(writer.fade_in.is_none());
+        worker.stop();
+
+        let submitted = Arc::new(AtomicU64::new(0));
+        let (writer, _reader, worker) = spawn_streaming_realtime_encoder(
+            Box::new(TestStreamingAc3Encoder::new(submitted.clone())),
+            config,
+        )
+        .unwrap();
+        assert!(writer.fade_in.is_none());
+        worker.stop();
+
+        let (writer, _reader, worker) =
+            spawn_realtime_encoder_with_fade(Box::new(TestAc3Encoder), config, true).unwrap();
+        assert!(writer.fade_in.is_some());
+        worker.stop();
+
+        let (writer, _reader, worker) = spawn_streaming_realtime_encoder_with_fade(
+            Box::new(TestStreamingAc3Encoder::new(submitted)),
+            config,
+            true,
+        )
+        .unwrap();
+        assert!(writer.fade_in.is_some());
+        worker.stop();
+    }
+
+    #[test]
+    fn hdmi_upmix_fade_waits_for_first_audible_frame_and_reaches_unity_in_six_seconds_bits_ut() {
+        assert_eq!(HDMI_UPMIX_FADE_IN_FRAMES, 288_000);
+        let mut fade = HdmiUpmixFadeIn::new();
+        let silence = [0.0_f32; ENCODED_CHANNELS];
+        for _ in 0..4_800 {
+            assert_eq!(fade.gain_for_frame(&silence), 1.0);
+        }
+        let inaudible = [1e-12_f32; ENCODED_CHANNELS];
+        assert_eq!(fade.gain_for_frame(&inaudible), 1.0);
+        assert!(!fade.started);
+
+        let audible = [0.5_f32; ENCODED_CHANNELS];
+        assert_eq!(fade.gain_for_frame(&audible), 0.0);
+        assert!(fade.started);
+        assert_eq!(fade.elapsed_frames, 1);
+        for index in 1..HDMI_UPMIX_FADE_IN_FRAMES {
+            let gain = fade.gain_for_frame(&audible);
+            let position = index as f32 / HDMI_UPMIX_FADE_IN_FRAMES as f32;
+            let expected = position * position * (3.0 - 2.0 * position);
+            assert!(
+                (gain - expected).abs() < 1e-6,
+                "frame {index}: gain {gain} != {expected}"
+            );
+            if index == HDMI_UPMIX_FADE_IN_FRAMES / 2 {
+                assert!((gain - 0.5).abs() < 1e-6);
+            }
+        }
+        assert_eq!(fade.elapsed_frames, HDMI_UPMIX_FADE_IN_FRAMES);
+        assert_eq!(fade.gain_for_frame(&audible), 1.0);
+        assert_eq!(fade.gain_for_frame(&silence), 1.0);
+    }
+
+    #[test]
+    fn live_cue_uses_the_existing_queue_after_fade_and_clears_on_silence() {
+        let control = Arc::new(RealtimeControl::new(EncodedAudioCodec::DtsCore));
+        let (producer, mut consumer) = HeapRb::<i32>::new(512 * ENCODED_CHANNELS).split();
+        let mut writer = RealtimePcmQueueWriter::new(producer, control.clone(), true);
+        let silent = [0.0; 512 * ENCODED_CHANNELS];
+        let mut output = [0; 512 * ENCODED_CHANNELS];
+        assert!(control.feedback.request(4));
+        assert!(!control.feedback.request(5));
+        for block in 0..60 {
+            assert_eq!(writer.push_interleaved_f32(&silent), PcmQueueWrite::Queued { frames: 512 });
+            assert_eq!(consumer.pop_slice(&mut output), output.len());
+            let peaks = control.feedback.take_peaks();
+            for frame in output.chunks_exact(6) {
+                assert!(frame.iter().enumerate().all(|(i, v)| i == 4 || *v == 0));
+            }
+            if block == 1 {
+                assert!(peaks[4] > 0.007);
+                assert!(output.iter().any(|v| *v != 0));
+            }
+            if block >= 57 {
+                assert_eq!(peaks, [0.; 6]);
+                assert!(output.iter().all(|v| *v == 0));
+            }
+        }
+        assert!(!writer.fade_in.as_ref().unwrap().started);
+        assert!(!control.feedback.pending());
+    }
+
+    #[test]
+    fn hdmi_upmix_pcm_writer_fades_before_encoding_bits_ut() {
+        fn push_and_drain(
+            writer: &mut RealtimePcmQueueWriter,
+            consumer: &mut HeapCons<i32>,
+            samples: &[f32],
+        ) {
+            let frames = samples.len() / ENCODED_CHANNELS;
+            assert_eq!(
+                writer.push_interleaved_f32(samples),
+                PcmQueueWrite::Queued { frames }
+            );
+            let mut drained = vec![0_i32; samples.len()];
+            assert_eq!(consumer.pop_slice(&mut drained), samples.len());
+        }
+
+        let control = Arc::new(RealtimeControl::new(EncodedAudioCodec::Ac3));
+        let (producer, mut consumer) = HeapRb::<i32>::new(2_048 * ENCODED_CHANNELS).split();
+        let mut writer = RealtimePcmQueueWriter::new(producer, control, true);
+        let silence = [0.0_f32; ENCODED_CHANNELS];
+        let audible = [0.8_f32; ENCODED_CHANNELS];
+
+        push_and_drain(&mut writer, &mut consumer, &silence);
+        assert!(!writer.fade_in.as_ref().unwrap().started);
+
+        assert_eq!(
+            writer.push_interleaved_f32(&audible),
+            PcmQueueWrite::Queued { frames: 1 }
+        );
+        let mut first = [1_i32; ENCODED_CHANNELS];
+        assert_eq!(consumer.pop_slice(&mut first), ENCODED_CHANNELS);
+        assert!(first.iter().all(|sample| *sample == 0));
+        assert_eq!(writer.fade_in.as_ref().unwrap().elapsed_frames, 1);
+
+        let chunk_frames = 1_024;
+        let chunk = vec![0.8_f32; chunk_frames * ENCODED_CHANNELS];
+        let mut remaining = HDMI_UPMIX_FADE_IN_FRAMES / 2 - 1;
+        while remaining > 0 {
+            let count = remaining.min(chunk_frames);
+            push_and_drain(
+                &mut writer,
+                &mut consumer,
+                &chunk[..count * ENCODED_CHANNELS],
+            );
+            remaining -= count;
+        }
+
+        assert_eq!(
+            writer.fade_in.as_ref().unwrap().elapsed_frames,
+            HDMI_UPMIX_FADE_IN_FRAMES / 2
+        );
+        assert_eq!(
+            writer.push_interleaved_f32(&audible),
+            PcmQueueWrite::Queued { frames: 1 }
+        );
+        let mut midpoint = [0_i32; ENCODED_CHANNELS];
+        assert_eq!(consumer.pop_slice(&mut midpoint), ENCODED_CHANNELS);
+        let expected_midpoint = float_to_s32(0.8 * 0.5);
+        assert!(midpoint.iter().all(|sample| *sample == expected_midpoint));
+
+        let mut remaining = HDMI_UPMIX_FADE_IN_FRAMES - (HDMI_UPMIX_FADE_IN_FRAMES / 2 + 1);
+        while remaining > 0 {
+            let count = remaining.min(chunk_frames);
+            push_and_drain(
+                &mut writer,
+                &mut consumer,
+                &chunk[..count * ENCODED_CHANNELS],
+            );
+            remaining -= count;
+        }
+        assert_eq!(
+            writer.fade_in.as_ref().unwrap().elapsed_frames,
+            HDMI_UPMIX_FADE_IN_FRAMES
+        );
+        assert_eq!(
+            writer.push_interleaved_f32(&audible),
+            PcmQueueWrite::Queued { frames: 1 }
+        );
+        let mut full = [0_i32; ENCODED_CHANNELS];
+        assert_eq!(consumer.pop_slice(&mut full), ENCODED_CHANNELS);
+        let expected_full = float_to_s32(0.8);
+        assert!(full.iter().all(|sample| *sample == expected_full));
+    }
+
+    #[test]
+    fn hdmi_upmix_fade_state_does_not_advance_when_pcm_queue_drops_bits_ut() {
+        let control = Arc::new(RealtimeControl::new(EncodedAudioCodec::Ac3));
+        let (producer, mut consumer) = HeapRb::<i32>::new(ENCODED_CHANNELS).split();
+        let mut writer = RealtimePcmQueueWriter::new(producer, control, true);
+        let audible = [0.8_f32; ENCODED_CHANNELS];
+
+        assert_eq!(
+            writer.push_interleaved_f32(&audible),
+            PcmQueueWrite::Queued { frames: 1 }
+        );
+        assert_eq!(
+            writer.push_interleaved_f32(&audible),
+            PcmQueueWrite::DroppedFull { frames: 1 }
+        );
+        assert_eq!(writer.fade_in.as_ref().unwrap().elapsed_frames, 1);
+
+        let mut drained = [0_i32; ENCODED_CHANNELS];
+        assert_eq!(consumer.pop_slice(&mut drained), ENCODED_CHANNELS);
+        assert_eq!(
+            writer.push_interleaved_f32(&audible),
+            PcmQueueWrite::Queued { frames: 1 }
+        );
+        assert_eq!(writer.fade_in.as_ref().unwrap().elapsed_frames, 2);
+    }
+
+    #[test]
+    fn pcm_writer_without_startup_fade_keeps_full_gain_immediately_bits_ut() {
+        let control = Arc::new(RealtimeControl::new(EncodedAudioCodec::Ac3));
+        let (producer, mut consumer) = HeapRb::<i32>::new(ENCODED_CHANNELS).split();
+        let mut writer = RealtimePcmQueueWriter::new(producer, control, false);
+        assert!(writer.fade_in.is_none());
+
+        let audible = [0.8_f32; ENCODED_CHANNELS];
+        assert_eq!(
+            writer.push_interleaved_f32(&audible),
+            PcmQueueWrite::Queued { frames: 1 }
+        );
+        let mut output = [0_i32; ENCODED_CHANNELS];
+        assert_eq!(consumer.pop_slice(&mut output), ENCODED_CHANNELS);
+        let expected = float_to_s32(0.8);
+        assert!(output.iter().all(|sample| *sample == expected));
     }
 
     #[test]
@@ -1349,6 +1664,29 @@ mod tests {
             let diagnostics = worker.stop();
             assert_eq!(diagnostics.state, RealtimeEncoderState::Stopped);
             assert_eq!(diagnostics.encoder_errors, 0);
+        }
+    }
+
+    #[test]
+    fn realtime_config_buffers_every_codec_for_two_seconds_bits_ut() {
+        for codec in [
+            EncodedAudioCodec::Ac3,
+            EncodedAudioCodec::Eac3,
+            EncodedAudioCodec::DtsCore,
+        ] {
+            let config = RealtimeEncoderConfig::for_codec(codec);
+            let buffered_frames = config.burst_capacity * codec.frame_samples();
+            assert!(
+                buffered_frames >= ENCODED_SAMPLE_RATE as usize * DEFAULT_BURST_BUFFER_SECONDS,
+                "{} burst buffer only covers {:.3} seconds",
+                codec.display_name(),
+                buffered_frames as f64 / ENCODED_SAMPLE_RATE as f64
+            );
+            assert!(
+                buffered_frames
+                    < ENCODED_SAMPLE_RATE as usize * DEFAULT_BURST_BUFFER_SECONDS
+                        + codec.frame_samples()
+            );
         }
     }
 }

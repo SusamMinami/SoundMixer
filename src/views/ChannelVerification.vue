@@ -282,7 +282,7 @@ useSpeakerScene(() => ({
 }
 
 .channel-verification :deep(.first-step-footer .next-btn) {
-  border-radius: 6px;
+  border-radius: 0;
 }
 
 .verification-count {
@@ -342,7 +342,7 @@ useSpeakerScene(() => ({
   padding: 10px 14px;
   transform: translateX(-50%);
   border: 1px solid #cbd9e9;
-  border-radius: 8px;
+  border-radius: 0;
   background: rgba(249, 252, 255, 0.97);
   pointer-events: auto;
 }
@@ -375,7 +375,7 @@ useSpeakerScene(() => ({
   height: 38px;
   padding: 0 15px;
   border: 1px solid #cbd7e4;
-  border-radius: 6px;
+  border-radius: 0;
   background: #fff;
   color: #294761;
   font-family: inherit;
@@ -455,7 +455,7 @@ useSpeakerScene(() => ({
   padding: 0 15px;
   transform: translateX(-50%);
   border: 1px solid #cbd9e9;
-  border-radius: 7px;
+  border-radius: 0;
   background: rgba(249, 252, 255, 0.97);
   color: #294761;
   font-size: 13.5px;
@@ -474,7 +474,7 @@ useSpeakerScene(() => ({
 .playing-bars i {
   width: 3px;
   height: 100%;
-  border-radius: 2px;
+  border-radius: 0;
   background: var(--verification-blue);
   transform-origin: center;
   animation: verification-level 0.72s ease-in-out infinite alternate;
@@ -509,7 +509,7 @@ useSpeakerScene(() => ({
   padding: 8px 12px;
   transform: translateX(-50%);
   border: 1px solid #e0c28a;
-  border-radius: 6px;
+  border-radius: 0;
   background: #fff8ea;
   color: #795207;
   font-size: 12.5px;

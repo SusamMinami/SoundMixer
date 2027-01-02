@@ -26,6 +26,8 @@ analyze 离线读取本地文件，可将 --latest 换成 WAV 路径。分析某
 
 ## 临时试听
 
+日常从首页启动 HDMI 码流上混或 macOS 多声道 PCM 上混时，首个非静音帧开始约 6 秒渐入。临时试听（包括空 cuts）、本地控制试听、声道核对和测量不加渐入。请先调低功放音量。
+
 在首页准备一份独立的 AC-3 上混配置，默认关闭 LFE。此操作会改变应用内选项，不更改系统输出，不保存或覆盖校正方案。
 
 ```sh
@@ -36,7 +38,7 @@ analyze 离线读取本地文件，可将 --latest 换成 WAV 路径。分析某
 
 预设为 music、movie 或 ambience。FL、FR、C、SL、SR 可设置 −12 至 0 dB 的 trim_db 和每路最多四个峰值滤波器。每个滤波器允许 30–16000 Hz、−9 至 0 dB、Q 0.3–10。省略 --cuts 重新准备可清除所有临时调整。修改前应停止正在运行的上混。临时调整只作用于本次配置的上混输出，原始手机扫频仍走未校正的测试路径。
 
-确认播放来源发送到所选 HDMI，转码器设为 5.1，调低音量并在界面确认后，才可运行以下启动命令。命令返回 accepted 后应检查 status 中的错误、phase 和回调计数。停止命令仅针对编码上混。
+确认播放器输出到系统默认设备或指定的 --source，调音专家输出到 HDMI，转码器设为 5.1，调低音量并在界面确认后，才可运行以下启动命令。命令返回 accepted 后应检查 status 中的错误、phase 和回调计数。停止命令仅针对编码上混。
 
 ```sh
 ./scripts/soundmixer upmix start --device 'LG TV SSCR2' --preset movie
@@ -56,11 +58,13 @@ analyze 离线读取本地文件，可将 --latest 换成 WAV 路径。分析某
 
 ## 故障排查
 
-- 如果一直停在 priming 且回调为 0，先检查 macOS 是否正在请求调音专家的系统音频录制权限。本地临时签名重新构建后，系统可能重新请求授权。手机麦克风授权与系统音频录制授权相互独立。
+- 如果一直停在 priming 且回调为 0，先确认播放器实际输出与音频来源一致，再检查 macOS 是否正在请求调音专家的系统音频录制权限。本地临时签名重新构建后，系统可能重新请求授权。手机麦克风授权与系统音频录制授权相互独立。
 - 若输出为 faulted，先记录 last_error，再用 upmix stop 恢复空闲状态。若正在等待系统弹窗，原生音频调用可能需要等待弹窗处理后才能完成清理。
 - 遇到超时先读 status。已提交启动请求不代表已进入 streaming。输入、编码和输出计数持续增长才能确认码流正在传输，物理音箱是否正确发声还需现场确认。
 
 ## 独立立体声来源
+
+macOS 未指定来源时，启动瞬间读取系统默认输出作为 PCM 来源，保持 HDMI 目标不变。运行中不会自动切换。Mac 上混面板只显示来源与目标的连接关系。若两者相同，独占码流可能中断采集。
 
 如有独立的 48 kHz 双声道输出设备，可在 upmix prepare 和 upmix start 两条命令中都传入同一个 --source 参数。以 VB-Cable 为例，先将播放器输出设为 VB-Cable，再执行准备命令并检查 status 的 panel.source。CLI 不会改动系统默认设备。
 
@@ -70,7 +74,7 @@ analyze 离线读取本地文件，可将 --latest 换成 WAV 路径。分析某
 ./scripts/soundmixer upmix start --device 'LG TV SSCR2' --source 'VB-Cable' --preset movie
 ```
 
-实际输入见 upmix status 返回的 capture_device、non_silent_callbacks、input_peak。观察 output_pause_bytes 相对 output_bytes 的增量可判断是否出现补空。运行至少约 3 秒后，累计补空占比超过 20% 会自动停止。排查时关注 Core Audio 处理超时，开发构建也要对实时 DSP 和 FFT 启用优化。
+实际输入见 upmix status 返回的 capture_device、non_silent_callbacks、input_peak。观察 output_pause_bytes 相对 output_bytes 的增量可判断是否出现补空。最近完整 2 秒内补空占比超过 20%、连续欠载超过 100 ms 或输出回调停止超过 500 ms 时会自动停止。排查时关注 Core Audio 处理超时，开发构建也要对实时 DSP 和 FFT 启用优化。
 
 ### LG TV SSCR2 实机对照
 

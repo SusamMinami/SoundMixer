@@ -359,7 +359,7 @@ p { margin: 0; color: #6e6e73; font-size: 11px; line-height: 1.5; }
 .channel-results span { color: #6e6e73; }
 .channel-results small { font-weight: 700; }
 .live-status { display: grid; grid-template-columns: 180px 1fr; gap: 10px; align-items: start; margin-top: 12px; }
-.live-status > div { padding: 10px; border-radius: 4px; background: #eef6fd; }
+.live-status > div { padding: 10px; border-radius: 0; background: #eef6fd; }
 .live-status strong, .live-status span { display: block; }
 .live-status strong { color: #1d1d1f; font-size: 11px; }
 .live-status span { margin-top: 3px; color: #6e6e73; font-size: 9px; }

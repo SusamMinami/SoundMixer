@@ -8,6 +8,8 @@ import { config } from './tuning'
 interface SceneState {
   layout: SpeakerLayoutId
   auditionOutputDeviceId?: string | null
+  liveAudition?: boolean
+  hdmiAudition?: boolean
   activeChannels?: SpeakerChannelId[]
   showAngles?: boolean
   placementHints?: PlacementHint[]

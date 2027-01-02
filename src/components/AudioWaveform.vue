@@ -416,7 +416,7 @@ onUnmounted(() => {
 .signal-monitor {
   padding: 18px;
   border: 1px solid #e5e5e7;
-  border-radius: 6px;
+  border-radius: 0;
   background: #fff;
   text-align: left;
 }
@@ -429,11 +429,11 @@ header {
 }
 header strong { display: block; }
 header strong { margin-top: 4px; color: #1d1d1f; font-size: 15px; }
-.signal-state { padding: 3px 6px; border-radius: 4px; background: #f2f2f7; color: #6e6e73; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.signal-state { padding: 3px 6px; border-radius: 0; background: #f2f2f7; color: #6e6e73; font-size: 11px; font-weight: 600; white-space: nowrap; }
 .signal-state.good { background: #e3f6e8; color: #187a31; }
 .signal-state.low, .signal-state.silent { background: #fff7e8; color: #8a4b08; }
 .signal-state.hot { background: #fff0ef; color: #b42318; }
-canvas { display: block; width: 100%; height: auto; border-radius: 4px; }
+canvas { display: block; width: 100%; height: auto; border-radius: 0; }
 .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
 .metrics span { color: #6e6e73; font-size: 10px; }
 .metrics strong { display: block; margin-bottom: 2px; color: #515154; font-size: 12px; font-variant-numeric: tabular-nums; }

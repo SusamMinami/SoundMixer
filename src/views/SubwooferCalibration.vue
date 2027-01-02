@@ -597,7 +597,7 @@ useSpeakerScene(() => ({ layout: '2.1', activeChannels: activeChannels.value }))
   gap: 12px;
   padding: 15px;
   border: 1px solid #d5e2f0;
-  border-radius: 8px;
+  border-radius: 0;
   background: #f5faff;
 }
 .test-section.running {
@@ -646,7 +646,7 @@ useSpeakerScene(() => ({ layout: '2.1', activeChannels: activeChannels.value }))
 .step-mark {
   width: 16px;
   height: 4px;
-  border-radius: 4px;
+  border-radius: 0;
   background: #cbdbe9;
 }
 .test-steps li.done {
@@ -733,7 +733,7 @@ useSpeakerScene(() => ({ layout: '2.1', activeChannels: activeChannels.value }))
 }
 .test-section :deep(.test-waveform canvas) {
   border: 1px solid #d9e6f2;
-  border-radius: 6px;
+  border-radius: 0;
   background: #f9fcff;
 }
 .result-note {
@@ -760,7 +760,7 @@ useSpeakerScene(() => ({ layout: '2.1', activeChannels: activeChannels.value }))
   margin: 0;
   padding: 9px 11px;
   border-left: 3px solid #c27a08;
-  border-radius: 0 6px 6px 0;
+  border-radius: 0;
   background: #fff8ec;
   color: #6e4a00;
   font-size: 11px;
@@ -773,7 +773,7 @@ useSpeakerScene(() => ({ layout: '2.1', activeChannels: activeChannels.value }))
 }
 .subwoofer-page .btn {
   width: 100%;
-  border-radius: 6px;
+  border-radius: 0;
 }
 .error {
   margin: 0;

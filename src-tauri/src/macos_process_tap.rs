@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use dsp_core::{
     BiquadFilter, FilterType, MixedPhaseFir, NeuralHfStream, StereoUpmixer, UpmixConfig,
 };
+use encoded_audio_core::feedback::{PlaybackFeedback, ToneMixer};
 use encoded_audio_core::realtime::{PcmQueueWrite, RealtimePcmQueueWriter};
 use rustfft::num_complex::Complex32;
 use rustfft::{Fft, FftPlanner};
@@ -20,6 +21,8 @@ const MAXIMUM_REALTIME_FRAMES: usize = 8192;
 const RENDERED_UPMIX_CHANNELS: usize = 6;
 const AUXILIARY_ACTIVITY_POWER: f64 = 1e-10;
 const CENTER_DOWNMIX: f32 = std::f32::consts::FRAC_1_SQRT_2;
+const UPMIX_FADE_IN_SECONDS: usize = 6;
+const NON_SILENT_THRESHOLD: f32 = 1e-6;
 
 type NativeProcessCallback = unsafe extern "C" fn(*mut c_void, *const f32, *mut f32, u32, u32);
 
@@ -74,6 +77,7 @@ struct MacProcessTapEngine {
     output_device_name: String,
     sample_rate: u32,
     channels: usize,
+    playback_feedback: Arc<PlaybackFeedback>,
 }
 
 #[allow(dead_code)]
@@ -162,6 +166,70 @@ impl MacProcessTapBackend {
             let _ = std::fs::write(self.state_path(), contents);
         }
     }
+
+    async fn apply_profile(
+        &self,
+        profile: &EqProfile,
+        enable_upmix_fade_in: bool,
+    ) -> Result<(), String> {
+        if !unsafe { sm_process_tap_available() } {
+            return Err("Core Audio Process Tap 需要 macOS 14.2 或更高版本".to_string());
+        }
+        let device = probe_device(profile.output_device_id.as_deref())?;
+        let profile_channels = profile
+            .peq_channels
+            .len()
+            .max(profile.fir_channels.len())
+            .max(profile.level_trim_channels_db.len())
+            .max(profile.delay_channels_ms.len());
+        if profile_channels == 0 {
+            return Err("校正方案没有可应用的声道".to_string());
+        }
+        if profile.upmix_config.is_some() && !matches!(profile_channels, 4 | 6) {
+            return Err("macOS 立体声上混需要四声道或六声道校正方案".to_string());
+        }
+        if profile_channels != device.channels {
+            return Err(format!(
+                "方案是 {profile_channels} 声道，但所选 Core Audio 输出当前为 {} 声道",
+                device.channels
+            ));
+        }
+        let playback_feedback = Arc::new(PlaybackFeedback::for_pcm(device.channels));
+        let mut processor = RealtimeProcessor::new_with_upmix_fade_in(
+            profile,
+            device.sample_rate,
+            device.channels,
+            enable_upmix_fade_in,
+        )?;
+        if processor.upmix.is_some() {
+            processor.feedback = Some(Arc::clone(&playback_feedback));
+        }
+        let processor = Box::new(processor);
+        let previous_engine = {
+            let mut state = self.lock_state();
+            state.engine.take()
+        };
+        drop(previous_engine);
+        let engine = match MacProcessTapEngine::start(
+            profile.output_device_id.clone(),
+            device,
+            processor,
+            playback_feedback,
+        ) {
+            Ok(engine) => engine,
+            Err(error) => {
+                self.lock_state().last_error = Some(error.clone());
+                return Err(error);
+            }
+        };
+        let mut state = self.lock_state();
+        state.engine = Some(engine);
+        state.last_error = None;
+        if let Some(engine) = state.engine.as_ref() {
+            self.persist_state(&profile.name, engine);
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -212,7 +280,7 @@ impl SystemEqBackend for MacProcessTapBackend {
             "Core Audio Process Tap 需要 macOS 14.2 或更高版本".to_string()
         } else if let Some(error) = state.last_error.as_deref() {
             error.to_string()
-        } else if configured && callback_count > 0 && input_peak <= 1e-6 {
+        } else if configured && callback_count > 0 && input_peak <= NON_SILENT_THRESHOLD {
             let detail = debug_summary
                 .map(|summary| format!("（{summary}）"))
                 .unwrap_or_default();
@@ -249,53 +317,23 @@ impl SystemEqBackend for MacProcessTapBackend {
     }
 
     async fn apply(&self, profile: &EqProfile) -> Result<(), String> {
-        if !unsafe { sm_process_tap_available() } {
-            return Err("Core Audio Process Tap 需要 macOS 14.2 或更高版本".to_string());
+        self.apply_profile(profile, false).await
+    }
+
+    async fn apply_upmix(&self, profile: &EqProfile) -> Result<(), String> {
+        self.apply_profile(profile, true).await
+    }
+
+    async fn upmix_feedback(&self, device_id: &str) -> Option<Arc<PlaybackFeedback>> {
+        let state = self.lock_state();
+        let engine = state.engine.as_ref()?;
+        if engine.output_device_id.as_deref() != Some(device_id)
+            || !engine.processor.enabled.load(Ordering::Acquire)
+            || engine.processor.upmix.is_none()
+        {
+            return None;
         }
-        let device = probe_device(profile.output_device_id.as_deref())?;
-        let profile_channels = profile
-            .peq_channels
-            .len()
-            .max(profile.fir_channels.len())
-            .max(profile.level_trim_channels_db.len())
-            .max(profile.delay_channels_ms.len());
-        if profile_channels == 0 {
-            return Err("校正方案没有可应用的声道".to_string());
-        }
-        if profile.upmix_config.is_some() && !matches!(profile_channels, 4 | 6) {
-            return Err("macOS 立体声上混需要四声道或六声道校正方案".to_string());
-        }
-        if profile_channels != device.channels {
-            return Err(format!(
-                "方案是 {profile_channels} 声道，但所选 Core Audio 输出当前为 {} 声道",
-                device.channels
-            ));
-        }
-        let processor = Box::new(RealtimeProcessor::new(
-            profile,
-            device.sample_rate,
-            device.channels,
-        )?);
-        let previous_engine = {
-            let mut state = self.lock_state();
-            state.engine.take()
-        };
-        drop(previous_engine);
-        let engine =
-            match MacProcessTapEngine::start(profile.output_device_id.clone(), device, processor) {
-                Ok(engine) => engine,
-                Err(error) => {
-                    self.lock_state().last_error = Some(error.clone());
-                    return Err(error);
-                }
-            };
-        let mut state = self.lock_state();
-        state.engine = Some(engine);
-        state.last_error = None;
-        if let Some(engine) = state.engine.as_ref() {
-            self.persist_state(&profile.name, engine);
-        }
-        Ok(())
+        Some(Arc::clone(&engine.playback_feedback))
     }
 
     async fn set_enabled(&self, enabled: bool) -> Result<(), String> {
@@ -330,6 +368,7 @@ impl MacProcessTapEngine {
         output_device_id: Option<String>,
         device: DeviceInfo,
         mut processor: Box<RealtimeProcessor>,
+        playback_feedback: Arc<PlaybackFeedback>,
     ) -> Result<Self, String> {
         let device_name = optional_c_string(output_device_id.as_deref())?;
         let mut error = [0_i8; ERROR_BUFFER_SIZE];
@@ -354,6 +393,7 @@ impl MacProcessTapEngine {
             output_device_name: device.name,
             sample_rate: device.sample_rate,
             channels: device.channels,
+            playback_feedback,
         })
     }
 }
@@ -457,6 +497,12 @@ struct DeviceInfo {
     sample_rate: u32,
     channels: usize,
     name: String,
+}
+
+/// Read output properties without creating a tap or starting an I/O client.
+pub(crate) fn output_format(name: &str) -> Option<(u32, u16)> {
+    let device = probe_device(Some(name)).ok()?;
+    Some((device.sample_rate, device.channels.try_into().ok()?))
 }
 
 fn probe_device(output_device_id: Option<&str>) -> Result<DeviceInfo, String> {
@@ -823,10 +869,23 @@ struct RealtimeProcessor {
     channels: Vec<ChannelProcessor>,
     upmix: Option<RealtimeUpmixRouter>,
     routed_scratch: Vec<f32>,
+    upmix_fade_in: Option<UpmixFadeIn>,
+    sample_rate: u32,
+    feedback: Option<Arc<PlaybackFeedback>>,
+    mixer: ToneMixer,
 }
 
 impl RealtimeProcessor {
     fn new(profile: &EqProfile, sample_rate: u32, channel_count: usize) -> Result<Self, String> {
+        Self::new_with_upmix_fade_in(profile, sample_rate, channel_count, false)
+    }
+
+    fn new_with_upmix_fade_in(
+        profile: &EqProfile,
+        sample_rate: u32,
+        channel_count: usize,
+        enable_upmix_fade_in: bool,
+    ) -> Result<Self, String> {
         if !profile.preamp_db.is_finite() || !(-60.0..=0.0).contains(&profile.preamp_db) {
             return Err("macOS 实时校正预衰减必须在 -60 至 0 dB 之间".to_string());
         }
@@ -886,6 +945,10 @@ impl RealtimeProcessor {
             channels,
             upmix,
             routed_scratch: vec![0.0; MAXIMUM_REALTIME_FRAMES * channel_count],
+            upmix_fade_in: enable_upmix_fade_in.then(|| UpmixFadeIn::new(sample_rate)),
+            sample_rate,
+            feedback: None,
+            mixer: ToneMixer::default(),
         })
     }
 
@@ -917,6 +980,10 @@ impl RealtimeProcessor {
             .zip(routed.chunks_exact(channel_count))
             .zip(output.chunks_exact_mut(channel_count))
         {
+            let fade_gain = self
+                .upmix_fade_in
+                .as_mut()
+                .map_or(1.0, |fade_in| fade_in.gain_for_frame(input_frame));
             for channel in 0..channel_count {
                 let dry = if input_frame[channel].is_finite() {
                     input_frame[channel] * self.preamp_gain
@@ -929,15 +996,58 @@ impl RealtimeProcessor {
                     0.0
                 };
                 let corrected = self.channels[channel].process(wet);
-                output_frame[channel] = if enabled { corrected } else { dry }.clamp(-1.0, 1.0);
+                output_frame[channel] =
+                    (if enabled { corrected } else { dry }.clamp(-1.0, 1.0)) * fade_gain;
+            }
+        }
+        if enabled && self.upmix.is_some() {
+            if let Some(feedback) = self.feedback.as_ref() {
+                self.mixer
+                    .process(feedback, output, channel_count, self.sample_rate);
             }
         }
         self.input_peak_bits
             .fetch_max(input_peak.to_bits(), Ordering::Relaxed);
-        if input_peak > 1e-6 {
+        if input_peak > NON_SILENT_THRESHOLD {
             self.non_silent_callback_count
                 .fetch_add(1, Ordering::Relaxed);
         }
+    }
+}
+
+struct UpmixFadeIn {
+    total_frames: usize,
+    elapsed_frames: usize,
+    started: bool,
+}
+
+impl UpmixFadeIn {
+    fn new(sample_rate: u32) -> Self {
+        Self {
+            total_frames: (sample_rate as usize * UPMIX_FADE_IN_SECONDS).max(1),
+            elapsed_frames: 0,
+            started: false,
+        }
+    }
+
+    fn gain_for_frame(&mut self, input_frame: &[f32]) -> f32 {
+        if !self.started {
+            let is_non_silent = input_frame
+                .iter()
+                .copied()
+                .any(|sample| sample.is_finite() && sample.abs() > NON_SILENT_THRESHOLD);
+            if !is_non_silent {
+                return 0.0;
+            }
+            self.started = true;
+        }
+        if self.elapsed_frames >= self.total_frames {
+            return 1.0;
+        }
+        let progress = self.elapsed_frames as f64 / self.total_frames as f64;
+        self.elapsed_frames += 1;
+        let gain = progress * progress * (3.0 - 2.0 * progress);
+        gain as f32
     }
 }
 
@@ -1506,6 +1616,130 @@ mod tests {
     }
 
     #[test]
+    fn macos_pcm_upmix_fade_in_is_smoothstep_synchronized_from_first_non_silent_bits_ut() {
+        let sample_rate = 8_000;
+        let channel_count = 6;
+        let leading_quiet_frames = 37;
+        let fade_frames = sample_rate as usize * UPMIX_FADE_IN_SECONDS;
+        let total_frames = leading_quiet_frames + fade_frames + 5;
+        let block_frames = 512;
+        let profile = upmix_profile(channel_count, 256);
+        let mut faded =
+            RealtimeProcessor::new_with_upmix_fade_in(&profile, sample_rate, channel_count, true)
+                .unwrap();
+        let mut unfaded = RealtimeProcessor::new(&profile, sample_rate, channel_count).unwrap();
+
+        assert_eq!(UpmixFadeIn::new(48_000).total_frames, 288_000);
+        let mut saw_ramped_output = false;
+        let mut verified_midpoint = false;
+        let mut verified_full_gain = false;
+        let mut block_start = 0;
+        while block_start < total_frames {
+            let frames = (total_frames - block_start).min(block_frames);
+            let mut input = vec![0.0_f32; frames * channel_count];
+            for offset in 0..frames {
+                let global_frame = block_start + offset;
+                let frame = &mut input[offset * channel_count..(offset + 1) * channel_count];
+                if global_frame < leading_quiet_frames {
+                    frame[0] = 5.0e-7;
+                    frame[1] = -5.0e-7;
+                } else {
+                    let active_frame = global_frame - leading_quiet_frames;
+                    let sample = (std::f32::consts::TAU * 440.0 * (active_frame + 1) as f32
+                        / sample_rate as f32)
+                        .sin()
+                        * 0.2;
+                    frame[0] = sample;
+                    frame[1] = sample;
+                }
+            }
+            let mut faded_output = vec![0.0_f32; input.len()];
+            let mut unfaded_output = vec![0.0_f32; input.len()];
+            faded.process_interleaved(&input, &mut faded_output, channel_count);
+            unfaded.process_interleaved(&input, &mut unfaded_output, channel_count);
+
+            for offset in 0..frames {
+                let global_frame = block_start + offset;
+                let expected_gain = if global_frame < leading_quiet_frames {
+                    0.0
+                } else {
+                    let elapsed = global_frame - leading_quiet_frames;
+                    let progress = (elapsed as f64 / fade_frames as f64).min(1.0);
+                    (progress * progress * (3.0 - 2.0 * progress)) as f32
+                };
+                let faded_frame =
+                    &faded_output[offset * channel_count..(offset + 1) * channel_count];
+                let unfaded_frame =
+                    &unfaded_output[offset * channel_count..(offset + 1) * channel_count];
+                if expected_gain == 0.0 {
+                    assert!(faded_frame.iter().all(|sample| sample.abs() < 1.0e-8));
+                }
+                let maximum_unfaded = unfaded_frame
+                    .iter()
+                    .copied()
+                    .map(f32::abs)
+                    .fold(0.0, f32::max);
+                if maximum_unfaded > 1.0e-4 {
+                    saw_ramped_output = true;
+                    for channel in 0..channel_count {
+                        let expected = unfaded_frame[channel] * expected_gain;
+                        assert!(
+                            (faded_frame[channel] - expected).abs() < 3.0e-6,
+                            "frame {global_frame} channel {channel}: faded {} expected {expected}",
+                            faded_frame[channel]
+                        );
+                    }
+                }
+                if global_frame == leading_quiet_frames + fade_frames / 2 {
+                    for channel in 0..channel_count {
+                        if unfaded_frame[channel].abs() > 1.0e-4 {
+                            let gain = faded_frame[channel] / unfaded_frame[channel];
+                            assert!((gain - 0.5).abs() < 2.0e-5);
+                            verified_midpoint = true;
+                        }
+                    }
+                }
+                if global_frame == leading_quiet_frames + fade_frames {
+                    for channel in 0..channel_count {
+                        if unfaded_frame[channel].abs() > 1.0e-4 {
+                            assert!((faded_frame[channel] - unfaded_frame[channel]).abs() < 1.0e-6);
+                            verified_full_gain = true;
+                        }
+                    }
+                }
+            }
+            block_start += frames;
+        }
+
+        assert!(saw_ramped_output);
+        assert!(verified_midpoint);
+        assert!(verified_full_gain);
+    }
+
+    #[test]
+    fn macos_default_realtime_processor_keeps_ordinary_eq_unfaded_bits_ut() {
+        let profile = EqProfile {
+            name: "ordinary EQ".to_string(),
+            output_device_id: None,
+            preamp_db: 0.0,
+            peq_channels: vec![Vec::new(); 6],
+            fir_channels: Vec::new(),
+            channel_names: (1..=6).map(|index| index.to_string()).collect(),
+            level_trim_channels_db: vec![0.0; 6],
+            delay_channels_ms: vec![0.0; 6],
+            upmix_config: None,
+        };
+        let input = [0.5, -0.5, 0.25, -0.25, 0.125, -0.125];
+        let mut output = [0.0_f32; 6];
+        let mut processor = RealtimeProcessor::new(&profile, 48_000, 6).unwrap();
+
+        processor.process_interleaved(&input, &mut output, 6);
+
+        assert!(processor.upmix_fade_in.is_none());
+        assert_eq!(output, input);
+    }
+
+    #[test]
     fn encoded_capture_routes_stereo_dsp_into_encoder_thread_bits_ut() {
         let codec = EncodedAudioCodec::Ac3;
         let config = RealtimeEncoderConfig {
@@ -1518,6 +1752,7 @@ mod tests {
         let mut processor =
             EncodedCaptureProcessor::new(&upmix_profile(ENCODED_CHANNELS, 256), 48_000, writer)
                 .unwrap();
+        assert!(processor.dsp.upmix_fade_in.is_none());
 
         let callback_frames = 512;
         for callback in 0..8 {

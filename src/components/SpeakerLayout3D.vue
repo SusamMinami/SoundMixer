@@ -41,7 +41,8 @@
           type="button"
           class="scene-hotspot"
           :class="{ verified: verificationMode && isVerificationVerified(speaker.id) }"
-          :style="hotspotPositions[speaker.id] ?? fallbackPosition(speaker.position)"
+          data-overlay-kind="hotspot"
+          :data-overlay-id="speaker.id"
           :disabled="!canActivateSpeaker"
           :aria-label="speakerAccessibleLabel(speaker)"
           @click="activateSpeaker(speaker.id)"
@@ -58,7 +59,8 @@
         <div
           v-if="selectedVerificationSpeaker"
           class="verification-bubble"
-          :style="bubblePositions[selectedVerificationSpeaker.id] ?? fallbackPosition(selectedVerificationSpeaker.position)"
+          data-overlay-kind="verification-bubble"
+          :data-overlay-id="selectedVerificationSpeaker.id"
         >
           <span>{{ verificationDisplayName(selectedVerificationSpeaker) }}</span>
         </div>
@@ -66,7 +68,8 @@
           v-for="speaker in verifiedVerificationSpeakers"
           :key="speaker.id"
           class="verification-check"
-          :style="checkPositions[speaker.id] ?? fallbackPosition(speaker.position)"
+          data-overlay-kind="verification-check"
+          :data-overlay-id="speaker.id"
         >
           <svg viewBox="0 0 20 20" aria-hidden="true">
             <path d="m5.2 10.4 3.1 3.1 6.5-7" />
@@ -91,7 +94,8 @@
             'tone-placement': placementBubbleFor(speaker.id)?.tone === 'placement',
             expanded: inspectionChannel === speaker.id,
           }"
-          :style="placementLabelPositions[speaker.id] ?? fallbackPlacementLabelPosition(speaker)"
+          data-overlay-kind="placement-marker"
+          :data-overlay-id="speaker.id"
           :aria-expanded="inspectionChannel === speaker.id"
           :aria-label="
             placementBubbleFor(speaker.id)?.ariaLabel
@@ -134,14 +138,11 @@
             active: effectiveActiveChannels.includes(speaker.id),
             subdued: effectiveActiveChannels.length > 0 && !effectiveActiveChannels.includes(speaker.id),
           }"
-          :style="placementLabelPositions[speaker.id] ?? fallbackPlacementLabelPosition(speaker)"
+          data-overlay-kind="placement-label"
+          :data-overlay-id="speaker.id"
         >
           {{ placementDisplayName(speaker) }}
         </span>
-      </div>
-
-      <div v-if="waveformActive && !placementMode" class="waveform-ring" aria-hidden="true">
-        <i v-for="index in 36" :key="index" :style="waveformBarStyle(index)"></i>
       </div>
 
       <div v-if="!renderError && roomScan" class="scan-meta">
@@ -156,7 +157,7 @@
         class="scan-readout"
         :class="{ target: selectedReadout.kind === 'target' }"
         aria-live="polite"
-        :style="readoutPositions[selectedReadout.key] ?? fallbackReadoutPosition(selectedReadout.speaker)"
+        data-overlay-kind="readout"
       >
         <strong>{{ selectedReadout.shortLabel }} · {{ selectedReadout.kind === 'target' ? '建议' : '实测' }}</strong>
         <small>{{ formatScanReadout(selectedReadout.speaker) }}</small>
@@ -237,7 +238,9 @@
           :key="speaker.id"
           type="button"
           class="placement-pin"
-          :style="pinPositions[speaker.id] ?? fallbackPosition(speaker.position)"
+          data-overlay-kind="pin"
+          :data-overlay-id="speaker.id"
+          :style="renderError ? fallbackPosition(speaker.position) : undefined"
           :aria-label="speaker.label + '摆位建议'"
           :aria-expanded="inspectionChannel === speaker.id"
           @click="selectInspection(speaker.id, true)"
@@ -328,8 +331,8 @@
         <span>{{ activeTitle }}</span>
         <strong>{{ activeDescription }}</strong>
       </div>
-      <p v-if="!verificationMode && auditionError" class="audition-feedback audition-error" role="alert">{{ auditionError }}</p>
-      <p v-else-if="!verificationMode && auditionBusy" class="audition-feedback" role="status">正在准备或播放独立声道短音…</p>
+      <p v-if="!verificationMode && !hdmiAudition && auditionError" class="audition-feedback audition-error" role="alert">{{ auditionError }}</p>
+      <p v-else-if="!verificationMode && !hdmiAudition && auditionBusy" class="audition-feedback" role="status">正在准备或播放独立声道短音…</p>
     </div>
 
     <div v-if="!embedded" class="speaker-list">
@@ -351,11 +354,19 @@
         <small>{{ speaker.scan ? formatScanReadout(speaker.scan) : formatAngle(speaker) }}</small>
       </button>
     </div>
+
+    <HdmiSpeakerAudition
+      v-if="hdmiAudition && hdmiAuditionChannel"
+      :device-id="auditionOutputDeviceId ?? ''"
+      :channel-id="hdmiAuditionChannel"
+      @close="closeHdmiAudition"
+    />
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import HdmiSpeakerAudition from './HdmiSpeakerAudition.vue'
 import type { PlacementHint } from '../models/placementAdvice'
 import type { JointPair, JointResult, JointSpeaker } from '../models/jointPlacement'
 import * as THREE from 'three'
@@ -370,7 +381,7 @@ import {
 import {
   playChannelVerificationSignal,
 } from '../services/backend'
-import { isAudioActive } from '../stores/audioActivity'
+import { auditionUpmixChannel, readAudioLevels } from '../stores/audioActivity'
 import type { RoomScan, ScannedSpeaker } from '../stores/roomScan'
 import {
   createMeasurementMarkers,
@@ -380,6 +391,8 @@ import {
 const props = withDefaults(defineProps<{
   layout: SpeakerLayoutId
   auditionOutputDeviceId?: string | null
+  liveAudition?: boolean
+  hdmiAudition?: boolean
   activeChannels?: SpeakerChannelId[]
   inactiveChannels?: SpeakerChannelId[]
   placementHints?: PlacementHint[]
@@ -398,6 +411,7 @@ const props = withDefaults(defineProps<{
   verificationBusy?: boolean
 }>(), {
   auditionOutputDeviceId: null,
+  hdmiAudition: false,
   activeChannels: () => [],
   inactiveChannels: () => [],
   placementHints: () => [],
@@ -438,20 +452,56 @@ interface SpeakerVisual {
   inspectRing: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>
   order: number
   opacityTransition?: { from: number, to: number, start: number }
+  presence: number
+  presenceTransition?: PresenceTransition
+  motionTransition?: TransformTransition
+  exiting?: boolean
   stateOpacity: number
+  appliedPresence: number
+  appliedEffectiveOpacity: number
+  appliedVisible: boolean
 }
 
 interface ListenerVisual {
+  group: THREE.Group
   body: THREE.Group
   material: THREE.MeshStandardMaterial
   shadowMaterial: THREE.MeshBasicMaterial
   heightScale: number
+  presence: number
+  presenceTransition?: PresenceTransition
+  motionTransition?: TransformTransition
+  appliedPresence: number
+  appliedHeightScale: number
+  appliedPlacementMode: boolean | null
+  appliedVisible: boolean
+  appliedPositionX: number
+  appliedPositionZ: number
 }
 
-interface LayoutTransition {
+interface PresenceTransition {
   startedAt: number
   duration: number
-  stagger: number
+  delay: number
+  from: number
+  to: number
+}
+
+interface TransformTransition {
+  startedAt: number
+  duration: number
+  fromPosition: THREE.Vector3
+  toPosition: THREE.Vector3
+  fromQuaternion: THREE.Quaternion
+  toQuaternion: THREE.Quaternion
+  fromScale: THREE.Vector3
+  toScale: THREE.Vector3
+}
+
+interface SpeakerTransform {
+  position: THREE.Vector3
+  quaternion: THREE.Quaternion
+  scale: THREE.Vector3
 }
 
 interface DisplaySpeaker extends SpeakerPlacement {
@@ -476,11 +526,7 @@ const renderError = ref(false)
 const inspectionChannel = ref<SpeakerChannelId | null>(null)
 const auditionBusy = ref(false)
 const auditionError = ref('')
-const waveformActive = ref(false)
-const hotspotPositions = ref<Record<string, { left: string, top: string }>>({})
-const bubblePositions = ref<Record<string, { left: string, top: string }>>({})
-const checkPositions = ref<Record<string, { left: string, top: string }>>({})
-let waveformTimer: number | null = null
+const hdmiAuditionChannel = ref<SpeakerChannelId | null>(null)
 type PlacementTone = 'setup' | 'passed' | 'balance' | 'placement'
 interface PlacementBubble {
   tone: 'balance' | 'placement'
@@ -689,61 +735,86 @@ function speakerAccessibleLabel(speaker: DisplaySpeaker) {
   const status = isVerificationVerified(speaker.id) ? '，已确认' : ''
   return `${verificationDisplayName(speaker)}${status}，按回车或空格试听`
 }
-const pinPositions = ref<Record<string, { left: string, top: string }>>({})
-const placementLabelPositions = ref<Record<string, { left: string, top: string }>>({})
 const placementDetailElement = ref<HTMLElement | null>(null)
 const placementDetailPosition = ref<Record<string, string>>({})
 const placementDetailSide = ref<'left' | 'right' | null>(null)
 let placementDetailAnchor: { x: number, y: number, width: number, height: number } | null = null
 let placementDetailAnchorChannel: SpeakerChannelId | null = null
+const overlayElementCache = new Map<string, HTMLElement>()
+
+function getOverlayElement(kind: string, id?: string) {
+  const key = id ? `${kind}:${id}` : kind
+  const cached = overlayElementCache.get(key)
+  if (cached?.isConnected) return cached
+  const selector = id
+    ? `[data-overlay-kind="${kind}"][data-overlay-id="${id}"]`
+    : `[data-overlay-kind="${kind}"]`
+  const element = stage.value?.querySelector<HTMLElement>(selector) ?? null
+  if (element) overlayElementCache.set(key, element)
+  else overlayElementCache.delete(key)
+  return element
+}
+
+function setOverlayPosition(
+  element: HTMLElement | null,
+  left: string,
+  top: string,
+) {
+  if (!element) return
+  if (element.style.left !== left) element.style.left = left
+  if (element.style.top !== top) element.style.top = top
+}
+
 function projectPins(view: THREE.Camera) {
-  if (!suggestedSpeakers.value.length) {
-    if (Object.keys(pinPositions.value).length) pinPositions.value = {}
-    return
-  }
-  const positions: typeof pinPositions.value = {}
+  if (!suggestedSpeakers.value.length) return
   for (const speaker of suggestedSpeakers.value) {
     const scan = scanData.value?.speakers.find(item => item.id === speaker.id)
-    const point = scan
-      ? new THREE.Vector3(scan.x, scan.y + 0.42, scan.z)
-      : new THREE.Vector3(speaker.position[0], speaker.position[1] + 1.65, speaker.position[2])
-    point.project(view)
-    positions[speaker.id] = {
-      left: Math.max(8, Math.min(92, 50 + 50 * point.x)) + '%',
-      top: Math.max(5, Math.min(90, 50 - 50 * point.y)) + '%',
-    }
+    projectedPoint.set(
+      scan ? scan.x : speaker.position[0],
+      scan ? scan.y + 0.42 : speaker.position[1] + 1.65,
+      scan ? scan.z : speaker.position[2],
+    ).project(view)
+    setOverlayPosition(
+      getOverlayElement('pin', speaker.id),
+      `${Math.max(8, Math.min(92, 50 + 50 * projectedPoint.x))}%`,
+      `${Math.max(5, Math.min(90, 50 - 50 * projectedPoint.y))}%`,
+    )
   }
-  pinPositions.value = positions
 }
 function placementAnchorForSpeaker(
   view: THREE.Camera,
   speaker: DisplaySpeaker,
+  knownStageWidth?: number,
+  knownStageHeight?: number,
 ) {
-  const stageHeight = Math.max(1, stage.value?.clientHeight ?? 320)
-  const stageWidth = Math.max(1, stage.value?.clientWidth ?? 520)
+  const layoutHeight = knownStageHeight ?? stageHeight
+  const layoutWidth = knownStageWidth ?? stageWidth
   const dimensions = dimensionsForSpeaker(speaker.kind)
   const x = speaker.scan?.x ?? speaker.position[0]
   const z = speaker.scan?.z ?? speaker.position[2]
   const bodyTop = SPEAKER_BODY_BOTTOM + dimensions.height
-  const centerTop = new THREE.Vector3(x, bodyTop, z).project(view)
-  const centerBottom = new THREE.Vector3(x, SPEAKER_BODY_BOTTOM, z).project(view)
-  const leftEdge = new THREE.Vector3(
+  placementCenterTopPoint.set(x, bodyTop, z).project(view)
+  placementCenterBottomPoint.set(x, SPEAKER_BODY_BOTTOM, z).project(view)
+  placementLeftEdgePoint.set(
     x - dimensions.width / 2,
     SPEAKER_BODY_BOTTOM + dimensions.height * 0.55,
     z,
   ).project(view)
-  const rightEdge = new THREE.Vector3(
+  placementRightEdgePoint.set(
     x + dimensions.width / 2,
     SPEAKER_BODY_BOTTOM + dimensions.height * 0.55,
     z,
   ).project(view)
-  const speakerCenterX = (centerTop.x * 0.5 + 0.5) * stageWidth
-  const speakerTop = (0.5 - centerTop.y * 0.5) * stageHeight
-  const speakerBottom = (0.5 - centerBottom.y * 0.5) * stageHeight
+  const speakerCenterX = (placementCenterTopPoint.x * 0.5 + 0.5) * layoutWidth
+  const speakerTop = (0.5 - placementCenterTopPoint.y * 0.5) * layoutHeight
+  const speakerBottom = (0.5 - placementCenterBottomPoint.y * 0.5) * layoutHeight
   return {
     x: speakerCenterX,
     y: (speakerTop + speakerBottom) / 2,
-    width: Math.max(24, Math.abs(rightEdge.x - leftEdge.x) * stageWidth / 2),
+    width: Math.max(
+      24,
+      Math.abs(placementRightEdgePoint.x - placementLeftEdgePoint.x) * layoutWidth / 2,
+    ),
     height: Math.max(32, Math.abs(speakerBottom - speakerTop)),
     top: speakerTop,
     bottom: speakerBottom,
@@ -751,17 +822,13 @@ function placementAnchorForSpeaker(
 }
 function projectPlacementLabels(view: THREE.Camera) {
   if (!props.placementMode || !placementLabelSpeakers.value.length) {
-    if (Object.keys(placementLabelPositions.value).length) placementLabelPositions.value = {}
     placementDetailAnchor = null
     placementDetailAnchorChannel = null
     return
   }
-  const stageHeight = Math.max(1, stage.value?.clientHeight ?? 320)
-  const stageWidth = Math.max(1, stage.value?.clientWidth ?? 520)
   const minimumTop = placementResultMode.value
     ? Math.min(46, Math.max(18, stageHeight * 0.1))
     : Math.min(28, Math.max(10, stageHeight * 0.04))
-  const positions: typeof placementLabelPositions.value = {}
   const markerBoxes: Array<{
     id: SpeakerChannelId
     left: number
@@ -777,10 +844,13 @@ function projectPlacementLabels(view: THREE.Camera) {
       speaker.scan?.y
       ?? SPEAKER_BODY_BOTTOM + dimensions.height
     ) + 0.25
-    const point = new THREE.Vector3(x, topY, z).project(view)
-    const rawTop = (0.5 - point.y * 0.5) * stageHeight
-    const projectedX = Math.max(6, Math.min(94, (point.x * 0.5 + 0.5) * 100))
-    const anchor = placementAnchorForSpeaker(view, speaker)
+    projectedPoint.set(x, topY, z).project(view)
+    const rawTop = (0.5 - projectedPoint.y * 0.5) * stageHeight
+    const projectedX = Math.max(
+      6,
+      Math.min(94, (projectedPoint.x * 0.5 + 0.5) * 100),
+    )
+    const anchor = placementAnchorForSpeaker(view, speaker, stageWidth, stageHeight)
     const speakerCenterX = anchor.x
     const speakerTop = anchor.top
     const speakerWidth = anchor.width
@@ -851,10 +921,11 @@ function projectPlacementLabels(view: THREE.Camera) {
         bottom: markerBottom,
       })
     } else {
-      positions[speaker.id] = {
-        left: `${projectedX}%`,
-        top: `${Math.max(minimumTop, Math.min(stageHeight - 5, rawTop))}px`,
-      }
+      setOverlayPosition(
+        getOverlayElement('placement-label', speaker.id),
+        `${projectedX}%`,
+        `${Math.max(minimumTop, Math.min(stageHeight - 5, rawTop))}px`,
+      )
     }
     if (speaker.id === inspectionChannel.value && placementResultMode.value) {
       placementDetailAnchor = {
@@ -900,13 +971,13 @@ function projectPlacementLabels(view: THREE.Camera) {
       }
     }
     for (const box of markerBoxes) {
-      positions[box.id] = {
-        left: `${Math.round(box.left + (box.right - box.left) / 2)}px`,
-        top: `${Math.round(box.bottom)}px`,
-      }
+      setOverlayPosition(
+        getOverlayElement('placement-marker', box.id),
+        `${Math.round(box.left + (box.right - box.left) / 2)}px`,
+        `${Math.round(box.bottom)}px`,
+      )
     }
   }
-  placementLabelPositions.value = positions
   if (placementResultMode.value && selectedPlacementDetail.value) {
     positionPlacementDetail()
   } else if (Object.keys(placementDetailPosition.value).length) {
@@ -916,10 +987,7 @@ function projectPlacementLabels(view: THREE.Camera) {
 
 function positionPlacementDetail() {
   const element = placementDetailElement.value
-  const stageElement = stage.value
-  if (!element || !stageElement || !props.placementMode) return
-  const stageWidth = Math.max(1, stageElement.clientWidth)
-  const stageHeight = Math.max(1, stageElement.clientHeight)
+  if (!element || !stage.value || !props.placementMode) return
   const popoverWidth = element.offsetWidth || Math.min(340, stageWidth * 0.34)
   const popoverHeight = element.offsetHeight || 132
   const margin = 8
@@ -995,78 +1063,80 @@ function preferredPlacementDetailSide(
   if (speaker.position[0] > 0.15) return 'right'
   return 'right'
 }
-const readoutPositions = ref<Record<string, { left: string, top: string }>>({})
 function projectReadouts(view: THREE.Camera) {
-  const stageElement = stage.value
   const readout = selectedReadout.value
-  if (!readout || !stageElement) {
-    if (Object.keys(readoutPositions.value).length) readoutPositions.value = {}
+  if (!readout || !stage.value) {
     return
   }
-  const width = Math.max(1, stageElement.clientWidth)
-  const height = Math.max(1, stageElement.clientHeight)
-  const point = new THREE.Vector3(
+  projectedPoint.set(
     readout.speaker.x,
     readout.speaker.y + 0.18,
     readout.speaker.z,
   ).project(view)
-  readoutPositions.value = {
-    [readout.key]: {
-      left: `${Math.max(132, Math.min(width - 132, (point.x * 0.5 + 0.5) * width)) / width * 100}%`,
-      top: `${Math.max(36, Math.min(height - 34, (0.5 - point.y * 0.5) * height - 64)) / height * 100}%`,
-    },
-  }
+  setOverlayPosition(
+    getOverlayElement('readout'),
+    `${Math.max(132, Math.min(stageWidth - 132, (projectedPoint.x * 0.5 + 0.5) * stageWidth)) / stageWidth * 100}%`,
+    `${Math.max(36, Math.min(stageHeight - 34, (0.5 - projectedPoint.y * 0.5) * stageHeight - 64)) / stageHeight * 100}%`,
+  )
+}
+function positionOverlayAtPoint(
+  view: THREE.Camera,
+  kind: string,
+  id: string,
+  x: number,
+  y: number,
+  z: number,
+) {
+  projectedPoint.set(x, y, z).project(view)
+  setOverlayPosition(
+    getOverlayElement(kind, id),
+    `${Math.max(0, Math.min(100, (projectedPoint.x * 0.5 + 0.5) * 100))}%`,
+    `${Math.max(0, Math.min(100, (0.5 - projectedPoint.y * 0.5) * 100))}%`,
+  )
+}
+function positionVerificationTopMarker(
+  view: THREE.Camera,
+  kind: string,
+  speaker: SpeakerPlacement,
+) {
+  const scan = scanData.value?.speakers.find(item => item.id === speaker.id)
+  const dimensions = dimensionsForSpeaker(speaker.kind)
+  positionOverlayAtPoint(
+    view,
+    kind,
+    speaker.id,
+    scan?.x ?? speaker.position[0],
+    scan?.y ?? SPEAKER_BODY_BOTTOM + dimensions.height,
+    scan?.z ?? speaker.position[2],
+  )
 }
 function projectVerificationMarkers(view: THREE.Camera) {
   if (!stage.value) return
-  const projectPoint = (point: THREE.Vector3) => {
-    point.project(view)
-    return {
-      left: `${Math.max(0, Math.min(100, (point.x * 0.5 + 0.5) * 100))}%`,
-      top: `${Math.max(0, Math.min(100, (0.5 - point.y * 0.5) * 100))}%`,
+  if (props.embedded && !placementResultMode.value) {
+    for (const speaker of renderedSpeakers.value) {
+      const dimensions = dimensionsForSpeaker(speaker.kind)
+      const x = speaker.scan?.x ?? speaker.position[0]
+      const z = speaker.scan?.z ?? speaker.position[2]
+      const centerY = speaker.scan
+        ? speaker.scan.y * 0.52
+        : SPEAKER_BODY_BOTTOM + dimensions.height * 0.52
+      positionOverlayAtPoint(view, 'hotspot', speaker.id, x, centerY, z)
     }
   }
-  const hotspots: typeof hotspotPositions.value = {}
-  for (const speaker of renderedSpeakers.value) {
-    const dimensions = dimensionsForSpeaker(speaker.kind)
-    const x = speaker.scan?.x ?? speaker.position[0]
-    const z = speaker.scan?.z ?? speaker.position[2]
-    const centerY = speaker.scan
-      ? speaker.scan.y * 0.52
-      : SPEAKER_BODY_BOTTOM + dimensions.height * 0.52
-    hotspots[speaker.id] = projectPoint(new THREE.Vector3(x, centerY, z))
-  }
-  hotspotPositions.value = hotspots
 
-  if (!props.verificationMode) {
-    if (Object.keys(bubblePositions.value).length) bubblePositions.value = {}
-    if (Object.keys(checkPositions.value).length) checkPositions.value = {}
-    return
-  }
+  if (!props.verificationMode) return
 
-  const topPointFor = (speaker: SpeakerPlacement) => {
-    const scan = scanData.value?.speakers.find(item => item.id === speaker.id)
-    const dimensions = dimensionsForSpeaker(speaker.kind)
-    return new THREE.Vector3(
-      scan?.x ?? speaker.position[0],
-      scan?.y ?? SPEAKER_BODY_BOTTOM + dimensions.height,
-      scan?.z ?? speaker.position[2],
-    )
-  }
-
-  const bubbles: typeof bubblePositions.value = {}
   if (selectedVerificationSpeaker.value) {
-    bubbles[selectedVerificationSpeaker.value.id] = projectPoint(
-      topPointFor(selectedVerificationSpeaker.value),
+    positionVerificationTopMarker(
+      view,
+      'verification-bubble',
+      selectedVerificationSpeaker.value,
     )
   }
-  bubblePositions.value = bubbles
 
-  const checks: typeof checkPositions.value = {}
   for (const speaker of verifiedVerificationSpeakers.value) {
-    checks[speaker.id] = projectPoint(topPointFor(speaker))
+    positionVerificationTopMarker(view, 'verification-check', speaker)
   }
-  checkPositions.value = checks
 }
 watch(suggestedSpeakers, () => requestRender())
 const inactiveChannelSet = computed(() => new Set(props.inactiveChannels))
@@ -1199,13 +1269,13 @@ const selectedPlacementDetail = computed<PlacementDetail | null>(() => {
   }
 })
 const activeTitle = computed(() => (
-  props.activeChannels.length ? '当前测试' : inspectedSpeaker.value ? '模型检查' : '等待开始'
+  props.activeChannels.length ? '当前测试' : inspectedSpeaker.value ? (props.liveAudition ? '上混试听' : '模型检查') : '等待开始'
 ))
 const activeDescription = computed(() => {
   if (activeSpeakers.value.length) {
     return activeSpeakers.value.map((speaker) => speaker.label).join(' + ')
   }
-  if (inspectedSpeaker.value) return `${inspectedSpeaker.value.label} · 仅检查`
+  if (inspectedSpeaker.value) return inspectedSpeaker.value.label
   return '等待开始测试'
 })
 const sceneDescription = computed(() => {
@@ -1223,17 +1293,36 @@ let layoutRoot: THREE.Group | null = null
 let targetRoot: THREE.Group | null = null
 let angleGuides: THREE.Group | null = null
 let listenerVisual: ListenerVisual | null = null
+let listeningRing: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial> | null = null
 let measurementLayer: ReturnType<typeof createMeasurementMarkers> | null = null
 let resizeObserver: ResizeObserver | null = null
+let resizePending = false
+let stageWidth = 1
+let stageHeight = 1
 let animationFrame = 0
 let frameRunning = false
+let controlInteractionActive = false
+let dragResolutionActive = false
+let resolutionRestoreTimer: number | null = null
+let lastControlChangeAt = 0
 let reducedMotion = false
+let shadowMapDirty = true
 let pulseStartedAt = 0
 let pulseUntil = 0
-let layoutTransition: LayoutTransition | null = null
+let pulseVisualApplied = false
 let woodTexture: THREE.CanvasTexture | null = null
 let contactShadowTexture: THREE.CanvasTexture | null = null
 let cameraUserMoved = false
+let audioWaveMesh: THREE.Mesh<THREE.RingGeometry, THREE.ShaderMaterial> | null = null
+let audioWaveAnimating = false
+let audioWavePollTimer: number | null = null
+let audioWaveLastUpdateAt = 0
+let audioWaveSilentMs = 0
+// Pack 16 recent meter snapshots as two vec3s per time bin.
+const waveHistory = new Float32Array(16 * 6)
+let historyAt = 0
+const audioWaveTargets = new Float32Array(6)
+const audioWaveLevels = new Float32Array(6)
 interface PlacementCameraPose {
   position: THREE.Vector3
   target: THREE.Vector3
@@ -1246,18 +1335,83 @@ interface PlacementCameraAnimation {
   duration: number
 }
 let placementCameraAnimation: PlacementCameraAnimation | null = null
+let sceneCameraAnimation: PlacementCameraAnimation | null = null
 const visuals = new Map<SpeakerChannelId, SpeakerVisual>()
 const pickTargets: THREE.Object3D[] = []
 const raycaster = new THREE.Raycaster()
 const pointer = new THREE.Vector2()
+const projectedPoint = new THREE.Vector3()
+const placementCenterTopPoint = new THREE.Vector3()
+const placementCenterBottomPoint = new THREE.Vector3()
+const placementLeftEdgePoint = new THREE.Vector3()
+const placementRightEdgePoint = new THREE.Vector3()
 const HIGHLIGHT_PULSE_DURATION = 820
-const LAYOUT_TRANSITION_DURATION = 560
-const LAYOUT_TRANSITION_STAGGER = 54
+const SPEAKER_ENTER_DURATION = 460
+const SPEAKER_ENTER_STAGGER = 52
+const SPEAKER_EXIT_DURATION = 240
+const LAYOUT_MOTION_DURATION = 520
+const SCENE_CAMERA_DURATION = 620
 const PLACEMENT_CAMERA_DURATION = 300
 const SPEAKER_ENTER_OFFSET = 0.11
 const SPEAKER_ENTER_SCALE = 0.9
 const SPEAKER_BODY_BOTTOM = 0.06
 const TARGET_COLOR = 0x1677ff
+const RENDER_PIXEL_RATIO_CAP = 2
+const DRAG_PIXEL_RATIO_CAP = 1
+const RESOLUTION_SETTLE_DELAY = 160
+const AUDIO_WAVE_POLL_MS = 64
+const AUDIO_WAVE_SILENCE_THRESHOLD = 0.0002
+const AUDIO_WAVE_SILENCE_HOLD_MS = 150
+const AUDIO_WAVE_LOCAL_INNER = 0.96
+const AUDIO_WAVE_LOCAL_OUTER = 1
+const AUDIO_WAVE_ANGULAR_SEGMENTS = 1080
+const AUDIO_WAVE_RADIAL_SEGMENTS = 2
+
+// Each speaker fans out into its own recent peak history. The angular
+// divisions are fixed in room coordinates, with no free-running oscillator.
+const AUDIO_WAVE_VERTEX_SHADER = `
+uniform vec2 uDirFL, uDirFR, uDirC, uDirLFE, uDirSL, uDirSR;
+uniform vec3 uHistory[32];
+uniform vec3 uFront, uBack;
+uniform float uEnergy;
+varying float vBand;
+varying float vDrive;
+
+float amplitude(vec2 dir, vec2 speaker, int channel, float level) {
+  float weight = max(0.0, dot(dir, speaker));
+  int age = int(clamp((1.0 - weight) * 24.0, 0.0, 15.0));
+  float recent = uHistory[age * 2 + channel / 3][channel % 3];
+  return weight * weight * weight * (0.38 * level + 0.62 * recent);
+}
+
+void main() {
+  vec2 dir = normalize(position.xz);
+  float band = clamp((length(position.xz) - 0.96) * 25.0, 0.0, 1.0);
+  float drive = amplitude(dir, uDirFL, 0, uFront.x)
+    + amplitude(dir, uDirFR, 1, uFront.y)
+    + amplitude(dir, uDirC, 2, uFront.z)
+    + amplitude(dir, uDirLFE, 3, uBack.x)
+    + amplitude(dir, uDirSL, 4, uBack.y)
+    + amplitude(dir, uDirSR, 5, uBack.z);
+  float bar = abs(fract(atan(dir.x, dir.y) * 28.64788976) * 2.0 - 1.0);
+  float height = min(1.0, drive) * 0.54 + uEnergy * 0.05;
+  float y = band * (0.024 + height * bar * bar);
+  vec2 arc = dir * (1.0 - band * 0.008 - y * y * 0.025);
+  vBand = band;
+  vDrive = min(1.0, drive);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(arc.x, y, arc.y, 1.0);
+}
+`
+
+const AUDIO_WAVE_FRAGMENT_SHADER = `
+varying float vBand;
+varying float vDrive;
+void main() {
+  float rim = smoothstep(0.60, 0.90, vBand);
+  vec3 color = mix(vec3(0.16, 0.81, 0.99), vec3(0.0, 0.39, 0.93), vBand);
+  gl_FragColor = vec4(color, 0.11 + 0.75 * rim + 0.10 * vDrive);
+}
+`
 
 function dimensionsForSpeaker(kind: SpeakerPlacement['kind']) {
   if (kind === 'center') return { width: 1.12, height: 0.42, depth: 0.42 }
@@ -1311,6 +1465,7 @@ function setPlacementCameraPose(pose: PlacementCameraPose) {
 function applyPlacementCameraPose(keepSelection = false) {
   if (!camera || !controls || !props.placementMode) return
   placementCameraAnimation = null
+  sceneCameraAnimation = null
   controls.minDistance = 40
   controls.maxDistance = 75
   camera.near = 0.1
@@ -1337,6 +1492,7 @@ function animatePlacementCamera(channelId: SpeakerChannelId | null) {
     requestRender()
     return
   }
+  sceneCameraAnimation = null
   placementCameraAnimation = {
     from,
     to,
@@ -1346,60 +1502,130 @@ function animatePlacementCamera(channelId: SpeakerChannelId | null) {
   requestRender()
 }
 
-function updatePlacementCamera(now: number) {
-  if (!placementCameraAnimation || !camera || !controls) return false
-  const animation = placementCameraAnimation
+function easeInOutCubic(raw: number) {
+  const clamped = Math.min(1, Math.max(0, raw))
+  return clamped < 0.5
+    ? 4 * clamped * clamped * clamped
+    : 1 - ((-2 * clamped + 2) ** 3) / 2
+}
+
+function updateCameraAnimation(
+  animation: PlacementCameraAnimation,
+  now: number,
+): boolean {
+  if (!camera || !controls) return false
   const raw = Math.min(
     1,
     Math.max(0, (now - animation.startedAt) / animation.duration),
   )
-  const eased = raw < 0.5
-    ? 4 * raw * raw * raw
-    : 1 - ((-2 * raw + 2) ** 3) / 2
+  const eased = easeInOutCubic(raw)
   camera.position.lerpVectors(animation.from.position, animation.to.position, eased)
   controls.target.lerpVectors(animation.from.target, animation.to.target, eased)
   camera.zoom = animation.from.zoom
     + (animation.to.zoom - animation.from.zoom) * eased
   camera.lookAt(controls.target)
   camera.updateProjectionMatrix()
-  if (raw >= 1) {
-    placementCameraAnimation = null
-    return false
-  }
-  return true
+  return raw < 1
 }
 
-function applyInitialCameraPose() {
+function updatePlacementCamera(now: number) {
+  if (!placementCameraAnimation) return false
+  const active = updateCameraAnimation(placementCameraAnimation, now)
+  if (!active) {
+    placementCameraAnimation = null
+    controls?.update()
+  }
+  return active
+}
+
+function updateSceneCamera(now: number) {
+  if (!sceneCameraAnimation) return false
+  const active = updateCameraAnimation(sceneCameraAnimation, now)
+  if (!active) {
+    sceneCameraAnimation = null
+    controls?.update()
+  }
+  return active
+}
+
+function defaultSceneCameraPose(): PlacementCameraPose {
+  const surroundLayout = ['4.0', '5.0', '5.1'].includes(sceneLayoutData.value.id)
+  return {
+    position: new THREE.Vector3(
+      surroundLayout ? 7.6 : 6.8,
+      surroundLayout ? 7.1 : 6.4,
+      surroundLayout ? 8.7 : 7.8,
+    ),
+    target: new THREE.Vector3(0, 0.45, surroundLayout ? 0 : -0.2),
+    zoom: camera && props.embedded
+      ? Math.min(0.8, camera.aspect * 0.72)
+      : 1,
+  }
+}
+
+function animateSceneCamera(pose: PlacementCameraPose, duration = SCENE_CAMERA_DURATION) {
+  if (!camera || !controls) return
+  if (reducedMotion) {
+    sceneCameraAnimation = null
+    placementCameraAnimation = null
+    camera.position.copy(pose.position)
+    controls.target.copy(pose.target)
+    camera.zoom = pose.zoom
+    camera.lookAt(pose.target)
+    camera.updateProjectionMatrix()
+    controls.update()
+    requestRender()
+    return
+  }
+  placementCameraAnimation = null
+  sceneCameraAnimation = {
+    from: {
+      position: camera.position.clone(),
+      target: controls.target.clone(),
+      zoom: camera.zoom,
+    },
+    to: {
+      position: pose.position.clone(),
+      target: pose.target.clone(),
+      zoom: pose.zoom,
+    },
+    startedAt: window.performance.now(),
+    duration,
+  }
+  requestRender()
+}
+
+function applyInitialCameraPose(animate = false) {
   if (!camera || !controls) return
   if (props.placementMode) {
     applyPlacementCameraPose()
     return
   }
   placementCameraAnimation = null
-  const surroundLayout = ['4.0', '5.0', '5.1'].includes(sceneLayoutData.value.id)
-  camera.position.set(
-    surroundLayout ? 7.6 : 6.8,
-    surroundLayout ? 7.1 : 6.4,
-    surroundLayout ? 8.7 : 7.8,
-  )
-  controls.target.set(0, 0.45, surroundLayout ? 0 : -0.2)
   controls.minDistance = 6.4
   controls.maxDistance = 13
-  if (camera) {
-    camera.zoom = props.embedded
-      ? Math.min(0.8, camera.aspect * 0.72)
-      : 1
-    camera.near = 0.1
-    camera.far = 120
-    camera.updateProjectionMatrix()
-  }
+  camera.near = 0.1
+  camera.far = 120
   if (scene?.fog instanceof THREE.Fog) {
     scene.fog.near = 10.5
     scene.fog.far = 20
   }
   cameraUserMoved = false
-  controls.update()
   controls.enabled = true
+  const pose = defaultSceneCameraPose()
+  // Avoid OrbitControls snapping the surround pose inward on the last frame.
+  controls.maxDistance = Math.max(controls.maxDistance, pose.position.distanceTo(pose.target))
+  if (animate) {
+    animateSceneCamera(pose)
+  } else {
+    sceneCameraAnimation = null
+    camera.position.copy(pose.position)
+    controls.target.copy(pose.target)
+    camera.zoom = pose.zoom
+    camera.lookAt(pose.target)
+    camera.updateProjectionMatrix()
+    controls.update()
+  }
 }
 
 function expandBoxForSpeaker(
@@ -1421,7 +1647,7 @@ function expandBoxForSpeaker(
   box.expandByPoint(new THREE.Vector3(x + radius, centerY + radius, z + radius))
 }
 
-function fitCameraToScene() {
+function fitCameraToScene(animate = true) {
   if (!camera || !controls) return
   if (props.placementMode) return
   const hasTargets = props.showTargets && props.targets.length > 0
@@ -1454,26 +1680,121 @@ function fitCameraToScene() {
     radius / Math.sin(Math.max(0.08, limitingHalfAngle)) * 1.16,
   )
 
-  controls.target.copy(sphere.center)
-  controls.target.y = Math.max(0.35, controls.target.y)
-  camera.position.copy(controls.target).addScaledVector(direction, distance)
+  const target = sphere.center.clone()
+  target.y = Math.max(0.35, target.y)
+  const position = target.clone().addScaledVector(direction, distance)
   camera.near = Math.max(0.05, distance / 120)
   camera.far = Math.max(120, distance * 12)
-  camera.updateProjectionMatrix()
   controls.minDistance = Math.max(1.2, radius * 0.45)
   controls.maxDistance = Math.max(distance * 1.75, radius * 4.2)
-  controls.update()
+  controls.enabled = true
   cameraUserMoved = false
 
   if (scene?.fog instanceof THREE.Fog) {
     scene.fog.near = Math.max(10.5, distance * 1.15)
     scene.fog.far = Math.max(20, distance * 2.6)
   }
-  requestRender()
+  const pose: PlacementCameraPose = {
+    position,
+    target,
+    zoom: camera.zoom,
+  }
+  if (animate) {
+    animateSceneCamera(pose)
+  } else {
+    placementCameraAnimation = null
+    sceneCameraAnimation = null
+    camera.position.copy(position)
+    controls.target.copy(target)
+    camera.lookAt(target)
+    camera.updateProjectionMatrix()
+    controls.update()
+    requestRender()
+  }
 }
 
 function handleControlStart() {
+  controlInteractionActive = true
+  clearResolutionRestoreTimer()
   cameraUserMoved = true
+  placementCameraAnimation = null
+  sceneCameraAnimation = null
+}
+
+function clearResolutionRestoreTimer() {
+  if (resolutionRestoreTimer === null) return
+  window.clearTimeout(resolutionRestoreTimer)
+  resolutionRestoreTimer = null
+}
+
+function preferredRenderPixelRatio() {
+  return Math.min(window.devicePixelRatio || 1, RENDER_PIXEL_RATIO_CAP)
+}
+
+function currentRenderPixelRatio() {
+  const preferred = preferredRenderPixelRatio()
+  return dragResolutionActive
+    ? Math.min(preferred, DRAG_PIXEL_RATIO_CAP)
+    : preferred
+}
+
+function syncRenderResolution() {
+  if (!renderer || !canvas.value) return
+  const ratio = currentRenderPixelRatio()
+  const pixelWidth = Math.max(1, Math.floor(stageWidth * ratio))
+  const pixelHeight = Math.max(1, Math.floor(stageHeight * ratio))
+  if (
+    renderer.getPixelRatio() === ratio
+    && canvas.value.width === pixelWidth
+    && canvas.value.height === pixelHeight
+  ) return
+  // Resize only when the tier changes; the caller draws immediately afterwards.
+  renderer.setDrawingBufferSize(stageWidth, stageHeight, ratio)
+}
+
+function scheduleResolutionRestore() {
+  if (
+    !dragResolutionActive
+    || controlInteractionActive
+    || resolutionRestoreTimer !== null
+  ) return
+  const delay = Math.max(
+    0,
+    RESOLUTION_SETTLE_DELAY - (window.performance.now() - lastControlChangeAt),
+  )
+  resolutionRestoreTimer = window.setTimeout(() => {
+    resolutionRestoreTimer = null
+    if (controlInteractionActive || !dragResolutionActive) return
+    const remaining = (
+      RESOLUTION_SETTLE_DELAY - (window.performance.now() - lastControlChangeAt)
+    )
+    if (remaining > 0) {
+      scheduleResolutionRestore()
+      return
+    }
+    dragResolutionActive = false
+    requestRender()
+  }, delay)
+}
+
+function handleControlChange() {
+  lastControlChangeAt = window.performance.now()
+  if (controlInteractionActive) {
+    if (
+      !dragResolutionActive
+      && preferredRenderPixelRatio() > DRAG_PIXEL_RATIO_CAP + 0.001
+    ) {
+      dragResolutionActive = true
+    }
+  } else if (dragResolutionActive) {
+    scheduleResolutionRestore()
+  }
+  requestRender()
+}
+
+function handleControlEnd() {
+  controlInteractionActive = false
+  scheduleResolutionRestore()
 }
 
 function getWoodTexture() {
@@ -1584,6 +1905,205 @@ function createContactShadow(width: number, depth: number, opacity: number) {
   return shadow
 }
 
+function setAudioWaveDirection(
+  uniformName: string,
+  speakerId: SpeakerChannelId | null,
+  defaultX: number,
+  defaultZ: number,
+) {
+  const material = audioWaveMesh?.material
+  if (!material) return
+  const direction = material.uniforms[uniformName]?.value as THREE.Vector2 | undefined
+  if (!direction) return
+  let x = defaultX
+  let z = defaultZ
+  if (speakerId) {
+    const speaker = renderedSpeakers.value.find(item => item.id === speakerId)
+    if (speaker) {
+      x = speaker.scan?.x ?? speaker.position[0]
+      z = speaker.scan?.z ?? speaker.position[2]
+    }
+  }
+  const length = Math.hypot(x, z)
+  if (length > 0.0001) direction.set(x / length, z / length)
+  else direction.set(defaultX, defaultZ).normalize()
+}
+
+function updateAudioWaveBounds() {
+  if (!audioWaveMesh) return
+  let reach = 0
+  for (const speaker of renderedSpeakers.value) {
+    const x = speaker.scan?.x ?? speaker.position[0]
+    const z = speaker.scan?.z ?? speaker.position[2]
+    reach = Math.max(reach, Math.hypot(x, z))
+  }
+  const outerRadius = Math.max(4.65, reach + 1.05) - 0.11
+  const scale = outerRadius / AUDIO_WAVE_LOCAL_OUTER
+  audioWaveMesh.position.set(0, -0.018, 0)
+  audioWaveMesh.scale.set(scale, 1, scale)
+  setAudioWaveDirection('uDirFL', 'front-left', -0.71934, -0.69466)
+  setAudioWaveDirection('uDirFR', 'front-right', 0.71934, -0.69466)
+  setAudioWaveDirection('uDirC', 'center', 0, -1)
+  setAudioWaveDirection('uDirLFE', 'subwoofer', -0.42262, -0.90631)
+  setAudioWaveDirection('uDirSL', 'surround-left', -0.82904, 0.55919)
+  setAudioWaveDirection('uDirSR', 'surround-right', 0.82904, 0.55919)
+}
+
+function createAudioWaveMesh() {
+  if (!scene || audioWaveMesh) return
+  const geometry = new THREE.RingGeometry(
+    AUDIO_WAVE_LOCAL_INNER,
+    AUDIO_WAVE_LOCAL_OUTER,
+    AUDIO_WAVE_ANGULAR_SEGMENTS,
+    AUDIO_WAVE_RADIAL_SEGMENTS,
+  )
+  geometry.rotateX(-Math.PI / 2)
+  const material = new THREE.ShaderMaterial({
+    uniforms: {
+      uHistory: { value: waveHistory },
+      uEnergy: { value: 0 },
+      uDirFL: { value: new THREE.Vector2(-0.71934, -0.69466) },
+      uDirFR: { value: new THREE.Vector2(0.71934, -0.69466) },
+      uDirC: { value: new THREE.Vector2(0, -1) },
+      uDirLFE: { value: new THREE.Vector2(-0.42262, -0.90631) },
+      uDirSL: { value: new THREE.Vector2(-0.82904, 0.55919) },
+      uDirSR: { value: new THREE.Vector2(0.82904, 0.55919) },
+      uFront: { value: new THREE.Vector3() },
+      uBack: { value: new THREE.Vector3() },
+    },
+    vertexShader: AUDIO_WAVE_VERTEX_SHADER,
+    fragmentShader: AUDIO_WAVE_FRAGMENT_SHADER,
+    transparent: true,
+    depthTest: true,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  })
+  const mesh = new THREE.Mesh(geometry, material)
+  material.forceSinglePass = true
+  mesh.name = 'audio-wave-ring'
+  mesh.renderOrder = 2
+  mesh.frustumCulled = false
+  mesh.visible = false
+  audioWaveMesh = mesh
+  scene.add(mesh)
+  updateAudioWaveBounds()
+}
+
+function readAudioWaveTargets() {
+  const levels = readAudioLevels()
+  if (!levels || levels.length < 6) return false
+  let hasSignal = false
+  for (let index = 0; index < 6; index += 1) {
+    const raw = levels[index]
+    const normalized = typeof raw === 'number' && Number.isFinite(raw)
+      ? THREE.MathUtils.clamp(raw, 0, 1)
+      : 0
+    audioWaveTargets[index] = Math.pow(normalized, 0.58)
+    if (normalized > AUDIO_WAVE_SILENCE_THRESHOLD) hasSignal = true
+  }
+  return hasSignal
+}
+
+function writeAudioWaveUniforms(energy: number) {
+  const uniforms = audioWaveMesh?.material.uniforms
+  if (!uniforms) return
+  const now = performance.now()
+  if (now - historyAt >= 40) {
+    waveHistory.copyWithin(6, 0, waveHistory.length - 6)
+    waveHistory.set(audioWaveTargets)
+    historyAt = now
+  }
+  uniforms.uEnergy.value = energy
+  uniforms.uFront.value.fromArray(audioWaveLevels)
+  uniforms.uBack.value.fromArray(audioWaveLevels, 3)
+}
+
+function hideAudioWave() {
+  if (!audioWaveMesh) return false
+  const wasVisible = audioWaveMesh.visible
+  audioWaveAnimating = false
+  audioWaveLastUpdateAt = 0
+  audioWaveSilentMs = 0
+  audioWaveTargets.fill(0)
+  audioWaveLevels.fill(0)
+  waveHistory.fill(0)
+  writeAudioWaveUniforms(0)
+  audioWaveMesh.visible = false
+  return wasVisible
+}
+
+function updateAnimatedAudioWave(now: number) {
+  if (!audioWaveMesh) return false
+  const hasSignal = readAudioWaveTargets()
+  const dt = audioWaveLastUpdateAt === 0
+    ? 1 / 60
+    : Math.min(0.05, Math.max(0.001, (now - audioWaveLastUpdateAt) / 1000))
+  audioWaveLastUpdateAt = now
+  if (!hasSignal) {
+    audioWaveSilentMs += dt * 1000
+    if (audioWaveSilentMs >= AUDIO_WAVE_SILENCE_HOLD_MS) {
+      hideAudioWave()
+      return false
+    }
+  } else {
+    audioWaveSilentMs = 0
+  }
+  const attack = 1 - Math.exp(-dt * 26)
+  const release = 1 - Math.exp(-dt * 14)
+  let energy = 0
+  for (let index = 0; index < 6; index += 1) {
+    const current = audioWaveLevels[index]
+    const target = audioWaveTargets[index]
+    const next = current + (target - current) * (target > current ? attack : release)
+    audioWaveLevels[index] = next
+    energy = Math.max(energy, next)
+  }
+  writeAudioWaveUniforms(energy)
+  audioWaveMesh.visible = true
+  return true
+}
+
+function updateStaticAudioWave() {
+  if (!audioWaveMesh) return
+  if (!readAudioWaveTargets()) {
+    if (hideAudioWave()) requestRender()
+    return
+  }
+  let changed = false
+  let energy = 0
+  for (let index = 0; index < 6; index += 1) {
+    const target = audioWaveTargets[index]
+    if (Math.abs(target - audioWaveLevels[index]) > 0.012) changed = true
+    audioWaveLevels[index] = target
+    energy = Math.max(energy, target)
+  }
+  if (!audioWaveMesh.visible || changed) {
+    writeAudioWaveUniforms(energy)
+    audioWaveMesh.visible = true
+    requestRender()
+  }
+}
+
+function pollAudioWave() {
+  if (!audioWaveMesh) return
+  if (reducedMotion) {
+    updateStaticAudioWave()
+    return
+  }
+  if (audioWaveAnimating) return
+  if (!readAudioWaveTargets()) {
+    if (hideAudioWave()) requestRender()
+    return
+  }
+  audioWaveAnimating = true
+  audioWaveLastUpdateAt = 0
+  audioWaveSilentMs = 0
+  audioWaveMesh.visible = true
+  requestRender()
+}
+
 function initializeMeasurementLayer() {
   if (!scene) return
   try {
@@ -1605,13 +2125,13 @@ function initializeScene() {
       antialias: true,
       powerPreference: 'high-performance',
     })
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
     renderer.outputColorSpace = THREE.SRGBColorSpace
     renderer.toneMapping = THREE.ACESFilmicToneMapping
     renderer.toneMappingExposure = props.embedded ? 1.1 : 1.08
     renderer.setClearColor(0xffffff, 0)
     renderer.shadowMap.enabled = true
     renderer.shadowMap.type = THREE.PCFShadowMap
+    renderer.shadowMap.autoUpdate = false
 
     scene = new THREE.Scene()
     if (!props.embedded) scene.fog = new THREE.Fog(0xedf4f7, 10.5, 20)
@@ -1650,10 +2170,17 @@ function initializeScene() {
     scene.add(fillLight)
 
     reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    resizeObserver = new ResizeObserver(resize)
+    createAudioWaveMesh()
+    // Changing the WebGL drawing buffer clears it. Resize in the frame
+    // that draws the new projection, never between drawing and compositing.
+    resizeObserver = new ResizeObserver(() => {
+      resizePending = true
+      requestRender()
+    })
     resizeObserver.observe(stage.value)
-    controls.addEventListener('change', requestRender)
+    controls.addEventListener('change', handleControlChange)
     controls.addEventListener('start', handleControlStart)
+    controls.addEventListener('end', handleControlEnd)
     initializeMeasurementLayer()
     resize()
     rebuildLayout()
@@ -1666,6 +2193,8 @@ function initializeScene() {
 
 function rebuildLayout() {
   if (!scene) return
+  shadowMapDirty = true
+  const hadLayout = Boolean(layoutRoot)
   if (layoutRoot) {
     scene.remove(layoutRoot)
     disposeObject(layoutRoot)
@@ -1675,7 +2204,7 @@ function rebuildLayout() {
   inspectionChannel.value = null
   angleGuides = null
   listenerVisual = null
-  layoutTransition = null
+  listeningRing = null
   targetRoot = null
 
   layoutRoot = new THREE.Group()
@@ -1687,14 +2216,85 @@ function rebuildLayout() {
   layoutRoot.add(angleGuides)
   renderedSpeakers.value.forEach((speaker, index) => addSpeaker(layoutRoot!, speaker, index))
   syncTargetOverlay()
-  startLayoutTransition()
+  updateVisualStates(false)
+  syncMeasurementMarkers()
+  const animateCamera = hadLayout && !props.placementMode
+  if (!props.placementMode && (scanData.value || (props.showTargets && props.targets.length))) {
+    fitCameraToScene(animateCamera)
+  } else {
+    applyInitialCameraPose(animateCamera)
+  }
+  updateAudioWaveBounds()
+}
+
+function reconcileLayout() {
+  if (!scene) return
+  if (!layoutRoot) {
+    rebuildLayout()
+    return
+  }
+  shadowMapDirty = true
+  const now = window.performance.now()
+  const speakers = renderedSpeakers.value
+  const desiredIds = new Set<SpeakerChannelId>()
+
+  speakers.forEach((speaker, index) => {
+    desiredIds.add(speaker.id)
+    const existing = visuals.get(speaker.id)
+    if (existing) {
+      existing.order = index
+      existing.exiting = false
+      animateSpeakerTransform(existing, speaker, now)
+      if (existing.presence < 0.999 || existing.presenceTransition?.to !== 1) {
+        animatePresence(existing, 1, now, SPEAKER_ENTER_DURATION)
+      }
+      return
+    }
+    addSpeaker(layoutRoot!, speaker, index)
+  })
+
+  visuals.forEach((visual, id) => {
+    if (desiredIds.has(id) || visual.exiting) return
+    visual.exiting = true
+    animatePresence(visual, 0, now, SPEAKER_EXIT_DURATION)
+  })
+
+  if (angleGuides) {
+    layoutRoot.remove(angleGuides)
+    disposeObject(angleGuides)
+  }
+  angleGuides = createAngleGuides()
+  angleGuides.visible = props.showAngles || props.placementMode
+  layoutRoot.add(angleGuides)
+
+  if (listenerVisual) {
+    const targetHeightScale = (() => {
+      const measuredEarHeight = scanData.value?.earHeight
+      return measuredEarHeight && measuredEarHeight > 0.4
+        ? THREE.MathUtils.clamp(measuredEarHeight / 0.88, 0.75, 1.4)
+        : 1
+    })()
+    listenerVisual.heightScale = targetHeightScale
+    animateGroupPosition(
+      listenerVisual,
+      new THREE.Vector3(
+        listenerPosition.value[0],
+        0,
+        listenerPosition.value[2],
+      ),
+      now,
+      LAYOUT_MOTION_DURATION,
+    )
+  }
+  syncTargetOverlay()
   updateVisualStates(false)
   syncMeasurementMarkers()
   if (!props.placementMode && (scanData.value || (props.showTargets && props.targets.length))) {
-    fitCameraToScene()
+    fitCameraToScene(true)
   } else {
-    applyInitialCameraPose()
+    applyInitialCameraPose(true)
   }
+  updateAudioWaveBounds()
 }
 
 function addFloor(root: THREE.Group) {
@@ -1753,7 +2353,7 @@ function addFloor(root: THREE.Group) {
   grid.renderOrder = 1
   root.add(grid)
 
-  const listeningRing = new THREE.Mesh(
+  listeningRing = new THREE.Mesh(
     new THREE.RingGeometry(0.35, 0.39, 64),
     new THREE.MeshBasicMaterial({
       color: props.placementMode ? 0x0092fe : 0x147f9c,
@@ -1761,7 +2361,7 @@ function addFloor(root: THREE.Group) {
       opacity: props.placementMode ? 0.16 : props.embedded ? 0.52 : 0.62,
       side: THREE.DoubleSide,
       depthWrite: false,
-      toneMapped: props.placementMode ? false : undefined,
+      toneMapped: !props.placementMode,
     }),
   )
   listeningRing.rotation.x = -Math.PI / 2
@@ -1810,10 +2410,27 @@ function addListener(root: THREE.Group) {
   listener.add(shadow, body)
   root.add(listener)
   return {
+    group: listener,
     body,
     material: bodyMaterial,
     shadowMaterial: shadow.material as THREE.MeshBasicMaterial,
     heightScale,
+    presence: reducedMotion ? 1 : 0,
+    presenceTransition: reducedMotion
+      ? undefined
+      : {
+          startedAt: window.performance.now(),
+          duration: SPEAKER_ENTER_DURATION,
+          delay: 0,
+          from: 0,
+          to: 1,
+        },
+    appliedPresence: -1,
+    appliedHeightScale: -1,
+    appliedPlacementMode: null,
+    appliedVisible: true,
+    appliedPositionX: Number.POSITIVE_INFINITY,
+    appliedPositionZ: Number.POSITIVE_INFINITY,
   }
 }
 
@@ -1887,34 +2504,58 @@ function markPickTarget(object: THREE.Object3D, channelId: SpeakerChannelId) {
   pickTargets.push(object)
 }
 
-function addSpeaker(root: THREE.Group, speaker: DisplaySpeaker, order: number) {
+function speakerTransformTarget(speaker: DisplaySpeaker): SpeakerTransform {
   const scan = speaker.scan
   const dimensions = dimensionsForSpeaker(speaker.kind)
-  const bodyBottom = SPEAKER_BODY_BOTTOM
-  const bodyCenterY = bodyBottom + dimensions.height / 2
-  const bodyTop = bodyBottom + dimensions.height
-  // The scan locates the upper front edge. Keep the model above the floor
-  // and put its front face at that edge even when the model depth is generic.
+  const bodyTop = SPEAKER_BODY_BOTTOM + dimensions.height
   const scaleY = scan ? Math.min(1, scan.y / bodyTop) : 1
   const baseY = scan ? scan.y - bodyTop * scaleY : speaker.position[1]
-  const group = new THREE.Group()
-  group.position.set(
+  const target = new THREE.Object3D()
+  target.position.set(
     scan ? scan.x : speaker.position[0],
     baseY,
     scan ? scan.z : speaker.position[2],
   )
-  group.userData.channelId = speaker.id
   if (scan) {
-    group.rotation.y = THREE.MathUtils.degToRad(scan.yaw)
-    group.translateZ(-dimensions.depth / 2)
-    group.scale.y = scaleY
+    target.rotation.y = THREE.MathUtils.degToRad(scan.yaw)
+    target.translateZ(-dimensions.depth / 2)
+    target.scale.set(1, scaleY, 1)
   } else {
-    group.lookAt(
+    target.lookAt(
       listenerPosition.value[0],
       0,
       listenerPosition.value[2],
     )
   }
+  return {
+    position: target.position.clone(),
+    quaternion: target.quaternion.clone(),
+    scale: target.scale.clone(),
+  }
+}
+
+function applyTransform(target: THREE.Object3D, transform: SpeakerTransform) {
+  target.position.copy(transform.position)
+  target.quaternion.copy(transform.quaternion)
+  target.scale.copy(transform.scale)
+}
+
+function addSpeaker(
+  root: THREE.Group,
+  speaker: DisplaySpeaker,
+  order: number,
+  enterDelay = order * SPEAKER_ENTER_STAGGER,
+) {
+  const scan = speaker.scan
+  const dimensions = dimensionsForSpeaker(speaker.kind)
+  const bodyBottom = SPEAKER_BODY_BOTTOM
+  const bodyCenterY = bodyBottom + dimensions.height / 2
+  const bodyTop = bodyBottom + dimensions.height
+  const scaleY = scan ? Math.min(1, scan.y / bodyTop) : 1
+  const baseY = scan ? scan.y - bodyTop * scaleY : speaker.position[1]
+  const group = new THREE.Group()
+  applyTransform(group, speakerTransformTarget(speaker))
+  group.userData.channelId = speaker.id
   const model = new THREE.Group()
   group.add(model)
 
@@ -2158,7 +2799,20 @@ function addSpeaker(root: THREE.Group, speaker: DisplaySpeaker, order: number) {
     beacon,
     inspectRing,
     order,
+    presence: reducedMotion ? 1 : 0,
+    presenceTransition: reducedMotion
+      ? undefined
+      : {
+          startedAt: window.performance.now(),
+          duration: SPEAKER_ENTER_DURATION,
+          delay: enterDelay,
+          from: 0,
+          to: 1,
+        },
     stateOpacity: 1,
+    appliedPresence: -1,
+    appliedEffectiveOpacity: -1,
+    appliedVisible: true,
   })
 }
 
@@ -2299,57 +2953,256 @@ function easeOutCubic(progress: number) {
   return 1 - (1 - clamped) ** 3
 }
 
-function applyVisualPresentation(visual: SpeakerVisual, now: number) {
-  let presence = 1
-  if (layoutTransition) {
-    const elapsed = now - layoutTransition.startedAt - visual.order * layoutTransition.stagger
-    presence = easeOutCubic(elapsed / layoutTransition.duration)
+interface PresenceTarget {
+  presence: number
+  presenceTransition?: PresenceTransition
+}
+
+interface MotionTarget {
+  group: THREE.Group
+  motionTransition?: TransformTransition
+}
+
+function animatePresence(
+  target: PresenceTarget,
+  to: number,
+  now: number,
+  duration: number,
+  delay = 0,
+) {
+  if (target.presenceTransition?.to === to) return
+  const from = target.presence
+  if (reducedMotion || Math.abs(from - to) < 0.001) {
+    target.presence = to
+    target.presenceTransition = undefined
+    return
   }
-  visual.model.position.y = -SPEAKER_ENTER_OFFSET * (1 - presence)
-  visual.model.scale.setScalar(SPEAKER_ENTER_SCALE + (1 - SPEAKER_ENTER_SCALE) * presence)
-  visual.model.rotation.y = (1 - presence) * (visual.order % 2 === 0 ? -0.045 : 0.045)
+  target.presenceTransition = {
+    startedAt: now,
+    duration,
+    delay,
+    from,
+    to,
+  }
+  requestRender()
+}
+
+function animateObjectTransform(
+  target: MotionTarget,
+  toPosition: THREE.Vector3,
+  toQuaternion: THREE.Quaternion,
+  toScale: THREE.Vector3,
+  now: number,
+  duration: number,
+) {
+  const group = target.group
+  const samePosition = group.position.distanceToSquared(toPosition) < 1e-6
+  const sameRotation = group.quaternion.angleTo(toQuaternion) < 1e-4
+  const sameScale = group.scale.distanceToSquared(toScale) < 1e-6
+  if (reducedMotion || (samePosition && sameRotation && sameScale)) {
+    target.motionTransition = undefined
+    group.position.copy(toPosition)
+    group.quaternion.copy(toQuaternion)
+    group.scale.copy(toScale)
+    return
+  }
+  target.motionTransition = {
+    startedAt: now,
+    duration,
+    fromPosition: group.position.clone(),
+    toPosition: toPosition.clone(),
+    fromQuaternion: group.quaternion.clone(),
+    toQuaternion: toQuaternion.clone(),
+    fromScale: group.scale.clone(),
+    toScale: toScale.clone(),
+  }
+  requestRender()
+}
+
+function animateSpeakerTransform(
+  visual: SpeakerVisual,
+  speaker: DisplaySpeaker,
+  now: number,
+) {
+  const target = speakerTransformTarget(speaker)
+  animateObjectTransform(
+    visual,
+    target.position,
+    target.quaternion,
+    target.scale,
+    now,
+    LAYOUT_MOTION_DURATION,
+  )
+}
+
+function animateGroupPosition(
+  target: ListenerVisual,
+  toPosition: THREE.Vector3,
+  now: number,
+  duration: number,
+) {
+  animateObjectTransform(
+    target,
+    toPosition,
+    target.group.quaternion.clone(),
+    target.group.scale.clone(),
+    now,
+    duration,
+  )
+}
+
+function updatePresence(target: PresenceTarget, now: number): boolean {
+  const transition = target.presenceTransition
+  if (!transition) return false
+  const raw = Math.min(
+    1,
+    Math.max(0, (now - transition.startedAt - transition.delay) / transition.duration),
+  )
+  const eased = easeOutCubic(raw)
+  target.presence = transition.from + (transition.to - transition.from) * eased
+  if (raw >= 1) {
+    target.presence = transition.to
+    target.presenceTransition = undefined
+    return false
+  }
+  return true
+}
+
+function updateObjectTransform(target: MotionTarget, now: number): boolean {
+  const transition = target.motionTransition
+  if (!transition) return false
+  const raw = Math.min(
+    1,
+    Math.max(0, (now - transition.startedAt) / transition.duration),
+  )
+  const eased = easeInOutCubic(raw)
+  target.group.position.lerpVectors(
+    transition.fromPosition,
+    transition.toPosition,
+    eased,
+  )
+  target.group.quaternion.slerpQuaternions(
+    transition.fromQuaternion,
+    transition.toQuaternion,
+    eased,
+  )
+  target.group.scale.lerpVectors(transition.fromScale, transition.toScale, eased)
+  shadowMapDirty = true
+  if (raw >= 1) {
+    target.group.position.copy(transition.toPosition)
+    target.group.quaternion.copy(transition.toQuaternion)
+    target.group.scale.copy(transition.toScale)
+    target.motionTransition = undefined
+    return false
+  }
+  return true
+}
+
+function applyVisualPresentation(visual: SpeakerVisual, now: number): boolean {
+  let active = updatePresence(visual, now)
+  if (updateObjectTransform(visual, now)) active = true
+  const presence = visual.presence
+  if (Math.abs(presence - visual.appliedPresence) > 1e-4) {
+    visual.appliedPresence = presence
+    visual.model.position.y = -SPEAKER_ENTER_OFFSET * (1 - presence)
+    visual.model.scale.setScalar(
+      SPEAKER_ENTER_SCALE + (1 - SPEAKER_ENTER_SCALE) * presence,
+    )
+    visual.model.rotation.y = (
+      (1 - presence) * (visual.order % 2 === 0 ? -0.045 : 0.045)
+    )
+    shadowMapDirty = true
+  }
   const fade = visual.opacityTransition
   if (fade) {
     const t = easeOutCubic((now - fade.start) / 320)
     visual.stateOpacity = fade.from + (fade.to - fade.from) * t
-    if (t >= 1) visual.opacityTransition = undefined
+    if (t >= 1) {
+      visual.stateOpacity = fade.to
+      visual.opacityTransition = undefined
+    } else {
+      active = true
+    }
   }
   const effectiveOpacity = visual.stateOpacity * presence
-  visual.opacityBindings.forEach((binding) => {
-    binding.material.opacity = binding.opacity * effectiveOpacity
-    binding.material.depthWrite = binding.depthWrite && effectiveOpacity > 0.96
-  })
+  const visible = effectiveOpacity > 0.0005
+  if (visual.appliedVisible !== visible) {
+    visual.appliedVisible = visible
+    visual.group.visible = visible
+    shadowMapDirty = true
+  }
+  if (Math.abs(effectiveOpacity - visual.appliedEffectiveOpacity) > 1e-4) {
+    visual.appliedEffectiveOpacity = effectiveOpacity
+    const depthWrite = effectiveOpacity > 0.96
+    visual.opacityBindings.forEach((binding) => {
+      binding.material.opacity = binding.opacity * effectiveOpacity
+      binding.material.depthWrite = binding.depthWrite && depthWrite
+    })
+  }
+  return active
 }
 
-function applyListenerPresentation(now: number) {
-  if (!listenerVisual) return
-  let presence = 1
-  if (layoutTransition) {
-    presence = easeOutCubic((now - layoutTransition.startedAt) / layoutTransition.duration)
+function applyListenerPresentation(now: number): boolean {
+  if (!listenerVisual) return false
+  let active = updatePresence(listenerVisual, now)
+  if (updateObjectTransform(listenerVisual, now)) active = true
+  const presence = listenerVisual.presence
+  if (
+    Math.abs(presence - listenerVisual.appliedPresence) > 1e-4
+    || Math.abs(listenerVisual.heightScale - listenerVisual.appliedHeightScale) > 1e-4
+    || props.placementMode !== listenerVisual.appliedPlacementMode
+  ) {
+    listenerVisual.appliedPresence = presence
+    listenerVisual.appliedHeightScale = listenerVisual.heightScale
+    listenerVisual.appliedPlacementMode = props.placementMode
+    const presenceScale = 0.92 + 0.08 * presence
+    const detailScale = props.placementMode ? 0.72 : 1
+    listenerVisual.body.position.y = -0.07 * (1 - presence)
+    listenerVisual.body.scale.set(
+      presenceScale * detailScale,
+      presenceScale * listenerVisual.heightScale * detailScale,
+      presenceScale * detailScale,
+    )
+    listenerVisual.material.opacity = (
+      (props.placementMode ? 0.94 : 0.88) * presence
+    )
+    listenerVisual.material.depthWrite = presence > 0.97
+    listenerVisual.shadowMaterial.opacity = (
+      (props.placementMode ? 0.16 : 0.28) * presence
+    )
+    shadowMapDirty = true
   }
-  const presenceScale = 0.92 + 0.08 * presence
-  const detailScale = props.placementMode ? 0.72 : 1
-  listenerVisual.body.position.y = -0.07 * (1 - presence)
-  listenerVisual.body.scale.set(
-    presenceScale * detailScale,
-    presenceScale * listenerVisual.heightScale * detailScale,
-    presenceScale * detailScale,
-  )
-  listenerVisual.material.opacity = (props.placementMode ? 0.94 : 0.88) * presence
-  listenerVisual.material.depthWrite = presence > 0.97
-  listenerVisual.shadowMaterial.opacity = (props.placementMode ? 0.16 : 0.28) * presence
+  const visible = presence > 0.0005
+  if (listenerVisual.appliedVisible !== visible) {
+    listenerVisual.appliedVisible = visible
+    listenerVisual.group.visible = visible
+    shadowMapDirty = true
+  }
+  if (listeningRing) {
+    const positionX = listenerVisual.group.position.x
+    const positionZ = listenerVisual.group.position.z
+    if (
+      Math.abs(positionX - listenerVisual.appliedPositionX) > 1e-4
+      || Math.abs(positionZ - listenerVisual.appliedPositionZ) > 1e-4
+    ) {
+      listenerVisual.appliedPositionX = positionX
+      listenerVisual.appliedPositionZ = positionZ
+      listeningRing.position.set(positionX, -0.021, positionZ)
+    }
+  }
+  return active
 }
 
-function startLayoutTransition() {
-  if (reducedMotion) {
-    layoutTransition = null
-    return
+function removeSpeakerVisual(id: SpeakerChannelId, visual: SpeakerVisual) {
+  shadowMapDirty = true
+  if (visual.group.parent) visual.group.parent.remove(visual.group)
+  const descendants = new Set<THREE.Object3D>()
+  visual.group.traverse((object) => descendants.add(object))
+  for (let index = pickTargets.length - 1; index >= 0; index -= 1) {
+    if (descendants.has(pickTargets[index])) pickTargets.splice(index, 1)
   }
-  layoutTransition = {
-    startedAt: window.performance.now(),
-    duration: LAYOUT_TRANSITION_DURATION,
-    stagger: LAYOUT_TRANSITION_STAGGER,
-  }
+  disposeObject(visual.group)
+  if (visuals.get(id) === visual) visuals.delete(id)
 }
 
 function setVisualState(visual: SpeakerVisual, id: SpeakerChannelId, now: number) {
@@ -2450,7 +3303,7 @@ function setVisualState(visual: SpeakerVisual, id: SpeakerChannelId, now: number
   } else if (isInactive) {
     target = 0.32
   }
-  if (layoutTransition || reducedMotion) {
+  if (reducedMotion) {
     visual.stateOpacity = target
     visual.opacityTransition = undefined
   } else if (target !== (visual.opacityTransition?.to ?? visual.stateOpacity)) {
@@ -2491,30 +3344,37 @@ function resize() {
   if (!renderer || !camera || !stage.value) return
   const width = Math.max(1, stage.value.clientWidth)
   const height = Math.max(1, stage.value.clientHeight)
-  renderer.setSize(width, height, false)
+  stageWidth = width
+  stageHeight = height
+  syncRenderResolution()
   camera.aspect = width / height
-  // Fit the full ring in the available area while preserving the orbit and user zoom.
-  if (props.placementMode) {
-    applyPlacementCameraPose(true)
-  } else if (props.embedded) {
-    camera.zoom = Math.min(0.8, camera.aspect * 0.72)
-    camera.updateProjectionMatrix()
-  } else {
-    camera.updateProjectionMatrix()
-  }
-  if (
+  const shouldFitScene = (
     !cameraUserMoved
     && !props.placementMode
     && (scanData.value || (props.showTargets && props.targets.length))
-  ) {
-    fitCameraToScene()
+  )
+  // Fit the full ring in the available area while preserving the orbit and user zoom.
+  if (props.placementMode) {
+    applyPlacementCameraPose(true)
+  } else if (shouldFitScene) {
+    camera.updateProjectionMatrix()
+    if (layoutRoot) fitCameraToScene(true)
+  } else {
+    if (sceneCameraAnimation) {
+      if (props.embedded) {
+        sceneCameraAnimation.to.zoom = Math.min(0.8, camera.aspect * 0.72)
+      }
+    } else if (props.embedded) {
+      camera.zoom = Math.min(0.8, camera.aspect * 0.72)
+    }
+    camera.updateProjectionMatrix()
   }
   requestRender()
 }
 
 function hasActiveVisual() {
   for (const visual of visuals.values()) {
-    if (visual.halo.visible) return true
+    if (visual.group.visible && visual.halo.visible) return true
   }
   return false
 }
@@ -2530,29 +3390,50 @@ function requestRender() {
   animationFrame = window.requestAnimationFrame(renderFrame)
 }
 
-function updateLayoutTransition(now: number) {
-  if (!layoutTransition) return false
-  const totalDuration = layoutTransition.duration
-    + layoutTransition.stagger * Math.max(0, visuals.size - 1)
-  const isActive = now < layoutTransition.startedAt + totalDuration
-  visuals.forEach((visual) => applyVisualPresentation(visual, now))
-  applyListenerPresentation(now)
-  if (!isActive) layoutTransition = null
-  return isActive
+function updateVisualAnimations(now: number) {
+  let active = false
+  visuals.forEach((visual, id) => {
+    const animating = (
+      visual.presenceTransition
+      || visual.motionTransition
+      || visual.opacityTransition
+      || visual.exiting
+    )
+    if (animating && applyVisualPresentation(visual, now)) active = true
+    if (
+      visual.exiting
+      && !visual.presenceTransition
+      && visual.presence <= 0.001
+    ) {
+      removeSpeakerVisual(id, visual)
+    }
+  })
+  if (
+    listenerVisual
+    && (listenerVisual.presenceTransition || listenerVisual.motionTransition)
+    && applyListenerPresentation(now)
+  ) {
+    active = true
+  }
+  return active
 }
 
 function renderFrame(now = window.performance.now()) {
   animationFrame = 0
   if (!renderer || !scene || !camera) return
   frameRunning = true
-  const cameraActive = updatePlacementCamera(now)
-  const controlsChanged = controls?.update() ?? false
-  let transitionActive = updateLayoutTransition(now)
-  visuals.forEach(visual => {
-    if (!visual.opacityTransition) return
-    applyVisualPresentation(visual, now)
-    transitionActive = true
-  })
+  if (resizePending) {
+    resizePending = false
+    resize()
+  }
+  const placementCameraActive = updatePlacementCamera(now)
+  const sceneCameraActive = updateSceneCamera(now)
+  const cameraActive = placementCameraActive || sceneCameraActive
+  const controlsChanged = cameraActive ? false : controls?.update() ?? false
+  const audioWaveActive = audioWaveAnimating && !reducedMotion
+    ? updateAnimatedAudioWave(now)
+    : false
+  const transitionActive = updateVisualAnimations(now)
   const placementTesting = (
     props.placementMode
     && !placementResultMode.value
@@ -2577,16 +3458,24 @@ function renderFrame(now = window.performance.now()) {
     : 1
 
   visuals.forEach((visual, id) => {
-    const followsPulse = (
-      !props.placementMode
-      || effectiveActiveChannels.value.includes(id)
-    )
-    const visualScale = followsPulse ? pulseScale : 1
-    if (visual.halo.visible) visual.halo.scale.setScalar(visualScale)
-    if (visual.beacon.visible) visual.beacon.scale.setScalar(visualScale)
+    if (pulseActive || pulseVisualApplied) {
+      const followsPulse = (
+        !props.placementMode
+        || effectiveActiveChannels.value.includes(id)
+      )
+      const visualScale = followsPulse ? pulseScale : 1
+      if (visual.halo.visible) visual.halo.scale.setScalar(visualScale)
+      if (visual.beacon.visible) visual.beacon.scale.setScalar(visualScale)
+    }
     if (visual.beacon.visible) visual.beacon.lookAt(camera!.position)
   })
+  pulseVisualApplied = pulseActive
   measurementLayer?.faceCamera(camera)
+  if (transitionActive || shadowMapDirty) {
+    renderer.shadowMap.needsUpdate = true
+    shadowMapDirty = false
+  }
+  syncRenderResolution()
   renderer.render(scene, camera)
   projectPins(camera)
   projectPlacementLabels(camera)
@@ -2594,7 +3483,7 @@ function renderFrame(now = window.performance.now()) {
   projectVerificationMarkers(camera)
   frameRunning = false
 
-  if (controlsChanged || pulseActive || transitionActive || cameraActive) {
+  if (controlsChanged || pulseActive || transitionActive || cameraActive || audioWaveActive) {
     requestRender()
   }
 }
@@ -2704,8 +3593,20 @@ function selectInspection(channelId: SpeakerChannelId, audition = false) {
 
 async function auditionSpeaker(channelId: SpeakerChannelId) {
   if (placementResultMode.value) return
-  if (auditionBusy.value) return
   auditionError.value = ''
+  if (props.liveAudition && props.auditionOutputDeviceId) {
+    try {
+      await auditionUpmixChannel(props.auditionOutputDeviceId, channelId)
+    } catch (error) {
+      auditionError.value = error instanceof Error ? error.message : String(error)
+    }
+    return
+  }
+  if (props.hdmiAudition) {
+    hdmiAuditionChannel.value = channelId
+    return
+  }
+  if (auditionBusy.value) return
   const deviceId = props.auditionOutputDeviceId
   if (!deviceId) {
     auditionError.value = '请先明确选择 PCM 输出设备；压缩源码场景不能逐声道直接试听。'
@@ -2729,18 +3630,17 @@ async function auditionSpeaker(channelId: SpeakerChannelId) {
   }
 }
 
+function closeHdmiAudition() {
+  hdmiAuditionChannel.value = null
+}
+
 watch(() => [props.auditionOutputDeviceId, props.layout], () => {
   auditionError.value = ''
 })
-
-function waveformBarStyle(index: number): Record<string, string> {
-  return {
-    '--angle': `${(index - 1) * 10}deg`,
-    '--delay': `${(index % 6) * 0.07}s`,
-    '--duration': `${0.8 + (index % 5) * 0.14}s`,
-    '--scale': `${(0.45 + ((index * 7) % 11) / 11).toFixed(2)}`,
-  }
-}
+watch(() => props.hdmiAudition, (enabled) => {
+  auditionError.value = ''
+  if (!enabled) closeHdmiAudition()
+})
 
 function fallbackPosition(position: [number, number, number]) {
   return {
@@ -2770,13 +3670,6 @@ function fallbackPlacementLabelPosition(speaker: DisplaySpeaker) {
   return {
     left: position.left,
     top: `${Math.max(6, Number.parseFloat(position.top) - 11)}%`,
-  }
-}
-
-function fallbackReadoutPosition(speaker: ScannedSpeaker) {
-  return {
-    left: `${Math.max(12, Math.min(88, 50 + speaker.x * 13))}%`,
-    top: `${Math.max(16, Math.min(84, 42 + speaker.z * 11))}%`,
   }
 }
 
@@ -2827,7 +3720,15 @@ function disposeObject(object: THREE.Object3D) {
 }
 
 watch(
-  () => [props.layout, props.roomScan, props.placementMode],
+  [() => props.layout, () => props.roomScan],
+  () => {
+    if (props.placementMode) rebuildLayout()
+    else reconcileLayout()
+  },
+  { deep: true },
+)
+watch(
+  () => props.placementMode,
   () => rebuildLayout(),
   { deep: true },
 )
@@ -2900,28 +3801,44 @@ onMounted(() => {
   initializeScene()
   document.addEventListener('pointerdown', handlePlacementOutsidePointer, true)
   document.addEventListener('keydown', handlePlacementKeydown)
-  waveformTimer = window.setInterval(() => {
-    const active = isAudioActive()
-    if (waveformActive.value !== active) waveformActive.value = active
-  }, 120)
+  pollAudioWave()
+  audioWavePollTimer = window.setInterval(pollAudioWave, AUDIO_WAVE_POLL_MS)
 })
 onUnmounted(() => {
   document.removeEventListener('pointerdown', handlePlacementOutsidePointer, true)
   document.removeEventListener('keydown', handlePlacementKeydown)
-  if (waveformTimer !== null) window.clearInterval(waveformTimer)
-  waveformTimer = null
+  if (audioWavePollTimer !== null) window.clearInterval(audioWavePollTimer)
+  audioWavePollTimer = null
   if (animationFrame) window.cancelAnimationFrame(animationFrame)
   animationFrame = 0
   frameRunning = false
+  audioWaveAnimating = false
+  if (audioWaveMesh) {
+    scene?.remove(audioWaveMesh)
+    audioWaveMesh.geometry.dispose()
+    audioWaveMesh.material.dispose()
+    audioWaveMesh = null
+  }
+  placementCameraAnimation = null
+  sceneCameraAnimation = null
   resizeObserver?.disconnect()
-  controls?.removeEventListener('change', requestRender)
+  controls?.removeEventListener('change', handleControlChange)
   controls?.removeEventListener('start', handleControlStart)
+  controls?.removeEventListener('end', handleControlEnd)
   controls?.dispose()
+  clearResolutionRestoreTimer()
+  controlInteractionActive = false
+  dragResolutionActive = false
+  overlayElementCache.clear()
+  pulseVisualApplied = false
   measurementLayer?.dispose()
   if (measurementLayer?.group.parent) measurementLayer.group.parent.remove(measurementLayer.group)
   measurementLayer = null
   if (layoutRoot) disposeObject(layoutRoot)
   targetRoot = null
+  angleGuides = null
+  listenerVisual = null
+  listeningRing = null
   layoutRoot = null
   visuals.clear()
   pickTargets.length = 0
@@ -3480,35 +4397,6 @@ header p { margin: 4px 0 0; color: #63808b; font-size: 11px; line-height: 1.45; 
     margin-top: 1px;
     font-size: 15px;
   }
-}
-.waveform-ring {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 92px;
-  height: 92px;
-  transform: translate(-50%, -50%);
-  pointer-events: none;
-  z-index: 1;
-}
-.waveform-ring i {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 2px;
-  height: 12px;
-  margin: -6px 0 0 -1px;
-  border-radius: 2px;
-  background: #17a4c4;
-  transform: rotate(var(--angle)) translateY(-34px) scaleY(var(--scale));
-  animation: waveform-pulse var(--duration) ease-in-out var(--delay) infinite alternate;
-}
-@keyframes waveform-pulse {
-  from { opacity: .32; scale: 1 .55; }
-  to { opacity: .95; scale: 1 1.6; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .waveform-ring i { animation: none; }
 }
 canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
 canvas:active { cursor: grabbing; }
