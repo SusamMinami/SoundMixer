@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { assertReleaseKey, loadReleaseKey, decodePublicKey, verifyUpdaterArtifact, RELEASE_KEY_ID } from './verify-updater-artifact.mjs';
-import { buildVerifiedRelease } from './verified-tauri-release.mjs';
+import { buildVerifiedRelease, verifyMacOSReleaseAssets } from './verified-tauri-release.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const config = JSON.parse(readFileSync(join(root, 'src-tauri/tauri.conf.json'), 'utf8'));
@@ -175,6 +175,25 @@ test('release wrapper refuses build failure and macOS config override',async t=>
   await assert.rejects(buildVerifiedRelease(dir,args,()=>{throw Error('unexpected launch')}),/pinned release public key/);
   writeFileSync(join(dir,'src-tauri/tauri.macos.conf.json'),JSON.stringify({plugins:null}));
   await assert.rejects(buildVerifiedRelease(dir,args,()=>{throw Error('unexpected launch')}),/pinned release public key/);
+});
+
+test('platform release verification requires app, DMG, Developer ID, notarization and integrity', t => {
+  const {dir} = fakeRelease(t);
+  const base=join(dir,'src-tauri/target/universal-apple-darwin/release/bundle');
+  mkdirSync(join(base,'macos',config.productName+'.app'));
+  assert.throws(() => verifyMacOSReleaseAssets(dir,()=>0),/ENOENT/);
+  mkdirSync(join(base,'dmg'));
+  const dmg=join(base,'dmg',config.productName+'_'+config.version+'_universal.dmg');
+  writeFileSync(dmg,'synthetic dmg');
+  const calls=[];
+  verifyMacOSReleaseAssets(dir,(cmd,args)=>{calls.push([cmd,args]);return 0;});
+  assert.deepEqual(calls.map(x=>x[0]),['codesign','codesign','xcrun','hdiutil','codesign','codesign']);
+  assert.ok(calls[1][1][2].includes('certificate leaf'));
+  for (let fail=0;fail<calls.length;fail++) {
+    let count=0;
+    assert.throws(() => verifyMacOSReleaseAssets(dir,()=> count++ === fail ? 1 : 0),/failed/);
+    assert.equal(count,fail+1);
+  }
 });
 
 test('local manual test and authenticated entrypoints both avoid updater signing and revise stale outputs',t=>{

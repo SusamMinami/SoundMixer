@@ -2,7 +2,7 @@
 // only after the new archive is signed by the pinned public trust root, BEFORE
 // tauri-action discovers/uploads release assets or constructs latest.json.
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadReleaseKey, verifyUpdaterArtifact } from './verify-updater-artifact.mjs';
@@ -40,6 +40,29 @@ export async function buildVerifiedRelease(root, args, launch) {
   return id;
 }
 
+
+// Independent platform signing and integrity checks, in addition to the
+// updater signature above. Fail before tauri-action can upload any asset.
+export function verifyMacOSReleaseAssets(root, run) {
+  const config = JSON.parse(readFileSync(resolve(root, 'src-tauri/tauri.conf.json'), 'utf8'));
+  const base = resolve(root, 'src-tauri/target/universal-apple-darwin/release/bundle');
+  const app = resolve(base, 'macos', config.productName + '.app');
+  const dmg = resolve(base, 'dmg', config.productName + '_' + config.version + '_universal.dmg');
+  if (!lstatSync(app).isDirectory()) throw new Error('Missing release application bundle');
+  const dmgStat = lstatSync(dmg);
+  if (!dmgStat.isFile() || dmgStat.size === 0) throw new Error('Missing release DMG');
+  const developerId = 'anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists';
+  const verify = (command, args, label) => {
+    if (run(command, args) !== 0) throw new Error(label + ' failed');
+  };
+  verify('codesign', ['--verify', '--deep', '--strict', app], 'Application code signature');
+  verify('codesign', ['--verify', '-R', developerId, app], 'Application Developer ID identity');
+  verify('xcrun', ['stapler', 'validate', app], 'Application notarization staple');
+  verify('hdiutil', ['verify', dmg], 'DMG integrity check');
+  verify('codesign', ['--verify', '--strict', dmg], 'DMG code signature');
+  verify('codesign', ['--verify', '-R', developerId, dmg], 'DMG Developer ID identity');
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     if (process.env.CARGO_TARGET_DIR) {
@@ -55,7 +78,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       if (result.error) throw result.error;
       return result.status;
     });
-    console.log(`Release updater archive verified with pinned key ${id}. Release upload may proceed.`);
+    verifyMacOSReleaseAssets(root, (command, args) => {
+      // Do not emit certificate identity or any signing diagnostics containing
+      // local account details into public action logs.
+      const result = spawnSync(command, args, { cwd: root, stdio: 'ignore' });
+      if (result.error) throw result.error;
+      return result.status;
+    });
+    console.log(`Release updater archive verified with pinned key ${id}; app/DMG Developer ID, app notarization, DMG integrity verified. Release upload may proceed.`);
   } catch (error) {
     console.error(`Release blocked before upload: ${error.message}`);
     process.exitCode = 1;

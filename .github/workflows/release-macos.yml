@@ -11,9 +11,11 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -27,6 +29,27 @@ jobs:
       - run: npm ci
 
       - run: node --test scripts/test-updater-signing.mjs
+
+      - name: Verify immutable tag source provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          tag="refs/tags/v$version"
+          if git rev-parse --verify --quiet "$tag^{commit}" >/dev/null; then
+            # A dispatch from main may repair CI-only metadata after a failed tag
+            # build, but the application source associated with the tag must stay
+            # identical. Never move the tag or use it for different app content.
+            if ! git diff --quiet "$tag^{commit}" HEAD -- . \
+              ':(exclude).github/workflows/release-macos.yml' \
+              ':(exclude)scripts/verified-tauri-release.mjs' \
+              ':(exclude)scripts/test-updater-signing.mjs'; then
+              echo "::error::Existing release tag points to different application source"
+              exit 1
+            fi
+            printf 'Immutable source tag: %s\n' "$(git rev-parse "$tag^{commit}")"
+            printf 'CI build commit: %s\n' "$(git rev-parse HEAD)"
+          fi
 
       # A repeated version must not replace existing release assets, including drafts.
       - name: Refuse an existing release for this version
