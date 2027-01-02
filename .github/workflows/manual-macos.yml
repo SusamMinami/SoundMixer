@@ -1,0 +1,144 @@
+name: Manual install macOS ARM64 0.1.1
+
+# This dedicated branch builds one manual installer, isolated from formal releases.
+on:
+  push:
+    branches:
+      - distribution/manual-macos-0.1.1
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manual-macos-arm64-0.1.1
+  cancel-in-progress: false
+
+jobs:
+  manual-installer:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify exact 0.1.1 application source
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_tag=$(git rev-parse 'v0.1.1^{commit}')
+          test "$source_tag" = 74ce1022c04f06b44b204439ed9272fa68e45f84
+          test "$(node -p "require('./src-tauri/tauri.conf.json').version")" = 0.1.1
+          test "$(node -p "require('./package.json').version")" = 0.1.1
+          git diff --quiet "$source_tag" HEAD -- . \
+            ':(exclude).github/workflows/release-macos.yml' \
+            ':(exclude)scripts/verified-tauri-release.mjs' \
+            ':(exclude)scripts/test-updater-signing.mjs' \
+            ':(exclude).github/workflows/manual-macos.yml'
+          echo "Application source: $source_tag"
+          echo "Manual CI-only commit: $(git rev-parse HEAD)"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - run: npm ci
+      - run: node --test scripts/test-updater-signing.mjs
+
+      - name: Build manual-only Apple Silicon DMG
+        shell: bash
+        env:
+          # This is only the platform's ad-hoc identity, not an Apple credential.
+          APPLE_SIGNING_IDENTITY: "-"
+          MACOSX_DEPLOYMENT_TARGET: "14.2"
+          TAURI_BUNDLER_DMG_IGNORE_CI: "true"
+          # Retain the same application's public endpoints and license public key.
+          TUNING_EXPERT_API_URL: ${{ secrets.TUNING_EXPERT_API_URL }}
+          TUNING_EXPERT_LICENSE_PUBLIC_KEY: ${{ secrets.TUNING_EXPERT_LICENSE_PUBLIC_KEY }}
+          TUNING_EXPERT_MOBILE_URL: ${{ secrets.TUNING_EXPERT_MOBILE_URL }}
+          TUNING_EXPERT_SIGNALING_URL: ${{ secrets.TUNING_EXPERT_SIGNALING_URL }}
+        run: |
+          set -euo pipefail
+          # Never pass a formal updater signing key or Apple signing/notary credential.
+          unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+          unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          unset APPLE_API_KEY APPLE_API_KEY_PATH APPLE_API_ISSUER
+          unset TUNING_EXPERT_DEV_AUTH
+          npm run tauri -- build --target aarch64-apple-darwin --bundles dmg --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      - name: Verify actual DMG and enclosed signed arm64 application
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle=src-tauri/target/aarch64-apple-darwin/release/bundle
+          dmg="$bundle/dmg/调音专家_0.1.1_aarch64.dmg"
+          test -s "$dmg"
+          if find "$bundle" -type f \( -name '*.app.tar.gz' -o -name '*.sig' -o -name 'latest.json' \) -print -quit | grep -q .; then
+            echo "::error::Manual build unexpectedly generated updater material"
+            exit 1
+          fi
+          hdiutil verify "$dmg"
+          mountpoint=$(mktemp -d "$RUNNER_TEMP/soundmixer-manual-mount.XXXXXX")
+          mounted=false
+          cleanup() {
+            if "$mounted"; then hdiutil detach "$mountpoint" >/dev/null; fi
+            rmdir "$mountpoint"
+          }
+          trap cleanup EXIT
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mountpoint" "$dmg" >/dev/null
+          mounted=true
+          app="$mountpoint/调音专家.app"
+          plist="$app/Contents/Info.plist"
+          test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = 0.1.1
+          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = com.tuningexpert.desktop
+          binary="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$plist")"
+          test "$(lipo -archs "$binary")" = arm64
+          codesign --verify --deep --strict "$app"
+          codesign -d --verbose=4 "$app" 2>&1 | grep -q 'Signature=adhoc'
+          node --input-type=module - "$binary" <<'NODE'
+          import {readFileSync} from 'node:fs';
+          import {loadReleaseKey} from './scripts/verify-updater-artifact.mjs';
+          loadReleaseKey(process.cwd());
+          const config=JSON.parse(readFileSync('src-tauri/tauri.conf.json','utf8'));
+          if (!readFileSync(process.argv[2]).includes(Buffer.from(config.plugins.updater.pubkey))) {
+            throw Error('Mounted app does not contain the unchanged updater public key');
+          }
+          console.log('Unchanged updater public trust root confirmed in app binary');
+          NODE
+          mkdir -p manual-distribution
+          target=SoundMixer-0.1.1-manual-arm64.dmg
+          cp "$dmg" "manual-distribution/$target"
+          (
+            cd manual-distribution
+            shasum -a 256 "$target" | tee SHA256SUMS.txt
+            stat -f 'DMG size: %z bytes' "$target"
+            cat > MANUAL-INSTALL.txt <<'TEXT'
+          调音专家 / SoundMixer 0.1.1
+          目标：Apple Silicon（ARM64）；macOS 14.2 或更高。
+          这是 Release 构建的独立手动安装包，应用代码使用 ad-hoc 签名，未经 Apple 公证。
+          此包不属于自动更新渠道，不附带 updater 签名或更新元数据。
+          下载后先按 SHA256SUMS.txt 核对完整性，再打开 DMG 拖动应用至 Applications。
+          macOS 可能提示无法验证开发者；若确认文件来源可信，可通过系统设置的“隐私与安全性”仅批准此应用，不要关闭系统级 Gatekeeper。
+          已安装相同版本 0.1.1 的用户需手动覆盖，不会触发同版本自动更新。
+          TEXT
+            printf '\nApplication source tag: %s\nCI-only commit: %s\n' "$(git rev-parse 'v0.1.1^{commit}')" "$(git rev-parse HEAD)" >> MANUAL-INSTALL.txt
+          )
+          echo "Verified mounted arm64 ad-hoc app, DMG integrity, version and unchanged updater public key."
+
+      # This is intentionally a workflow artifact, not a GitHub Release. Do not
+      # replace latest.json or interfere with previous Windows / formal releases.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SoundMixer-0.1.1-manual-arm64-${{ github.run_id }}
+          path: |
+            manual-distribution/SoundMixer-0.1.1-manual-arm64.dmg
+            manual-distribution/SHA256SUMS.txt
+            manual-distribution/MANUAL-INSTALL.txt
+          if-no-files-found: error
+          overwrite: false
+          retention-days: 90
+          compression-level: 0
