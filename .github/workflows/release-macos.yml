@@ -24,7 +24,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: aarch64-apple-darwin
 
       - run: npm ci
 
@@ -86,13 +86,13 @@ jobs:
           TUNING_EXPERT_MOBILE_URL: ${{ secrets.TUNING_EXPERT_MOBILE_URL }}
           TUNING_EXPERT_SIGNALING_URL: ${{ secrets.TUNING_EXPERT_SIGNALING_URL }}
         with:
+          # Apple Silicon only: pinned ort-sys has no Intel macOS prebuilt binary.
           # The wrapper verifies the new archive before tauri-action uploads it.
           tauriScript: node scripts/verified-tauri-release.mjs
-          args: --target universal-apple-darwin
+          args: --target aarch64-apple-darwin
           tagName: v__VERSION__
           releaseName: 调音专家 v__VERSION__
           releaseBody: See the assets below to install or update 调音专家.
           releaseDraft: true
           prerelease: false
           includeUpdaterJson: true
-          updaterJsonKeepUniversal: true

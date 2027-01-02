@@ -52,7 +52,7 @@ test('repository trust root is pinned, alternate public key rejected', () => {
 test('CI workflow invokes verified release wrapper with existing formal secret names', () => {
   const workflow = readFileSync(join(root, '.github/workflows/release-macos.yml'), 'utf8');
   assert.match(workflow, /tauriScript:\s+node scripts\/verified-tauri-release\.mjs/);
-  assert.match(workflow, /args:\s+--target universal-apple-darwin/);
+  assert.match(workflow, /args:\s+--target aarch64-apple-darwin/);
   assert.ok(workflow.includes('TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}'));
   assert.ok(workflow.includes('TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}'));
 });
@@ -134,18 +134,18 @@ test('missing signature, missing archive, malformed and empty signatures fail cl
 
 function fakeRelease(t) {
   const dir=sandbox(t);
-  const dist=join(dir,'src-tauri/target/universal-apple-darwin/release/bundle/macos');
+  const dist=join(dir,'src-tauri/target/aarch64-apple-darwin/release/bundle/macos');
   mkdirSync(dist,{recursive:true});
   writeFileSync(join(dir,'src-tauri/tauri.conf.json'),JSON.stringify(config));
   return {dir,artifact:join(dist,config.productName+'.app.tar.gz')};
 }
-const args=['build','--target','universal-apple-darwin'];
+const args=['build','--target','aarch64-apple-darwin'];
 
 test('release wrapper refuses stale archive/signature, unsupported arguments, and changed trust root before build',async t=>{
   const {dir,artifact}=fakeRelease(t);
   let invoked=0;
   const launch=()=>{invoked++;return 0;};
-  await assert.rejects(buildVerifiedRelease(dir,['build','--debug'],launch),/Only the configured universal/);
+  await assert.rejects(buildVerifiedRelease(dir,['build','--debug'],launch),/Only the configured Apple Silicon/);
   writeFileSync(artifact+'.sig','stale');
   await assert.rejects(buildVerifiedRelease(dir,args,launch),/Stale updater outputs/);
   writeFileSync(join(dir,'src-tauri/tauri.conf.json'),JSON.stringify({...config,plugins:{updater:{pubkey:fixture().publicText}}}));
@@ -179,16 +179,16 @@ test('release wrapper refuses build failure and macOS config override',async t=>
 
 test('platform release verification requires app, DMG, Developer ID, notarization and integrity', t => {
   const {dir} = fakeRelease(t);
-  const base=join(dir,'src-tauri/target/universal-apple-darwin/release/bundle');
+  const base=join(dir,'src-tauri/target/aarch64-apple-darwin/release/bundle');
   mkdirSync(join(base,'macos',config.productName+'.app'));
   assert.throws(() => verifyMacOSReleaseAssets(dir,()=>0),/ENOENT/);
   mkdirSync(join(base,'dmg'));
-  const dmg=join(base,'dmg',config.productName+'_'+config.version+'_universal.dmg');
+  const dmg=join(base,'dmg',config.productName+'_'+config.version+'_aarch64.dmg');
   writeFileSync(dmg,'synthetic dmg');
   const calls=[];
   verifyMacOSReleaseAssets(dir,(cmd,args)=>{calls.push([cmd,args]);return 0;});
-  assert.deepEqual(calls.map(x=>x[0]),['codesign','codesign','xcrun','hdiutil','codesign','codesign']);
-  assert.ok(calls[1][1][2].includes('certificate leaf'));
+  assert.deepEqual(calls.map(x=>x[0]),['lipo','codesign','codesign','xcrun','hdiutil','codesign','codesign']);
+  assert.ok(calls[2][1][2].includes('certificate leaf'));
   for (let fail=0;fail<calls.length;fail++) {
     let count=0;
     assert.throws(() => verifyMacOSReleaseAssets(dir,()=> count++ === fail ? 1 : 0),/failed/);

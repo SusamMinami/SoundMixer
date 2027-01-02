@@ -9,8 +9,8 @@ import { loadReleaseKey, verifyUpdaterArtifact } from './verify-updater-artifact
 
 export async function buildVerifiedRelease(root, args, launch) {
   if (args.length !== 3 || args[0] !== 'build' || args[1] !== '--target' ||
-      args[2] !== 'universal-apple-darwin') {
-    throw new Error('Only the configured universal macOS release build is supported');
+      args[2] !== 'aarch64-apple-darwin') {
+    throw new Error('Only the configured Apple Silicon macOS release build is supported');
   }
   const publicKey = loadReleaseKey(root);
   const overlayPath = resolve(root, 'src-tauri/tauri.macos.conf.json');
@@ -30,7 +30,7 @@ export async function buildVerifiedRelease(root, args, launch) {
   if (typeof name !== 'string' || !name || /[/\\]/.test(name) || name === '.' || name === '..') {
     throw new Error('Unexpected release product name');
   }
-  const artifact = resolve(root, 'src-tauri/target/universal-apple-darwin/release/bundle/macos', name + '.app.tar.gz');
+  const artifact = resolve(root, 'src-tauri/target/aarch64-apple-darwin/release/bundle/macos', name + '.app.tar.gz');
   const signature = artifact + '.sig';
   // Never accept an archive left by an earlier build, even with a valid signature.
   if (existsSync(artifact) || existsSync(signature)) throw new Error('Stale updater outputs; use a fresh release build directory');
@@ -45,9 +45,9 @@ export async function buildVerifiedRelease(root, args, launch) {
 // updater signature above. Fail before tauri-action can upload any asset.
 export function verifyMacOSReleaseAssets(root, run) {
   const config = JSON.parse(readFileSync(resolve(root, 'src-tauri/tauri.conf.json'), 'utf8'));
-  const base = resolve(root, 'src-tauri/target/universal-apple-darwin/release/bundle');
+  const base = resolve(root, 'src-tauri/target/aarch64-apple-darwin/release/bundle');
   const app = resolve(base, 'macos', config.productName + '.app');
-  const dmg = resolve(base, 'dmg', config.productName + '_' + config.version + '_universal.dmg');
+  const dmg = resolve(base, 'dmg', config.productName + '_' + config.version + '_aarch64.dmg');
   if (!lstatSync(app).isDirectory()) throw new Error('Missing release application bundle');
   const dmgStat = lstatSync(dmg);
   if (!dmgStat.isFile() || dmgStat.size === 0) throw new Error('Missing release DMG');
@@ -55,6 +55,7 @@ export function verifyMacOSReleaseAssets(root, run) {
   const verify = (command, args, label) => {
     if (run(command, args) !== 0) throw new Error(label + ' failed');
   };
+  verify('lipo', ['-verify_arch', 'arm64', resolve(app, 'Contents/MacOS/tuning-expert')], 'Apple Silicon binary architecture');
   verify('codesign', ['--verify', '--deep', '--strict', app], 'Application code signature');
   verify('codesign', ['--verify', '-R', developerId, app], 'Application Developer ID identity');
   verify('xcrun', ['stapler', 'validate', app], 'Application notarization staple');
